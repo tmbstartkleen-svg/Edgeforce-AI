@@ -1,0 +1,43 @@
+name: EdgeForce isolated NBA historical evidence
+on:
+  pull_request:
+    paths:
+      - 'src/lib/intelligence-core/basketball-history-capture.mjs'
+      - 'scripts/basketball-history-capture.mjs'
+      - 'tests/basketball-history-capture.test.mjs'
+      - '.github/workflows/isolated-nba-history-capture.yml'
+permissions:
+  contents: read
+concurrency:
+  group: edgeforce-isolated-nba-history-capture
+  cancel-in-progress: true
+jobs:
+  capture:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/v269-nba-history-capture'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/basketball-source-probe.test.mjs tests/basketball-history-capture.test.mjs
+      - name: Capture bounded historical scores and check model readiness
+        shell: bash
+        run: |
+          set +e
+          node scripts/basketball-history-capture.mjs > nba-history-evidence.json
+          code=$?
+          set -e
+          node --input-type=module -e "import fs from 'node:fs';const r=JSON.parse(fs.readFileSync('nba-history-evidence.json'));console.log(JSON.stringify({status:r.status,attemptedDates:r.attemptedDates,externalRequestAttempts:r.externalRequestAttempts,distinctFinalEvents:r.distinctFinalEvents,stoppedReason:r.stoppedReason,successfulResearchRuns:r.successfulResearchRuns,simulations:r.simulations?.map(x=>({status:x.status,reason:x.reason,coverage:x.coverage,completedTrials:x.completedTrials})),databaseWrites:r.databaseWrites}));"
+          exit "$code"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: nba-history-evidence-${{ github.event.pull_request.head.sha }}
+          path: nba-history-evidence.json
+          if-no-files-found: warn
+          retention-days: 2
