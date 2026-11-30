@@ -1,4 +1,5 @@
 'use client';
+import offline from '@/lib/intelligence-core/offline-research-coverage.json';
 import {useEffect,useState} from 'react';
 import {releaseEvidence as r,releaseCoverage} from '@/lib/intelligence-core/dashboard-release-evidence.mjs';
 import {researchSnapshot as s,summarizeReferenceWindows,type OutcomeFilter,type Horizon} from '@/lib/intelligence-core/unified-research-snapshot.mjs';
@@ -19,6 +20,14 @@ export default function UnifiedResearchPanel({onNavigate,operatorToken}:{onNavig
  const w=summarizeReferenceWindows({outcome,seconds}),coverage=releaseCoverage();
  const stats=[['Historical action records',fmt(s.actions),'Four basketball fixtures'],['Observed minute buckets',fmt(s.minuteBuckets),'Not verified minute-close states'],['Historical price samples',fmt(s.priceSamples),'One independent game'],['Matched action-price pairs',fmt(s.matchedActionPricePairs),'Retrospective only']];
  return <section aria-label="Unified EdgeForce research">
+  <div className="efops-panel"><div className="efops-panel-head"><h2>Offline research coverage</h2><span className="efops-pill">SOURCE AUDIT · DATED</span></div>
+   <p>Reviewed {offline.asOf} · {offline.scope} No database requests are required to render this section.</p>
+   <div className="efops-grid">{[['Source-audited fixtures',offline.games],['Basketball derived records',offline.records.basketballDerivedRecords],['Football and hockey stat lines',offline.records.footballHockeyStatLines],['Soccer historical prices',offline.records.soccerPriceRows],['Soccer action-price associations',offline.records.soccerActionPairs]].map(([label,value])=><div className="efops-stat" key={String(label)}><span>{label}</span><strong>{fmt(Number(value))}</strong></div>)}</div>
+   <div className="efops-tablebox"><table><thead><tr><th>League</th><th>Audited fixtures</th></tr></thead><tbody>{Object.entries(offline.gamesBySport).map(([sport,count])=><tr key={sport}><td>{sport.toUpperCase()}</td><td>{fmt(count)}</td></tr>)}</tbody></table></div>
+   <p>{offline.excluded.basketballFixtures} basketball fixture and {offline.excluded.footballHockeyStatRows} stat rows excluded. Source-audited batches overlap existing warehouse references; do not add these counts to certified warehouse totals.</p>
+   <p>Live authentication, D1 persistence, calibration and execution are unverified for this manifest. Soccer prices are Polymarket Global historical references, not Polymarket US quotes.</p>
+   <p><a className="efops-research-source" href={'https://github.com/tmbstartkleen-svg/Edgeforce-AI/commit/'+offline.runnerCommit} target="_blank" rel="noreferrer">Pinned audit runner</a> · {offline.sources.map(x=>x.artifactId).join(' / ')}</p>
+  </div>
   <div className="efops-panel"><div className="efops-panel-head"><h2>Persistent research warehouse</h2><span className="efops-pill">{warehouseStatus}</span></div>
    {warehouse?<><p>Latest persistent certificate {warehouse.verifiedAt}. Counts are restricted to reviewed artifacts and are not live feeds or calibrated model results.</p><div className="efops-grid"><div className="efops-stat"><span>Persistently certified records</span><strong>{fmt(warehouse.recordCount)}</strong></div><div className="efops-stat"><span>Records awaiting certification marker</span><strong>{fmt(warehouse.pendingRecordCount)}</strong><small>Excluded from certified totals</small></div></div><div className="efops-grid">{Object.entries(warehouse.counts).map(([kind,count])=><div className="efops-stat" key={kind}><span>{kind.replaceAll('_',' ')}</span><strong>{fmt(count)}</strong></div>)}</div><div className="efops-tablebox"><table><thead><tr><th>Reviewed batch</th><th>Records</th><th>Certification</th><th>Artifact</th></tr></thead><tbody>{warehouse.batches.map(b=><tr key={b.artifact}><td>{b.label}</td><td>{fmt(b.recordCount)}</td><td>{b.status==='CERTIFIED'?'Certified':'Marker pending'}</td><td>{b.artifact}</td></tr>)}</tbody></table></div></>:<p>Remote readback is unavailable; the dated evidence below is not a substitute for a current database connection.</p>}
   </div>
