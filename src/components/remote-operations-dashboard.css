@@ -16,3 +16,5 @@
  .efops-main{padding-top:18px}
  .efops-auth input{width:100%;min-width:0;flex-basis:100%}
 }
+
+.efops-research-bars{display:grid;gap:12px;margin:20px 0}.efops-research-bar{display:grid;grid-template-columns:52px minmax(0,1fr) 155px;gap:12px;align-items:center;font-variant-numeric:tabular-nums}.efops-research-bar span{font-size:13px;text-align:right;color:#b7cdd9}.efops-research-track{height:15px;border-radius:5px;background:#293746;overflow:hidden}.efops-research-track>div{height:100%;background:var(--ef-accent)}.efops-research-source{color:var(--ef-accent);text-decoration:underline}@media(max-width:560px){.efops-research-bar{grid-template-columns:40px minmax(0,1fr) 108px;gap:8px}.efops-research-bar span{font-size:11px}}
