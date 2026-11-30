@@ -1,0 +1,66 @@
+name: EdgeForce V289 isolated unified evidence integration
+on:
+  pull_request:
+    paths:
+      - 'src/lib/intelligence-core/unified-evidence-identity.mjs'
+      - 'tests/unified-evidence-identity.test.mjs'
+      - '.github/workflows/isolated-unified-evidence-identity.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  evidence-integration:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/v289-unified-evidence-identity'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/unified-evidence-identity.test.mjs
+      - name: Verify exact fixture, action and price archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for id in 15360154711 15359074886 15360501698; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" > "$id.json"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$id.zip"
+          done
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          expected=[
+            (15360154711,46386552242,'49dd1c7fc8847d4ea0b0f1b421c0bbcac205f030','9ef649800ef241d008002b253d2850be5e907f8b7a2d3e44b8579fa668b21a1f','fixture-manifest.json',{'fixture-manifest.json','fixture-manifest-summary.json'}),
+            (15359074886,46384549012,'fbf6041d0ff4382d9bdd5f59532010223feebd3c','1120b81818e31cdfd707e75b9676ada3c9d6e15c63158e229a7f81cca6ee59c8','basketball-action-evidence.json',{'basketball-action-evidence.json'}),
+            (15360501698,46384993246,'9c74aa0034c08a9f3fc845bddf11c86485c20710','b46be828da47b7bec81ba8c80be66d938557b58eb6495d905e0d02ab4a4b6901','historical-market-evidence.json',{'historical-market-evidence.json'})]
+          for ident,run,head,digest,name,members in expected:
+              m=json.loads(pathlib.Path(f'{ident}.json').read_text())
+              p=pathlib.Path(f'{ident}.zip')
+              assert m['id']==ident and m['workflow_run']['id']==run and m['workflow_run']['head_sha']==head and not m['expired']
+              assert p.stat().st_size<2*1024*1024 and m['digest']=='sha256:'+digest and hashlib.sha256(p.read_bytes()).hexdigest()==digest
+              with zipfile.ZipFile(p) as z:
+                  assert set(z.namelist())==members and len(z.namelist())==len(members) and z.getinfo(name).file_size<=8*1024*1024
+                  pathlib.Path(name).write_bytes(z.read(name))
+          PY
+      - name: Join source references without admitting training or execution
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {integrateReferenceEvidence} from './src/lib/intelligence-core/unified-evidence-identity.mjs';
+          const read=p=>JSON.parse(fs.readFileSync(p));
+          const r=integrateReferenceEvidence({manifest:read('fixture-manifest.json'),actionArchive:read('basketball-action-evidence.json'),marketArchive:read('historical-market-evidence.json')});
+          fs.writeFileSync('unified-reference-evidence.json',JSON.stringify(r,null,2));
+          console.log(JSON.stringify(r));
+          if(!r.ok||r.fixtureReferences!==82||r.actionFixtures!==4||r.actionReferences!==1820||r.priceReferences!==286||r.matchedActionPricePairs!==941||r.trainingEligible!==false||r.executionEligible!==false)throw Error('Reference integration did not reconcile');
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v289-unified-reference-evidence-${{ github.event.pull_request.head.sha }}
+          path: unified-reference-evidence.json
+          if-no-files-found: warn
+          retention-days: 7
