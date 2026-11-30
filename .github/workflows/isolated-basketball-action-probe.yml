@@ -1,0 +1,65 @@
+name: EdgeForce V280 isolated historical basketball action probe
+on:
+  pull_request:
+    paths:
+      - 'src/lib/intelligence-core/basketball-action-probe.mjs'
+      - 'scripts/basketball-action-probe.mjs'
+      - 'tests/basketball-action-probe.test.mjs'
+      - '.github/workflows/isolated-basketball-action-probe.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-v280-isolated-basketball-action-probe
+  cancel-in-progress: true
+jobs:
+  historical-action-probe:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/v280-minute-game-state'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/basketball-action-probe.test.mjs
+      - name: Verify exact V279 historical fixture artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15360395025" > metadata.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15360395025/zip" > fixtures.zip
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          meta=json.loads(pathlib.Path('metadata.json').read_text())
+          expected='sha256:3da7404a21573c3935cec0cd3c4d27504ad6471d809a6f4c2c1b4f31fdec0e14'
+          assert meta['id']==15360395025 and meta['workflow_run']['id']==46383561662 and meta['workflow_run']['head_sha']=='c79d959cc6bc28cb86eac820a71f62e6cc8e25a3' and not meta['expired']
+          p=pathlib.Path('fixtures.zip')
+          assert p.stat().st_size<1024*1024
+          assert meta['digest']==expected and 'sha256:'+hashlib.sha256(p.read_bytes()).hexdigest()==expected
+          with zipfile.ZipFile(p) as z:
+              assert z.namelist()==['historical-fixture-batch.json']
+              assert z.getinfo('historical-fixture-batch.json').file_size<=2*1024*1024
+              pathlib.Path('historical-fixture-batch.json').write_bytes(z.read('historical-fixture-batch.json'))
+          PY
+      - name: Capture at most four historical basketball summaries
+        shell: bash
+        run: |
+          set +e
+          node scripts/basketball-action-probe.mjs historical-fixture-batch.json > basketball-action-evidence.json
+          code=$?
+          set -e
+          node --input-type=module -e "import fs from 'node:fs';const r=JSON.parse(fs.readFileSync('basketball-action-evidence.json'));console.log(JSON.stringify({selectedFixtures:r.selectedFixtures,attemptedFixtures:r.attemptedFixtures,successfulFixtures:r.successfulFixtures,externalRequests:r.externalRequests,observedActions:r.observedActions,observedMinuteBuckets:r.observedMinuteBuckets,wallClockActions:r.wallClockActions,playerReferenceActions:r.playerReferenceActions,explicitScoringActions:r.explicitScoringActions,playerStatDeltas:r.playerStatDeltas,results:r.results.map(x=>({sport:x.sport,eventId:x.eventId,ok:x.ok,reason:x.reason,returnedPlays:x.returnedPlays,rejectedPlays:x.rejectedPlays,actions:x.actions.length,minuteBuckets:x.observedMinuteBuckets,unobservedMinuteBuckets:x.unobservedMinuteBuckets,scoreCorrections:x.scoreCorrections,finalScoreReconciles:x.finalScoreReconciles,wallClockActions:x.wallClockActions})),marketHistoryCaptured:r.marketHistoryCaptured,databaseWrites:r.databaseWrites,calibrationEligible:r.calibrationEligible}));"
+          exit "$code"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v280-basketball-action-evidence-${{ github.event.pull_request.head.sha }}
+          path: basketball-action-evidence.json
+          if-no-files-found: warn
+          retention-days: 7
