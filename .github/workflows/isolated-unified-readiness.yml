@@ -1,0 +1,41 @@
+name: EdgeForce V286 isolated readiness audit
+on:
+  pull_request:
+    paths:
+      - 'src/lib/intelligence-core/unified-readiness.mjs'
+      - 'tests/unified-readiness.test.mjs'
+      - '.github/workflows/isolated-unified-readiness.yml'
+permissions:
+  contents: read
+jobs:
+  readiness-audit:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/v286-unified-readiness-gate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Re-run research regression suite
+        run: node --test tests/historical-fixture-backfill.test.mjs tests/basketball-action-probe.test.mjs tests/historical-market-alignment.test.mjs tests/market-path-research.test.mjs tests/scalp-paper-accounting.test.mjs tests/historical-replay-ledger.test.mjs tests/unified-research-snapshot.test.mjs tests/unified-readiness.test.mjs
+      - name: Record research-only readiness
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {buildReadinessReport} from './src/lib/intelligence-core/unified-readiness.mjs';
+          const report=buildReadinessReport();
+          if(report.readiness!=='BLOCKED'||report.productionPromotionEligible!==false||report.executionEligible!==false||report.realMoneyExecutionEnabled!==false||report.blockers.length!==11)throw Error('Unexpected readiness report');
+          fs.writeFileSync('edgeforce-readiness.json',JSON.stringify(report,null,2));
+          console.log(JSON.stringify(report));
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v286-unified-readiness-${{ github.event.pull_request.head.sha }}
+          path: edgeforce-readiness.json
+          if-no-files-found: warn
+          retention-days: 7
