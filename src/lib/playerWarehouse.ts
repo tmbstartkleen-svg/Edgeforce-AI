@@ -1,6 +1,7 @@
+import {finiteStat,rawHistoryEvidence,selectHistoricalGames} from './intelligence-core/recent-player-history.mjs';
+import {observedTimestamp} from './intelligence-core/prediction-observation-evidence.mjs';
 import {resolveUniquePlayer} from './intelligence-core/scoped-player-injury.mjs';
 import {mirrorCollectorPayload} from './intelligence-core/multisport-adapter';
-import {createHash} from 'node:crypto';
 import {db} from './db';
 import type {Market} from './types';
 import type {Scanned} from './scanner';
@@ -37,6 +38,7 @@ type StatSummary={
 };
 
 type FeatureSnapshot={
+ historyEvidenceVersion:'SOURCE_DATED_V1';
  games:number;
  stats:Record<string,StatSummary>;
 };
@@ -61,10 +63,7 @@ const arr=(payload:unknown):unknown[]=>{
  return [];
 };
 const str=(v:unknown)=>typeof v==='string'?v.trim():'';
-const numeric=(v:unknown)=>{
- const n=typeof v==='number'?v:Number(v);
- return Number.isFinite(n)?n:undefined;
-};
+const numeric=finiteStat;
 const booleanish=(v:unknown)=>{
  if(typeof v==='boolean')return v;
  if(typeof v==='number')return v!==0;
@@ -77,20 +76,10 @@ const booleanish=(v:unknown)=>{
 };
 export const normalizePlayerName=(value:string)=>value.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g,' ').replace(/\s+/g,' ').trim();
 const normalizeKey=(value:string)=>value.toLowerCase().replace(/[^a-z0-9]+/g,'');
-const stableId=(sport:string,name:string)=>'ath-'+createHash('sha1').update(sport.toLowerCase()+'|'+normalizePlayerName(name)).digest('hex').slice(0,20);
-
 function parseDate(row:AnyRow){
  const value=row.statDate??row.stat_date??row.gameDate??row.game_date??row.date??row.startTime??row.start_time??row.commence_time;
- if(typeof value==='number'){
-  const d=new Date(value>1e12?value:value*1000);
-  if(Number.isFinite(d.getTime()))return d.toISOString();
- }
- const text=str(value);
- if(text){
-  const d=new Date(text);
-  if(Number.isFinite(d.getTime()))return d.toISOString();
- }
- return new Date().toISOString();
+ const sourceDate=observedTimestamp(value);
+ return sourceDate?new Date(sourceDate).toISOString():undefined;
 }
 
 function numericStats(row:AnyRow){
@@ -120,7 +109,7 @@ function numericStats(row:AnyRow){
  return out;
 }
 
-function normalizeRow(value:unknown,index:number,source:string):NormalizedPlayerGame|null{
+function normalizeRow(value:unknown,_index:number,_source:string):NormalizedPlayerGame|null{
  const row=obj(value);
  const nestedPlayer=obj(row.player||row.athlete);
  const name=str(row.playerName??row.player_name??row.athleteName??row.athlete_name??nestedPlayer.name??row.name);
@@ -128,11 +117,14 @@ function normalizeRow(value:unknown,index:number,source:string):NormalizedPlayer
  if(!name||!sport)return null;
  const normalizedName=normalizePlayerName(name);
  const explicitId=str(row.playerId??row.player_id??row.athleteId??row.athlete_id??nestedPlayer.id);
- const athleteId=explicitId||stableId(sport,name);
+ if(!explicitId)return null;
+ const athleteId=explicitId;
  const statDate=parseDate(row);
+ if(!statDate||Date.parse(statDate)>Date.now())return null;
  const opponent=str(row.opponent??row.opponentName??row.opponent_name);
  const eventId=str(row.eventId??row.event_id??row.gameId??row.game_id??row.matchId??row.match_id)
-  ||'event-'+createHash('sha1').update([source,athleteId,statDate,opponent,index].join('|')).digest('hex').slice(0,22);
+;
+ if(!eventId)return null;
  const team=str(row.team??row.teamName??row.team_name??nestedPlayer.team);
  const position=str(row.position??nestedPlayer.position);
  const homeAway=str(row.homeAway??row.home_away??row.location);
@@ -171,22 +163,24 @@ function featureSnapshot(rows:Array<{stats:AnyRow}>,limit:number):FeatureSnapsho
   const summary=summarize(values);
   if(summary)stats[key]=summary;
  }
- return {games:selected.length,stats};
+ return {historyEvidenceVersion:'SOURCE_DATED_V1',games:selected.length,stats};
 }
 
 async function rebuildFeatures(sql:NonNullable<ReturnType<typeof db>>,athleteId:string,source:string){
  const rows=await sql`
-  select stats
+  select stats,event_id as "eventId",stat_date as "statDate",source,team,opponent,home_away as "homeAway",raw
   from player_game_stats
-  where athlete_id=${athleteId}
+  where athlete_id=${athleteId} and source=${source}
   order by stat_date desc
   limit 250
  `;
  if(!rows.length)return 0;
  let written=0;
- const windows:Array<[string,number]>=[['LAST_5',5],['LAST_10',10],['LAST_20',20],['ALL',250]];
+ const evidenceRows=selectHistoricalGames((rows as any[]).map(r=>({...r,statDate:new Date(r.statDate).toISOString(),...rawHistoryEvidence(r.raw,r.eventId)})));
+ if(!evidenceRows.length)return 0;
+ const windows:Array<[string,number]>=[['LAST_3',3],['LAST_5',5],['LAST_10',10],['LAST_20',20],['ALL',250]];
  for(const [label,limit] of windows){
-  const features=featureSnapshot(rows as unknown as Array<{stats:AnyRow}>,limit);
+  const features=featureSnapshot(evidenceRows,limit);
   await sql`
    insert into player_features(athlete_id,as_of,source_window,features,sample_size,source)
    values(${athleteId},now(),${label},${sql.json(features)},${features.games},${source})
@@ -333,7 +327,7 @@ export async function enrichMarketsWithPlayerWarehouse(markets:Market[]){
   select distinct on (athlete_id,source_window)
    athlete_id as "athleteId",source_window as "sourceWindow",features,sample_size as "sampleSize",as_of as "asOf"
   from player_features
-  where athlete_id in ${sql(ids)}
+  where athlete_id in ${sql(ids)} and features->>'historyEvidenceVersion'='SOURCE_DATED_V1'
   order by athlete_id,source_window,as_of desc
  `;
  const profiles=(athletes as any[]).map(athlete=>({...athlete,windows:(featureRows as any[]).filter(x=>String(x.athleteId)===String(athlete.id))}));
@@ -355,7 +349,7 @@ export async function enrichMarketsWithPlayerWarehouse(markets:Market[]){
    if(!window)continue;
    const found=statFromFeature(obj(window.features),statKey);
    if(found){
-    summary=found;windowLabel=label;sampleSize=Number(window.sampleSize||found.sampleSize||0);break;
+    summary=found;windowLabel=label;sampleSize=Number(found.sampleSize||0);break;
    }
   }
   if(!summary||sampleSize<3)return m;
