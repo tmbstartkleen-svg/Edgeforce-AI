@@ -49,11 +49,12 @@ const statFor=(m:Market)=>{
 };
 
 export function buildPlayerCalibrationProfile(rows:SettledRow[]):PlayerCalibrationProfile|null{
- const graded=rows.filter(x=>x.result==='win'||x.result==='loss');
+ const valid=rows.filter(x=>typeof x.modelProbability==='number'&&Number.isFinite(x.modelProbability)&&x.modelProbability>=0&&x.modelProbability<=1&&['win','loss','push'].includes(x.result));
+ const graded=valid.filter(x=>x.result==='win'||x.result==='loss');
  if(!graded.length)return null;
  const wins=graded.filter(x=>x.result==='win').length;
  const losses=graded.length-wins;
- const pushes=rows.length-graded.length;
+ const pushes=valid.length-graded.length;
  const averageModelProbability=graded.reduce((s,x)=>s+x.modelProbability,0)/graded.length;
  const observedRaw=wins/graded.length;
  const priorWeight=12;
@@ -65,7 +66,7 @@ export function buildPlayerCalibrationProfile(rows:SettledRow[]):PlayerCalibrati
   const y=x.result==='win'?1:0;
   return s+(x.modelProbability-y)**2;
  },0)/graded.length;
- const first=rows[0];
+ const first=graded[0];
  return {
   athleteId:first.athleteId,sport:first.sport,statKey:first.statKey,direction:first.direction,
   sampleSize:graded.length,wins,losses,pushes,averageModelProbability,observedHitRate,calibrationBias,confidence,brierScore
@@ -85,14 +86,15 @@ export async function rebuildPlayerCalibrationProfiles(){
   select athlete_id as "athleteId",sport,coalesce(stat_key,'unknown') as "statKey",direction,
          coalesce(sim_probability,model_probability)::float as "modelProbability",result
   from player_prop_predictions
-  where athlete_id is not null and result in ('win','loss','push')
+  where athlete_id is not null and result in ('win','loss','push') and raw->>'settlementEvidenceVersion'='AUTHENTICATED_PROP_V1'
   order by settled_at asc
  `;
  const grouped=new Map<string,SettledRow[]>();
  for(const row of rows as any[]){
+  if(typeof row.modelProbability!=='number'||!Number.isFinite(row.modelProbability)||row.modelProbability<0||row.modelProbability>1)continue;
   const normalized:SettledRow={
    athleteId:String(row.athleteId),sport:String(row.sport),statKey:String(row.statKey),
-   direction:String(row.direction),modelProbability:clamp(Number(row.modelProbability||.5),.01,.99),
+   direction:String(row.direction),modelProbability:row.modelProbability,
    result:row.result
   };
   const k=[normalized.athleteId,normalized.sport,normalized.statKey,normalized.direction].join('|');
@@ -110,7 +112,7 @@ export async function rebuildPlayerCalibrationProfiles(){
    ) values(
     ${p.athleteId},${p.sport},${p.statKey},${p.direction},${p.sampleSize},${p.wins},${p.losses},${p.pushes},
     ${p.averageModelProbability},${p.observedHitRate},${p.calibrationBias},${p.confidence},${p.brierScore},now(),
-    ${sql.json({shrinkagePrior:12,minRuntimeSample:8,maxBias:.06})}
+    ${sql.json({shrinkagePrior:12,minRuntimeSample:8,maxBias:.06,settlementEvidenceVersion:'AUTHENTICATED_PROP_V1'})}
    )
    on conflict (athlete_id,sport,stat_key,direction) do update set
     sample_size=excluded.sample_size,wins=excluded.wins,losses=excluded.losses,pushes=excluded.pushes,
@@ -149,7 +151,7 @@ export async function enrichMarketsWithPlayerCalibration(markets:Market[]){
          confidence::float as confidence,brier_score::float as "brierScore",
          observed_hit_rate::float as "observedHitRate",average_model_probability::float as "averageModelProbability"
   from player_calibration_profiles
-  where athlete_id in ${sql(ids)}
+  where athlete_id in ${sql(ids)} and metadata->>'settlementEvidenceVersion'='AUTHENTICATED_PROP_V1'
  `;
  const map=new Map<string,any>();
  for(const p of profiles as any[])map.set([p.athleteId,p.sport,p.statKey,p.direction].join('|'),p);
@@ -202,7 +204,7 @@ export async function loadPlayerCalibrationSummary(){
    select count(*)::int as "totalProfiles",
           count(*) filter(where sample_size>=8)::int as "qualifiedProfiles",
           coalesce(sum(sample_size),0)::int as "totalSamples"
-   from player_calibration_profiles
+   from player_calibration_profiles where metadata->>'settlementEvidenceVersion'='AUTHENTICATED_PROP_V1'
   `,
   sql`
    select a.name as "playerName",p.sport,p.stat_key as "statKey",p.direction,
@@ -211,7 +213,7 @@ export async function loadPlayerCalibrationSummary(){
           p.calibration_bias::float as "calibrationBias",p.confidence::float as confidence,p.brier_score::float as "brierScore"
    from player_calibration_profiles p
    join athletes a on a.id=p.athlete_id
-   where p.sample_size>=8
+   where p.sample_size>=8 and p.metadata->>'settlementEvidenceVersion'='AUTHENTICATED_PROP_V1'
    order by abs(p.calibration_bias) desc,p.sample_size desc
    limit 30
   `

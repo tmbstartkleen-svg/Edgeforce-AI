@@ -3,7 +3,8 @@ import {derivePlayerFeatureSignals,type PlayerFrameGame} from '@/lib/playerFeatu
 export const dynamic='force-dynamic';
 
 const game=(i:number,value:number,homeAway:'home'|'away',opponent:string,team='Home Team'):PlayerFrameGame=>({
- statDate:new Date(Date.now()-i*86400000).toISOString(),
+ eventId:'test-'+i,source:'synthetic-test',completed:true,observedAt:new Date().toISOString(),
+ statDate:new Date(Date.now()-(i+1)*86400000).toISOString(),
  opponent,homeAway,team,usageRate:.20+i*.002,minutes:30+i*.1,stats:{points:value}
 });
 

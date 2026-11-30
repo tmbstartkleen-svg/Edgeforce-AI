@@ -18,7 +18,7 @@ export async function refreshLiveInjuryTracking(){
   await mirrorInjuryReports(result.data,result.providerId,Boolean(result.degraded)).catch(()=>undefined);
  }
  const sql=db();
- if(result.ok&&result.data!==undefined&&sql){
+ if(result.ok&&!result.degraded&&result.providerId&&result.data!==undefined&&sql){
   const observedAt=new Date();
   const ttl=Math.max(5,Number(process.env.INJURY_SNAPSHOT_TTL_MIN)||30);
   const expiresAt=new Date(observedAt.getTime()+ttl*60000);

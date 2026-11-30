@@ -1,3 +1,4 @@
+import {playerStatValue,canonicalCombination,inferCombination} from './intelligence-core/combined-player-stats.mjs';
 export type StatGame = {stat_date?:string;opponent?:string|null;home_away?:string|null;stats?:Record<string,unknown>};
 export type StatQuery = {stat:string;window:number;opponent?:string;venue?:'home'|'away'};
 const aliases:Record<string,string[]> = {
@@ -12,7 +13,7 @@ export function parseStatQuestion(question:string):StatQuery|null{
  const q=question.toLowerCase();
  const tokens:string[]=Array.from(q.match(/[a-z0-9]+/g)??[]);
  const phrase=' '+tokens.join(' ')+' ';
- const stat=Object.entries(aliases).find(([,names])=>names.some(n=>tokens.includes(n)||phrase.includes(' '+n+' ')))?.[0];
+ const stat=inferCombination(q)??Object.entries(aliases).find(([,names])=>names.some(n=>tokens.includes(n)||phrase.includes(' '+n+' ')))?.[0];
  if(!stat)return null;
  const windowMatch=q.match(/(?:last|past)\s+(\d{1,3})\s+games?/);
  const window=Math.min(50,Math.max(1,windowMatch?Number(windowMatch[1]):10));
@@ -30,6 +31,7 @@ export function answerStatQuestion(games:StatGame[],question:string){
  }).slice(0,parsed.window);
  const keys=aliases[parsed.stat]||[parsed.stat];
  const observations=filtered.map(g=>{
+  if(canonicalCombination(parsed.stat))return playerStatValue(g.stats,parsed.stat)??null;
   const entry=Object.entries(g.stats||{}).find(([k])=>keys.some(alias=>norm(alias)===norm(k)));
   return entry?value(entry[1]):null;
  }).filter((v):v is number=>v!==null);
