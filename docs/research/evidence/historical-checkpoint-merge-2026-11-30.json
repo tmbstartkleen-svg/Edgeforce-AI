@@ -1,0 +1,49 @@
+{
+  "schema": "EDGEFORCE_HISTORICAL_MERGE_EVIDENCE_V1",
+  "asOf": "2026-11-30",
+  "script": {
+    "commit": "3c8c37f0c7961bab12aa2a457b7d3988e5bd07e6",
+    "blob": "7ce55856d9a4dea54b93a1dfc82df19fbb15742d",
+    "localExecutedBlobMatches": true
+  },
+  "sourceArchives": [
+    {
+      "sha256": "fa57071b6bc0d9527b21b025cbd2e2faaae25a3e1e67ec861fb72973d1f8004f",
+      "uniqueFixtures": 130,
+      "datePartitions": 24
+    },
+    {
+      "sha256": "402da58731540c37ca0c5c2ef073ced2a4c7c8f1163c1b0f437f229971b0871b",
+      "uniqueFixtures": 570,
+      "datePartitions": 168
+    }
+  ],
+  "merged": {
+    "sha256": "19c3eb233dbfa7a616cc22c69ebb92b38db04db02420f31d45438e53921a1665",
+    "uniqueFixtures": 570,
+    "earlierRetained": 130,
+    "additionalUniqueRelativeToEarlier": 440,
+    "overlap": 130,
+    "summaryFixtures": 56,
+    "datePartitions": 168,
+    "reviewRequired": 0,
+    "pendingWarehouseDedup": 570
+  },
+  "executedChecks": {
+    "actualArchiveMerge": true,
+    "repeatedAndReorderedInputsProduceIdenticalCanonicalOutput": true,
+    "syntheticSameCaptureStateConflictRejected": true,
+    "syntheticDistinctCaptureStateChangeQuarantined": true
+  },
+  "limitations": [
+    "Merge operates on source-audited V1 checkpoints; it does not independently re-read raw archive bytes.",
+    "The later archive contains the earlier fixture identities; the +440 count is not a new capture or net warehouse increment.",
+    "No warehouse deduplication readback, imports, calibration or production release performed.",
+    "Existing V1 archive parser still rejects repeated partitions within a single archive; revisiting partitions in one archive requires a parser revision."
+  ],
+  "databaseReads": 0,
+  "databaseWrites": 0,
+  "warehouseImported": false,
+  "calibrationEligible": false,
+  "executionEligible": false
+}
