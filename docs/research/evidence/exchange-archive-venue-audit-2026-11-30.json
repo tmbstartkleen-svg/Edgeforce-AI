@@ -1,0 +1,83 @@
+{
+  "schema": "EDGEFORCE_EXCHANGE_ARCHIVE_VENUE_AUDIT_V1",
+  "source": {
+    "libraryFileId": "libfile_2ce6ef0de2388191914f000d5d2c5e6a",
+    "filename": "MarketFlow_Dip_Data_2026-11-30.zip",
+    "sha256": "fa57071b6bc0d9527b21b025cbd2e2faaae25a3e1e67ec861fb72973d1f8004f",
+    "scope": "five completed captures listed in SUMMARY.json; capture.json requests and quotes.json only; excludes supplemental context receipt verification"
+  },
+  "captureCounts": [
+    {
+      "run": "capture_20261130T053408647100Z",
+      "kalshi": 1414,
+      "global": 3092
+    },
+    {
+      "run": "capture_20261130T060431360419Z",
+      "kalshi": 1415,
+      "global": 3446
+    },
+    {
+      "run": "capture_20261130T075201985627Z",
+      "kalshi": 1566,
+      "global": 4952
+    },
+    {
+      "run": "capture_20261130T094616247724Z",
+      "kalshi": 1567,
+      "global": 5346
+    },
+    {
+      "run": "capture_20261130T101209487826Z",
+      "kalshi": 1519,
+      "global": 5368
+    }
+  ],
+  "venues": {
+    "KALSHI": {
+      "quoteRows": 7481,
+      "distinctMarketTickers": 1901,
+      "bidAskPresent": 7481,
+      "sourceQuoteTimestampPresent": 0,
+      "independentStateMatches": 0,
+      "executableRows": 0,
+      "bookResponses": 40
+    },
+    "POLYMARKET_GLOBAL": {
+      "quoteRows": 22204,
+      "distinctOutcomeTokens": 5944,
+      "bidAskPresent": 7630,
+      "sourceQuoteTimestampPresent": 0,
+      "independentStateMatches": 0,
+      "executableRows": 0,
+      "bookResponses": 60
+    },
+    "POLYMARKET_US": {
+      "quoteRows": 0,
+      "requests": 0,
+      "bookResponses": 0
+    }
+  },
+  "requestHosts": {
+    "site.api.espn.com": 160,
+    "gamma-api.polymarket.com": 20,
+    "api.elections.kalshi.com": 185,
+    "clob.polymarket.com": 80,
+    "ak-static.cms.nba.com": 5
+  },
+  "coreResponseHashMatches": 450,
+  "coreResponseHashMismatches": 0,
+  "limitations": [
+    "Counts repeated snapshots, not independent games or forecasts",
+    "Global venue classification based on collector host constants and request receipts, not authenticated US quotes",
+    "Distinct identifiers have different grain: Kalshi market ticker versus Global outcome token",
+    "Book response count does not certify freshness, complete depth or fills",
+    "No source quote timestamps in normalized quote rows; receipt timestamps are not exchange quote timestamps",
+    "Supplemental context files excluded from independent hash count",
+    "No real-time availability or historical calibration evidence"
+  ],
+  "calibrationEligible": false,
+  "executionEligible": false,
+  "databaseWrites": 0,
+  "productionChanges": false
+}
