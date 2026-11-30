@@ -25,3 +25,19 @@ test('both direct fusion branches invoke the boundary and cannot merge player co
  assert.match(s,/directPersonnelEvidence:/);
  assert.match(s,/s.result.ok&&!s.result.degraded\?normalizeRows/);
 });
+
+test('configured safe non-personnel context can override public context without restoring personnel inputs',()=>{
+ const publicRow={features:{weather:-.4,injury:1,form:.2},provenance:[{field:'weather'},{field:'injury'}]};
+ const configuredRow={features:{weather:.3,starter:1,form:.4},provenance:[{field:'weather'},{field:'starter'}]};
+ const merged={...gate(publicRow).features,...gate(configuredRow,{kind:'weather'}).features};
+ assert.deepEqual(merged,{weather:.3,form:.4});
+ const rejected=gate({features:{weather:1,injury:1}},{kind:'injuries'});
+ assert.deepEqual({...merged,...rejected.features},merged);
+});
+test('release audit checks real gated merge order rather than an obsolete comment',()=>{
+ const s=readFileSync(new URL('../scripts/release-audit.mjs',import.meta.url),'utf8');
+ assert.match(s,/gatedMerge\(publicBranch,'directPersonnelBoundary\(row\)'\)/);
+ assert.match(s,/gatedMerge\(configuredBranch,'directPersonnelBoundary\(row,\{kind:source.kind\}\)'\)/);
+ assert.match(s,/configuredStart>publicStart/);
+ assert.doesNotMatch(s,/includes\('Configured providers below are authoritative overrides'\)/);
+});

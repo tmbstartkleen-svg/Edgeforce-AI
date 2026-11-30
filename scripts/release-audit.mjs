@@ -359,7 +359,22 @@ add('context-gated decision paths',read('src/app/api/parlays/route.ts').includes
 add('context model audit trail',read('src/lib/persistence.ts').includes('contextQuality:x.contextQuality')&&read('src/lib/persistence.ts').includes('contextProvenance:x.contextProvenance'),'context quality and provenance are persisted with model runs');
 add('real public context adapter',read('src/lib/providers/publicSportsContext.ts').includes('site.api.espn.com')&&read('src/lib/providers/publicSportsContext.ts').includes('api.open-meteo.com'),'ESPN event context and Open-Meteo weather are integrated');
 add('event-level context matching',read('src/lib/providers/publicSportsContext.ts').includes('matchEspnEvent')&&read('src/lib/providers/publicSportsContext.ts').includes('parseEspnInjuries'),'public context is matched at event/team level');
-add('configured context override priority',read('src/lib/providers/contextFusion.ts').includes('Configured providers below are authoritative overrides'),'paid/configured providers override public supplemental context');
+{
+ const fusion=read('src/lib/providers/contextFusion.ts');
+ const publicStart=fusion.indexOf('for(const row of publicNetwork.rows)');
+ const configuredStart=fusion.indexOf('for(const source of normalized)',publicStart+1);
+ const end=fusion.indexOf('const contextSources=',configuredStart+1);
+ const publicBranch=fusion.slice(publicStart,configuredStart);
+ const configuredBranch=fusion.slice(configuredStart,end);
+ const gatedMerge=(branch,call)=>{
+  const gate=branch.indexOf(call);
+  const guard=branch.indexOf('if(!Object.keys(safe.features).length)continue;',gate+1);
+  const merge=branch.indexOf('Object.assign(sportFeatures,safe.features);',guard+1);
+  return gate>=0&&guard>gate&&merge>guard&&!/Object\.assign\(sportFeatures,row\.features\)/.test(branch)&&!branch.includes('...row.player');
+ };
+ add('configured context override priority',publicStart>=0&&configuredStart>publicStart&&end>configuredStart&&gatedMerge(publicBranch,'directPersonnelBoundary(row)')&&gatedMerge(configuredBranch,'directPersonnelBoundary(row,{kind:source.kind})'),'configured non-personnel features override public features only after both branches pass the personnel boundary');
+}
+
 add('context provenance',read('src/lib/types.ts').includes('ContextProvenance')&&read('src/lib/contextQuality.ts').includes('contextProvenance'),'field-level context source provenance is modeled');
 add('validation laboratory metrics',read('src/lib/validationLab.ts').includes('brierSkillScore')&&read('src/lib/validationLab.ts').includes('walkForwardBrier')&&read('src/lib/validationLab.ts').includes('contextContribution')&&read('src/lib/validationLab.ts').includes('simulationComparison'),'out-of-sample, calibration, context and simulation evidence are measured');
 add('validation weight gate',read('src/lib/learnedWeights.ts').includes('loadValidationMultipliers')&&read('src/lib/validationLab.ts').includes('promotionEligible'),'runtime learned weights consume validation evidence');
