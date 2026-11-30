@@ -43,6 +43,7 @@ export function replaySyntheticLedger(input){
   if(pending.kind==='ENTRY_INTENT'){
    const q=pending.quantity,effective=e.askMicros+slippageMicros,cost=q*effective+feeMicros;
    if(effective>USD||effective>pending.limitMicros||e.askDepth<q)continue;
+   if(cost<=0){cancel(e.at,'ZERO_COST_DENOMINATOR');continue;}
    if(cost>cash){cancel(e.at,'INSUFFICIENT_CAPITAL');continue;}
    cash-=cost;position={quantity:q,entryAt:e.at,entryAskMicros:e.askMicros,entryDepth:e.askDepth,capitalCommittedMicros:cost};
    peakCommitted=Math.max(peakCommitted,cost);entries++;
