@@ -1,0 +1,16 @@
+const id=x=>typeof x==='string'&&/^\d{1,16}$/.test(x);
+const time=x=>typeof x==='string'&&Number.isFinite(Date.parse(x));
+const digest=x=>typeof x==='string'&&/^[0-9a-f]{64}$/.test(x);
+export function reviewPersonnel(a){
+ const invalid=()=>({ok:false,reason:'INVALID_OR_INCONSISTENT_ARCHIVE'});
+ if(a?.schema!=='NBA_PERSONNEL_SOURCE_PROBE_V1'||a.status!=='SOURCE_REFERENCE_ONLY'||!id(a.targetEventId)||!Array.isArray(a.teamIds)||a.teamIds.length!==2||new Set(a.teamIds).size!==2||!a.teamIds.every(id))return invalid();
+ if(!Array.isArray(a.rosters)||a.rosters.length>2||!Array.isArray(a.boxScores)||a.boxScores.length>2||!Array.isArray(a.injuries)||a.injuries.length>1)return invalid();
+ if(['currentRosterIndependentlyVerified','eventAvailabilityVerified','playerHistoryComplete','sourceAuthenticityCertified','sourceUsageRightsCertified','calibrationEligible','executionEligible'].some(k=>a[k]!==false)||a.databaseWrites!==0||a.paidOddsApiRequests!==0)return invalid();
+ const rs=new Set(),ps=new Set(),teams=new Set(),events=new Set();let played=0,dnp=0,unknown=0,injuries=0;
+ const receiptTimes=[];
+ for(const g of a.rosters){if(!g||!a.teamIds.includes(g.teamId)||teams.has(g.teamId)||!Array.isArray(g.records)||g.records.length>50)return invalid();teams.add(g.teamId);if(g.records.length&&(!g.ok||!digest(g.archiveDigest)))return invalid();for(const r of g.records){const k=r?.teamId+':'+r?.athleteId;if(r?.sport!=='nba'||r.teamId!==g.teamId||!id(r.athleteId)||rs.has(k)||!time(r.observedAt)||r.observationTimeKind!=='LOCAL_RECEIPT_TIME')return invalid();rs.add(k);receiptTimes.push(r.observedAt);}}
+ for(const g of a.boxScores){if(!id(g?.eventId)||events.has(g.eventId)||!Array.isArray(g.records)||g.records.length>100)return invalid();events.add(g.eventId);if(g.records.length&&(!g.ok||!digest(g.rawResponseSha256)||!time(g.observedAt)))return invalid();for(const r of g.records){const k=r?.eventId+':'+r?.athleteId;if(r?.sport!=='nba'||r.eventId!==g.eventId||!id(r.athleteId)||!id(r.teamId)||!id(r.opponentId)||r.teamId===r.opponentId||![r.teamId,r.opponentId].some(t=>a.teamIds.includes(t))||ps.has(k)||r.completed!==true||r.observedAt!==g.observedAt||!['PLAYED','DNP','UNKNOWN'].includes(r.participation))return invalid();ps.add(k);receiptTimes.push(r.observedAt);if(r.participation==='PLAYED')played++;else if(r.participation==='DNP')dnp++;else unknown++;}}
+ for(const g of a.injuries){if(!Array.isArray(g?.records)||g.records.length>200)return invalid();if(g.records.length&&(!g.ok||!digest(g.rawResponseSha256)||!time(g.observedAt)))return invalid();for(const r of g.records){if(r?.sport!=='nba'||!a.teamIds.includes(r.teamId)||!id(r.athleteId)||r.eventAvailabilityVerified!==false||r.eventId!==null||r.observedAt!==g.observedAt)return invalid();injuries++;receiptTimes.push(r.observedAt);}}
+ if(a.rosterRecords!==rs.size||a.playerGameRows!==ps.size||a.injuryRecords!==injuries)return invalid();
+ return {ok:true,status:'LOCAL_REFERENCE_ONLY',rosterRecords:rs.size,playerGameRows:ps.size,played,dnp,unknown,injuryRecords:injuries,latestReceiptAt:receiptTimes.length?new Date(Math.max(...receiptTimes.map(Date.parse))).toISOString():null,calibrationEligible:false,executionEligible:false,brier:null,roi:null};
+}
