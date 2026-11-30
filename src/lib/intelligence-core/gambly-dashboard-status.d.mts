@@ -1,0 +1,1 @@
+export function readGamblyDashboardStatus(options:{enabled:boolean;client?:{query:(sql:string,params:unknown[])=>Promise<{rows:unknown[];rowCount:number|null}>}|null;now?:number;maxAgeMs?:number}):Promise<Record<string,unknown>>;
