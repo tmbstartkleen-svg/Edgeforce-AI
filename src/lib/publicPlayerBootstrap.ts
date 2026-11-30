@@ -1,7 +1,7 @@
 import {db} from './db';
 import type {Market} from './types';
 import {ingestPlayerHistoryPayload,normalizePlayerName} from './playerWarehouse';
-import {normalizeEspnGameLogEvidence} from './intelligence-core/espn-game-log-evidence.mjs';
+import {projectEspnPlayerHistory,selectEspnAthleteCandidate} from './intelligence-core/public-player-source-evidence.mjs';
 
 type AnyRow=Record<string,unknown>;
 type EspnSpec={sport:string;league:string;searchSport:string;edgeSport:string};
@@ -9,10 +9,6 @@ type EspnSpec={sport:string;league:string;searchSport:string;edgeSport:string};
 const obj=(v:unknown):AnyRow=>v&&typeof v==='object'&&!Array.isArray(v)?v as AnyRow:{};
 const arr=(v:unknown)=>Array.isArray(v)?v:[];
 const str=(v:unknown)=>typeof v==='string'?v.trim():'';
-const num=(v:unknown)=>{
- const n=typeof v==='number'?v:Number(v);
- return Number.isFinite(n)?n:undefined;
-};
 
 const cache=new Map<string,{at:number;value:unknown|null}>();
 let lastRunAt=0;
@@ -40,33 +36,14 @@ function cleanPlayerLabel(value:string){
   .trim();
 }
 
-function normalizeSearchName(value:string){
- const tokens=normalizePlayerName(cleanPlayerLabel(value))
-  .replace(/\b(jr|sr|ii|iii|iv|v)\b/g,'')
-  .split(/\s+/)
-  .filter(Boolean);
- const out:string[]=[];
- for(let i=0;i<tokens.length;i++){
-  if(tokens[i].length===1){
-   let combined=tokens[i];
-   while(i+1<tokens.length&&tokens[i+1].length===1){
-    combined+=tokens[++i];
-   }
-   out.push(combined);
-  }else{
-   out.push(tokens[i]);
-  }
- }
- return out.join(' ');
-}
-
 function specForMarket(m:Market):EspnSpec|null{
  const s=`${m.sport} ${m.league}`.toLowerCase();
  if(/ncaaf|college.?football|football_ncaaf/.test(s))return {sport:'football',league:'college-football',searchSport:'football',edgeSport:m.sport};
  if(/\bnfl\b|football_nfl/.test(s))return {sport:'football',league:'nfl',searchSport:'football',edgeSport:m.sport};
  if(/\bnba\b|basketball_nba/.test(s))return {sport:'basketball',league:'nba',searchSport:'basketball',edgeSport:m.sport};
  if(/\bwnba\b|basketball_wnba/.test(s))return {sport:'basketball',league:'wnba',searchSport:'basketball',edgeSport:m.sport};
- if(/\bmlb\b|baseball_mlb/.test(s))return {sport:'baseball',league:'mlb',searchSport:'baseball',edgeSport:m.sport};
+ // MLB requires its own separately verified source adapter, never the ESPN ingestion label.
+ if(/\bmlb\b|baseball_mlb/.test(s))return null;
  if(/\bnhl\b|hockey_nhl/.test(s))return {sport:'hockey',league:'nhl',searchSport:'hockey',edgeSport:m.sport};
  return null;
 }
@@ -126,7 +103,7 @@ function athleteIdFromRow(row:AnyRow){
 }
 
 function collectAthleteCandidates(payload:unknown){
- const out:Array<{id:string;name:string;type:string;sport:string;league:string}>=[];
+ const out:Array<{id:string;name:string;type:string;sport:string;league:string;team:string}>=[];
  const seen=new Set<string>();
  const root=obj(payload);
  const playerGroups=arr(root.results)
@@ -134,7 +111,7 @@ function collectAthleteCandidates(payload:unknown){
   .filter(group=>str(group.type).toLowerCase()==='player');
  const roots=playerGroups.length
   ?playerGroups.flatMap(group=>arr(group.contents))
-  :[payload];
+  :[];
 
  const visit=(value:unknown)=>{
   if(Array.isArray(value)){for(const x of value)visit(x);return}
@@ -148,12 +125,13 @@ function collectAthleteCandidates(payload:unknown){
   );
   const type=str(row.type||row.contentType||row.resultType||row.category).toLowerCase();
   const sport=str(row.sport||obj(row.sport).name||row.description).toLowerCase();
-  const league=str(row.league||row.defaultLeagueSlug||obj(row.league).name||row.description).toLowerCase();
+  const league=str(row.defaultLeagueSlug||obj(row.league).slug||obj(row.league).abbreviation||obj(row.league).name||row.league).toLowerCase();
+  const team=str(obj(row.team).displayName||obj(row.team).name||row.teamName||row.team);
   if(id&&name){
-   const key=id+'|'+normalizePlayerName(name);
+   const key=JSON.stringify([id,normalizePlayerName(name),league,team]);
    if(!seen.has(key)){
     seen.add(key);
-    out.push({id,name,type,sport,league});
+    out.push({id,name,type,sport,league,team});
    }
   }
   for(const child of Object.values(row))visit(child);
@@ -162,151 +140,10 @@ function collectAthleteCandidates(payload:unknown){
  return out;
 }
 
-function resolveAthlete(payload:unknown,name:string,spec:EspnSpec){
- const target=normalizeSearchName(name);
- const candidates=collectAthleteCandidates(payload);
- const exact=candidates.filter(x=>normalizeSearchName(x.name)===target);
- if(!exact.length)return null;
- if(exact.length===1)return exact[0];
-
- const leagueNeedle=spec.league.replace('college-football','college football').toLowerCase();
- const sportNeedle=spec.sport.toLowerCase();
- const leagueMatches=exact.filter(x=>
-  x.league.includes(leagueNeedle)||
-  x.league.replaceAll('-',' ').includes(leagueNeedle)||
-  x.sport.includes(sportNeedle)
- );
- if(leagueMatches.length===1)return leagueMatches[0];
- return null;
+function resolveAthlete(payload:unknown,name:string,spec:EspnSpec,team:string){
+ return selectEspnAthleteCandidate(collectAthleteCandidates(payload),{name,league:spec.league,team});
 }
-
-function numericStats(names:string[],values:unknown[]){
- const stats:Record<string,number>={};
- names.forEach((name,i)=>{
-  const value=num(values[i]);
-  if(value!==undefined)stats[name]=value;
- });
- return stats;
-}
-
-function gamelogRows(payload:unknown,athlete:{id:string;name:string},spec:EspnSpec){
- const evidence=normalizeEspnGameLogEvidence({athleteId:athlete.id,payload,observedAt:new Date().toISOString()});
- const verifiedById=new Map(evidence.rows.map(x=>[x.eventId,x]));
- const root=obj(payload);
- const statNames=arr(root.names).map(String);
- const metadata=obj(root.events);
- const rows:AnyRow[]=[];
-
- const pushEvent=(event:AnyRow,eventIdHint='')=>{
-  const eventId=str(event.eventId||event.id||eventIdHint);
-  const values=arr(event.stats);
-  const stats=numericStats(statNames,values);
-  if(!eventId||!Object.keys(stats).length)return;
-  const meta=obj(metadata[eventId]);
-  const opponent=obj(meta.opponent);
-  const team=obj(meta.team);
-  rows.push({
-   playerName:athlete.name,
-   playerId:athlete.id,
-   sport:spec.edgeSport,
-   eventId,
-   gameDate:str(meta.gameDate||meta.date||event.date),
-   opponent:str(opponent.displayName||opponent.name||meta.opponentName),
-   team:str(team.displayName||team.name||meta.teamName),
-   homeAway:str(meta.atVs||meta.homeAway),
-   stats,
-   source:'espn-public-gamelog',
-   ...(verifiedById.has(eventId)?{
-    completed:true,
-    observedAt:verifiedById.get(eventId)?.observedAt,
-    sourceUrl:verifiedById.get(eventId)?.sourceUrl,
-    upstreamId:'espn-public-gamelog',
-   }:{completed:false})
-  });
- };
-
- for(const stValue of arr(root.seasonTypes)){
-  const st=obj(stValue);
-  for(const catValue of arr(st.categories)){
-   const cat=obj(catValue);
-   if(str(cat.type)&&str(cat.type)!=='event')continue;
-   for(const eventValue of arr(cat.events))pushEvent(obj(eventValue));
-  }
- }
-
- if(!rows.length&&Array.isArray(root.events)){
-  for(const eventValue of arr(root.events))pushEvent(obj(eventValue));
- }
-
- return rows;
-}
-
-async function fetchMlbPlayer(name:string,spec:EspnSpec){
- const attempts:Array<{name:string;sport:string;stage:string;detail:string}>=[];
- const cleanName=cleanPlayerLabel(name);
- const searchUrl=new URL('https://statsapi.mlb.com/api/v1/people/search');
- searchUrl.searchParams.set('names',cleanName);
-
- const search=await json(searchUrl.toString(),6*3600000);
- const people=arr(obj(search).people).map(obj);
- const exact=people.filter(p=>normalizeSearchName(str(p.fullName||p.name))===normalizeSearchName(cleanName));
- const person=exact.length===1?exact[0]:people.length===1?people[0]:null;
-
- attempts.push({
-  name,sport:spec.edgeSport,stage:'mlb-search',
-  detail:`candidates=${people.length}; exact=${exact.length}`
- });
-
- if(!person){
-  attempts.push({name,sport:spec.edgeSport,stage:'resolve',detail:'no unique MLB player match'});
-  return {athlete:null,rows:[] as AnyRow[],attempts};
- }
-
- const id=str(person.id);
- const displayName=str(person.fullName||person.name)||cleanName;
- const athlete={id,name:displayName};
- attempts.push({name,sport:spec.edgeSport,stage:'resolve',detail:`mlbId=${id}; matched=${displayName}`});
-
- const year=new Date().getUTCFullYear();
- for(const season of [year,year-1]){
-  const url=new URL(`https://statsapi.mlb.com/api/v1/people/${encodeURIComponent(id)}/stats/`);
-  url.searchParams.set('stats','gameLog');
-  url.searchParams.set('group','hitting,pitching,fielding');
-  url.searchParams.set('season',String(season));
-  const payload=await json(url.toString(),6*3600000);
-  const rows:AnyRow[]=[];
-  for(const groupValue of arr(obj(payload).stats)){
-   const group=obj(groupValue);
-   for(const splitValue of arr(group.splits)){
-    const split=obj(splitValue);
-    const stat=obj(split.stat);
-    if(!Object.keys(stat).length)continue;
-    const game=obj(split.game);
-    const opponent=obj(split.opponent);
-    const team=obj(split.team);
-    rows.push({
-     playerName:displayName,
-     playerId:id,
-     sport:spec.edgeSport,
-     eventId:str(game.gamePk||game.id)||`mlb-${id}-${str(split.date)}-${rows.length}`,
-     gameDate:str(split.date),
-     opponent:str(opponent.name||opponent.teamName),
-     team:str(team.name||team.teamName),
-     homeAway:split.isHome===true?'home':split.isHome===false?'away':'',
-     stats:stat,
-     source:'mlb-statsapi-gamelog'
-    });
-   }
-  }
-  attempts.push({name,sport:spec.edgeSport,stage:'gamelog',detail:`MLB season ${season}: rows=${rows.length}`});
-  if(rows.length)return {athlete,rows,attempts};
- }
-
- return {athlete,rows:[] as AnyRow[],attempts};
-}
-
-async function fetchPlayer(name:string,spec:EspnSpec){
- if(spec.league==='mlb')return fetchMlbPlayer(name,spec);
+async function fetchPlayer(name:string,spec:EspnSpec,team:string){
  const attempts:Array<{name:string;sport:string;stage:string;detail:string}>=[];
  const cleanName=cleanPlayerLabel(name);
  const buildSearch=()=>{
@@ -328,12 +165,12 @@ async function fetchPlayer(name:string,spec:EspnSpec){
  const candidates=collectAthleteCandidates(search);
  attempts.push({
   name,sport:spec.edgeSport,stage:'search',
-  detail:`candidates=${candidates.length}; exact=${candidates.filter(x=>normalizeSearchName(x.name)===normalizeSearchName(name)).length}`
+  detail:`candidates=${candidates.length}; exact=${candidates.filter(x=>normalizePlayerName(x.name)===normalizePlayerName(name)).length}`
  });
 
- const athlete=resolveAthlete(search,cleanName,spec);
+ const athlete=resolveAthlete(search,cleanName,spec,team);
  if(!athlete){
-  attempts.push({name,sport:spec.edgeSport,stage:'resolve',detail:'no unique exact-name athlete match'});
+  attempts.push({name,sport:spec.edgeSport,stage:'resolve',detail:'no unique exact name, league and team match'});
   return {athlete:null,rows:[] as AnyRow[],attempts};
  }
 
@@ -348,7 +185,8 @@ async function fetchPlayer(name:string,spec:EspnSpec){
    attempts.push({name,sport:spec.edgeSport,stage:'gamelog',detail:`season ${season}: request failed or empty JSON`});
    continue;
   }
-  const rows=gamelogRows(gamelog,athlete,spec);
+  const receipt=cache.get(url)?.at;
+  const rows=receipt===undefined?[]:projectEspnPlayerHistory({payload:gamelog,athlete,sport:spec.edgeSport,team,observedAt:new Date(receipt).toISOString()});
   attempts.push({name,sport:spec.edgeSport,stage:'gamelog',detail:`season ${season}: rows=${rows.length}`});
   if(rows.length)return {athlete,rows,attempts};
  }
@@ -365,25 +203,26 @@ async function run(markets:Market[]):Promise<PublicPlayerBootstrapResult>{
  const sql=db();
  if(!sql)return {...base,warnings:['database not configured']};
 
- const byName=new Map<string,{name:string;spec:EspnSpec}>();
+ const byName=new Map<string,{name:string;spec:EspnSpec;team:string}>();
  for(const market of markets){
   const name=market.playerContext?.name;
   const spec=specForMarket(market);
-  if(!name||!spec)continue;
-  const key=normalizePlayerName(name);
-  if(key&&!byName.has(key))byName.set(key,{name,spec});
+  const team=market.playerContext?.team;
+  if(!name||!spec||!team)continue;
+  const key=JSON.stringify([normalizePlayerName(name),spec.edgeSport,normalizePlayerName(team)]);
+  if(!byName.has(key))byName.set(key,{name,spec,team});
  }
  base.requested=byName.size;
  if(!byName.size)return base;
 
- const names=[...byName.keys()];
+ const names=[...new Set([...byName.values()].map(x=>normalizePlayerName(x.name)))];
  const existing=await sql`
-  select normalized_name as "normalizedName"
+  select normalized_name as "normalizedName",sport,team
   from athletes
   where normalized_name in ${sql(names)}
  `.catch(()=>[]);
- const known=new Set((existing as any[]).map(x=>String(x.normalizedName)));
- base.alreadyKnown=known.size;
+ const known=new Set((existing as any[]).map(x=>JSON.stringify([String(x.normalizedName),String(x.sport),normalizePlayerName(String(x.team||''))])));
+ base.alreadyKnown=[...byName.keys()].filter(k=>known.has(k)).length;
 
  const missing=[...byName.entries()]
   .filter(([key])=>!known.has(key))
@@ -393,7 +232,7 @@ async function run(markets:Market[]):Promise<PublicPlayerBootstrapResult>{
  base.searched=missing.length;
  const fetched=await Promise.all(
   missing.map(async([,item])=>{
-   try{return await fetchPlayer(item.name,item.spec)}
+   try{return await fetchPlayer(item.name,item.spec,item.team)}
    catch(error){return {
     athlete:null,rows:[] as AnyRow[],
     attempts:[{name:item.name,sport:item.spec.edgeSport,stage:'exception',detail:error instanceof Error?error.message:'unknown error'}]
