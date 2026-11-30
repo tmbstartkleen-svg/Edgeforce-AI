@@ -1,0 +1,64 @@
+name: EdgeForce V283 isolated scalp accounting verification
+on:
+  pull_request:
+    paths:
+      - 'src/lib/intelligence-core/scalp-paper-accounting.mjs'
+      - 'tests/scalp-paper-accounting.test.mjs'
+      - '.github/workflows/isolated-scalp-paper-accounting.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-v283-scalp-paper-accounting
+  cancel-in-progress: true
+jobs:
+  paper-accounting:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/v283-paper-scalp-risk'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/scalp-paper-accounting.test.mjs
+      - name: Verify exact V282 research artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15359854623" > metadata.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15359854623/zip" > research.zip
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          m=json.loads(pathlib.Path('metadata.json').read_text())
+          expected='sha256:59ba27bff76b2c1cb4d8a703f8213291ac26b9da9fb05c6b3700702b5cb474b4'
+          p=pathlib.Path('research.zip')
+          assert m['id']==15359854623 and m['workflow_run']['id']==46385468940 and m['workflow_run']['head_sha']=='43877c3c713b3b443af28aab8d9eacb97d5c6608' and not m['expired']
+          assert p.stat().st_size<1024*1024 and m['digest']==expected and 'sha256:'+hashlib.sha256(p.read_bytes()).hexdigest()==expected
+          with zipfile.ZipFile(p) as z:
+              assert z.namelist()==['market-path-research.json']
+              assert z.getinfo('market-path-research.json').file_size<=1024*1024
+              pathlib.Path('market-path-research.json').write_bytes(z.read('market-path-research.json'))
+          PY
+      - name: Validate historical evidence is not fill evidence
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {assessScalpEvidence} from './src/lib/intelligence-core/scalp-paper-accounting.mjs';
+          const gate=assessScalpEvidence(JSON.parse(fs.readFileSync('market-path-research.json')));
+          if(gate.reason!=='MISSING_INDEPENDENT_GAMES_AND_FILL_EVIDENCE'||gate.executionEligible!==false||gate.netRoi!==null)throw Error('Unexpected evidence gate');
+          const report={schema:'V283_SCALP_ACCOUNTING_EVIDENCE_V1',project:'EdgeForce',gate,paidOddsApiRequests:0,databaseWrites:0};
+          fs.writeFileSync('scalp-accounting-evidence.json',JSON.stringify(report,null,2));
+          console.log(JSON.stringify(report));
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v283-scalp-accounting-evidence-${{ github.event.pull_request.head.sha }}
+          path: scalp-accounting-evidence.json
+          if-no-files-found: warn
+          retention-days: 7
