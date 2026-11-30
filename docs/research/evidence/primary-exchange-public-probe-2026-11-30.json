@@ -1,0 +1,50 @@
+{
+  "schema": "EDGEFORCE_PRIMARY_EXCHANGE_PUBLIC_PROBE_V1",
+  "scope": "manual read-only connectivity check",
+  "probes": [
+    {
+      "venue": "KALSHI",
+      "endpoint": "https://external-api.kalshi.com/trade-api/v2/historical/cutoff",
+      "method": "GET",
+      "httpStatus": null,
+      "result": "DNS_RESOLUTION_FAILED"
+    },
+    {
+      "venue": "KALSHI",
+      "endpoint": "https://external-api.kalshi.com/trade-api/v2/markets?limit=1&status=open",
+      "method": "GET",
+      "httpStatus": null,
+      "result": "DNS_RESOLUTION_FAILED"
+    },
+    {
+      "venue": "POLYMARKET_US",
+      "endpoint": "https://gateway.polymarket.us/v1/markets?limit=1",
+      "method": "GET",
+      "httpStatus": null,
+      "result": "DNS_RESOLUTION_FAILED"
+    }
+  ],
+  "observedError": "[Errno -3] Temporary failure in name resolution",
+  "sourceDocumentation": {
+    "kalshi": "https://docs.kalshi.com/getting_started/historical_data",
+    "polymarketUS": "https://docs.polymarket.us/api-reference/price-history/get-price-history"
+  },
+  "interpretation": "No HTTP response received. This is an environment-level reachability failure, not evidence of invalid credentials, provider outage, unsupported market or empty history.",
+  "next": "Use existing authorized read-only collector runtime when reachable. Record raw response hashes, status, exact contract identity and separate source timestamps; verify market and trade cutoff independently. Do not retry repeatedly from same unavailable runtime.",
+  "sourcePriority": {
+    "primary": [
+      "KALSHI",
+      "POLYMARKET_US"
+    ],
+    "supplemental": [
+      "POLYMARKET_GLOBAL"
+    ],
+    "otherSportsbookAdapters": "RETAINED"
+  },
+  "newHistoricalPricesVerified": 0,
+  "calibrationEligible": false,
+  "executionEligible": false,
+  "paidApiRequests": 0,
+  "databaseWrites": 0,
+  "productionChanges": false
+}
