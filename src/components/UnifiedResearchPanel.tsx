@@ -1,13 +1,27 @@
 'use client';
-import {useState} from 'react';
+import {useEffect,useState} from 'react';
 import {releaseEvidence as r,releaseCoverage} from '@/lib/intelligence-core/dashboard-release-evidence.mjs';
 import {researchSnapshot as s,summarizeReferenceWindows,type OutcomeFilter,type Horizon} from '@/lib/intelligence-core/unified-research-snapshot.mjs';
 const fmt=(n:number)=>n.toLocaleString('en-US');
-export default function UnifiedResearchPanel({onNavigate}:{onNavigate:(view:'markets'|'gambly-evidence'|'prediction-arbs')=>void}){
+export default function UnifiedResearchPanel({onNavigate,operatorToken}:{onNavigate:(view:'markets'|'gambly-evidence'|'prediction-arbs')=>void;operatorToken:string}){
  const [outcome,setOutcome]=useState<OutcomeFilter>('ALL'),[seconds,setSeconds]=useState<Horizon>(60);
+ const [warehouse,setWarehouse]=useState<{recordCount:number;verifiedAt:string;counts:Record<string,number>}|null>(null);
+ const [warehouseStatus,setWarehouseStatus]=useState('Not connected');
+ useEffect(()=>{
+  let active=true;setWarehouse(null);setWarehouseStatus(operatorToken?'Checking warehouse…':'Operator authentication required');
+  if(!operatorToken)return;
+  const controller=new AbortController();
+  fetch('/api/operations/research-warehouse',{headers:{Authorization:'Bearer '+operatorToken},cache:'no-store',signal:controller.signal})
+   .then(async res=>{const j=await res.json();if(!res.ok||j.ok!==true||j.countsReconciled!==true||j.importCertificatePresent!==true||j.calibrationEligible!==false||j.executionEligible!==false||!Number.isSafeInteger(j.recordCount)||!j.counts)throw Error('Warehouse not available');if(active){setWarehouse(j);setWarehouseStatus('Database verified');}})
+   .catch(()=>{if(active){setWarehouse(null);setWarehouseStatus('Warehouse connection unavailable');}});
+  return()=>{active=false;controller.abort();};
+ },[operatorToken]);
  const w=summarizeReferenceWindows({outcome,seconds}),coverage=releaseCoverage();
  const stats=[['Historical action records',fmt(s.actions),'Four basketball fixtures'],['Observed minute buckets',fmt(s.minuteBuckets),'Not verified minute-close states'],['Historical price samples',fmt(s.priceSamples),'One independent game'],['Matched action-price pairs',fmt(s.matchedActionPricePairs),'Retrospective only']];
  return <section aria-label="Unified EdgeForce research">
+  <div className="efops-panel"><div className="efops-panel-head"><h2>Persistent research warehouse</h2><span className="efops-pill">{warehouseStatus}</span></div>
+   {warehouse?<><p>Verified {warehouse.verifiedAt} · {fmt(warehouse.recordCount)} retrospective records. Not a live feed or calibrated model.</p><div className="efops-grid">{Object.entries(warehouse.counts).map(([kind,count])=><div className="efops-stat" key={kind}><span>{kind.replaceAll('_',' ')}</span><strong>{fmt(count)}</strong></div>)}</div></>:<p>Remote readback is unavailable; the dated evidence below is not a substitute for a current database connection.</p>}
+  </div>
   <div className="efops-panel"><div className="efops-panel-head"><h2>Unified research evidence</h2><span className="efops-pill">DATED SNAPSHOT</span></div>
    <p>Reviewed {r.asOf} · {r.scope}. Dated reference data, not a live market feed.</p>
    <div className="efops-grid">{[['Historical fixture references',fmt(r.historical.fixtures),'Not verified training games'],['Partitions attempted',fmt(coverage.attempted)+' / '+fmt(r.historical.total),coverage.attemptedPercent.toFixed(2)+'% attempted, not certified coverage'],['Empty partitions',fmt(r.historical.emptyUnverified),'Unverified source responses'],['Player-game identity pairs',fmt(r.integration.playerFixtureReferences),'Not verified individual stat totals']].map(([label,value,note])=><div className="efops-stat" key={label}><span>{label}</span><strong>{value}</strong><small>{note}</small></div>)}</div>
@@ -23,7 +37,7 @@ export default function UnifiedResearchPanel({onNavigate}:{onNavigate:(view:'mar
   </div>
   <div className="efops-panel"><h2>Calibration and paper-trading readiness</h2><div className="efops-grid">{[['Training fixtures',s.verifiedTrainingGames+' / '+s.requiredTrainingGames],['Holdout fixtures',s.verifiedHoldoutGames+' / '+s.requiredHoldoutGames],['Historical net ROI','Unavailable'],['Calibrated Brier score','Unavailable']].map(([label,value])=><div className="efops-stat" key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>
    <p>Log loss: unavailable. No verified historical fills. Live stream, independent training, chronological validation and model promotion are not certified.</p>
-   <h3>Operational acceptance</h3><p>Research only. Public Polymarket discovery did not identify an eligible NBA market; zero verified WebSocket connections. Kalshi authenticated stream, live Gambly ingestion, durable shared storage, prospective prediction attestation and continuous dashboard refresh are not certified. Verified prospective paper round trips: {r.performance.verifiedPaperRoundTrips}. Production promotion remains disabled.</p>
+   <h3>Operational acceptance</h3><p>Research only. Public Polymarket discovery did not identify an eligible NBA market; zero verified WebSocket connections. Kalshi authenticated stream, live Gambly ingestion, production shared storage, prospective prediction attestation and continuous dashboard refresh are not certified. Verified prospective paper round trips: {r.performance.verifiedPaperRoundTrips}. Production promotion remains disabled.</p>
    <h3>Synthetic verification — not historical results</h3><p>{fmt(s.syntheticTrials)} test trials; {s.syntheticReplay.entries} entries, {s.syntheticReplay.exits} exits, {s.syntheticReplay.wins} win, {s.syntheticReplay.losses} loss, {s.syntheticReplay.unfilledExits} unresolved exit. Capital reconciliation passed. Execution disabled.</p>
   </div>
   <div className="efops-panel"><h2>Source evidence</h2><p>These CI run records support the dated snapshot. Downloadable CI artifacts have limited retention.</p><div className="efops-tablebox"><table><thead><tr><th>Evidence</th><th>Workflow run</th><th>Artifact ID</th><th>Commit</th></tr></thead><tbody>{[...s.sources,...r.sources].map(x=><tr key={x.runId}><td>{x.label}</td><td><a className="efops-research-source" href={'https://github.com/tmbstartkleen-svg/Edgeforce-AI/actions/runs/'+x.runId} target="_blank" rel="noreferrer">{x.runId}</a></td><td>{x.artifactId}</td><td>{x.head.slice(0,12)}</td></tr>)}</tbody></table></div></div>
