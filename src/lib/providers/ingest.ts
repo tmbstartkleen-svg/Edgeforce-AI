@@ -1,3 +1,4 @@
+import {demoFallbackAllowed} from '../intelligence-core/live-source-policy.mjs';
 import {buildPriceReview,isPriceReviewSlot} from './priceReview';
 import {configuredProviders} from './config';
 import {fetchNormalizedOdds} from './odds';
@@ -126,8 +127,7 @@ export async function ingestOdds(options:IngestOddsOptions={}){
    warnings:[...live.warnings,`Live odds unavailable; using stored markets no older than ${maxStoredAge} minutes`]
   };
  }
- const production=(process.env.DEPLOYMENT_ENV==='production'||process.env.VERCEL_ENV==='production');
- const allowDemo=!production; // No fabricated demo odds in production.
+ const allowDemo=demoFallbackAllowed(process.env); // No implicit demo data.
  if(!allowDemo){
   return {
    ...live,
@@ -138,8 +138,8 @@ export async function ingestOdds(options:IngestOddsOptions={}){
    liveRefreshMs,
    nextLiveRefreshMs:Math.max(0,liveRefreshMs-freshestStoredAgeMs),
    warnings:[...live.warnings,stored.length
-    ?'Stored odds were too stale; production demo fallback is disabled'
-    :'No live or fresh stored odds are available; production demo fallback is disabled']
+    ?'Stored odds were too stale; demo fallback is disabled'
+    :'No live or fresh stored odds are available; demo fallback is disabled']
   };
  }
  return {
