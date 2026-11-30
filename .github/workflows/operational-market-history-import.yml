@@ -20,8 +20,14 @@ jobs:
         run: |
           set -euo pipefail
           head=2566b55a7673043463ee5921baeb0d3b6c83ff18
-          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/operational-market-history-expansion.yml/runs?head_sha=$head&event=push&per_page=20" > runs.json
-          run=$(jq -er '[.workflow_runs[]|select(.head_sha=="2566b55a7673043463ee5921baeb0d3b6c83ff18" and .event=="push" and .status=="completed")]|if length==1 then .[0].id else error("exact completed run unavailable") end' runs.json)
+          run=0
+          for attempt in $(seq 1 24); do
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/operational-market-history-expansion.yml/runs?head_sha=$head&event=push&per_page=20" > runs.json
+            run=$(jq -er --arg head "$head" '[.workflow_runs[]|select(.head_sha==$head and .event=="push" and .status=="completed")]|if length==1 then .[0].id elif length==0 then 0 else error("ambiguous source runs") end' runs.json)
+            if [ "$run" != 0 ]; then break; fi
+            sleep 10
+          done
+          if [ "$run" = 0 ]; then echo "Exact source capture not completed within bounded polling window"; exit 1; fi
           echo "$run" > run-id
           jq -er --argjson run "$run" '.workflow_runs[]|select(.id==$run)|.conclusion' runs.json > conclusion
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" > artifacts.json
