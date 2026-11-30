@@ -1,6 +1,7 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
 import {createOperationsRequestScope,readOperationsResponse} from '@/lib/operations-request.mjs';
+import {reviewPersonnel,type PersonnelReview} from '@/lib/intelligence-core/personnel-review.mjs';
 import type {SimulationEvidence,SportsCoverageRow,IndependentResearchStatus} from '@/lib/intelligence-core/sports-evidence.mjs';
 type Quote={sport:string;league:string;event:string;market:string;selection:string;bookmaker:string;odds:number;sourceId:string;upstreamId:string;observedAt:string;payloadHash:string;monteCarlo:SimulationEvidence|null};
 type Evidence={ok:boolean;generatedAt:string;coverage:SportsCoverageRow[];rows:Quote[];approvedOddsSources:number;sampleLimited:boolean;researchStatus?:IndependentResearchStatus};
@@ -8,7 +9,15 @@ const date=(s:string|null)=>s?new Date(s).toLocaleString():'No observation';
 export default function SportsEvidencePanel({token}:{token:string}){
  const [data,setData]=useState<Evidence|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[search,setSearch]=useState('');
  const scope=useRef(createOperationsRequestScope());
- useEffect(()=>{const current=scope.current;return()=>current.reset()},[]);
+ const [localReview,setLocalReview]=useState<PersonnelReview|null>(null),[localError,setLocalError]=useState('');
+ const localSequence=useRef(0);
+ function clearLocal(){localSequence.current++;setLocalReview(null);setLocalError('');}
+ async function reviewLocal(file:File|undefined){
+  const seq=++localSequence.current;setLocalReview(null);setLocalError('');if(!file)return;
+  if(file.size>4*1024*1024){setLocalError('Evidence file exceeds the 4 MiB limit.');return;}
+  try{const result=reviewPersonnel(JSON.parse(await file.text()));if(seq===localSequence.current)setLocalReview(result);}catch{if(seq===localSequence.current)setLocalError('Invalid JSON evidence file.');}
+ }
+ useEffect(()=>{const current=scope.current;return()=>{current.reset();localSequence.current++}},[]);
  async function load(){
   const request=scope.current.begin();setBusy(true);setError('');
   try{const response=await fetch('/api/operations/sports-evidence',{headers:{authorization:'Bearer '+token.trim()},cache:'no-store',signal:request.signal});
@@ -45,5 +54,12 @@ export default function SportsEvidencePanel({token}:{token:string}){
    <div className="efops-tablebox"><table><thead><tr><th>Sport / League</th><th>Family</th><th>Score observations</th><th>Latest source time</th><th>Coverage status</th></tr></thead><tbody>{coverage.map(x=><tr key={x.id}><td>{x.label}</td><td>{x.family}</td><td>{x.observations.toLocaleString()}</td><td>{date(x.latest)}</td><td>{x.status.replaceAll('_',' ')}<br/><small>{x.sources.join(', ')||'No stored source evidence'}</small></td></tr>)}</tbody></table></div>
    {!coverage.length&&<p>No registered sports or observed sources match this search.</p>}
   </>}
+   <h3>Local PlayerIQ archive review</h3>
+   <p>Extract the personnel JSON from its archive and select it below. It is processed in this browser only, never uploaded, persisted, or merged with live evidence. Receipt timestamps do not verify upstream freshness. This review does not certify player availability, calibration, or execution.</p>
+   <label className="efops-field">Personnel evidence JSON<input type="file" accept=".json,application/json" onChange={e=>{const f=e.currentTarget.files?.[0];e.currentTarget.value='';void reviewLocal(f)}}/></label>
+   <button type="button" className="efops-action" onClick={clearLocal}>Clear local review</button>
+   {localError&&<p role="alert" className="efops-error">{localError}</p>}
+   {localReview&&!localReview.ok&&<p role="alert" className="efops-error">Invalid or inconsistent evidence archive.</p>}
+   {localReview?.ok&&<><p role="status">Reference only · Latest local receipt: {date(localReview.latestReceiptAt)}</p><div className="efops-grid">{[['Roster records',localReview.rosterRecords],['Player-game records',localReview.playerGameRows],['Played',localReview.played],['Did not play',localReview.dnp],['Unknown participation',localReview.unknown],['Injury references',localReview.injuryRecords]].map(([label,value])=><div className="efops-stat" key={label}><span>{label}</span><strong>{value}</strong></div>)}</div><p>Brier: unavailable · ROI: unavailable · Execution: disabled. Zero injury references does not mean no injuries.</p></>}
  </section>;
 }

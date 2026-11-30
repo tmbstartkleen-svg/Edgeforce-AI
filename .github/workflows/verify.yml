@@ -35,6 +35,8 @@ jobs:
         run: python3 -m py_compile ml-service/app.py
       - run: npm run lint
       - run: npm run typecheck
+      - name: Verify local PlayerIQ archive review
+        run: node --test tests/personnel-review.test.mjs
       - name: Verify Monte V2 correlated research and reliability
         run: npm run test:monte-v2
       - name: Verify player evidence research pipeline
