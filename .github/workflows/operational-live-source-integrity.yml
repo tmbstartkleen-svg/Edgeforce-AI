@@ -1,0 +1,26 @@
+name: EdgeForce operational live-source integrity
+on:
+  pull_request:
+    paths:
+      - 'src/lib/intelligence-core/live-source-policy*'
+      - 'src/lib/providers/ingest.ts'
+      - 'src/app/api/data-quality/route.ts'
+      - 'src/app/api/live-data/status/route.ts'
+      - 'tests/live-source-policy.test.mjs'
+      - '.github/workflows/operational-live-source-integrity.yml'
+permissions:
+  contents: read
+jobs:
+  source-integrity:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ops/fail-closed-live-source'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/live-source-policy.test.mjs tests/main-dashboard-evidence.test.mjs
