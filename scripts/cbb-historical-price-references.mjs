@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import {normalizePolyHistory,alignHistoricalActions} from '../src/lib/intelligence-core/historical-market-alignment.mjs';
-import {exactCandidate} from './historical-market-expansion.mjs';
+import {exactCandidate,candidateDiagnostics} from './historical-market-expansion.mjs';
 const hash=x=>createHash('sha256').update(x).digest('hex');
 const arr=x=>{try{const a=typeof x==='string'?JSON.parse(x):x;return Array.isArray(a)?a:[];}catch{return [];}};
 const norm=x=>typeof x==='string'?x.trim().replace(/\s+/g,' ').toLowerCase():'';
@@ -21,8 +21,9 @@ const results=[];
 async function get(url,receipts){
  if(requests>=12)throw Error('REQUEST_BUDGET');
  requests++;
- const res=await fetch(url,{method:'GET',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(8000),headers:{Accept:'application/json'}});
- const receipt={url,status:res.status,receivedAt:new Date().toISOString()};receipts.push(receipt);
+ const receipt={url,attemptedAt:new Date().toISOString(),status:null,receivedAt:null};receipts.push(receipt);
+ let res;try{res=await fetch(url,{method:'GET',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(8000),headers:{Accept:'application/json'}});}catch(e){receipt.failure='NETWORK_OR_TIMEOUT';throw Error('NETWORK_OR_TIMEOUT');}
+ receipt.status=res.status;receipt.receivedAt=new Date().toISOString();
  if(!res.ok){await res.body?.cancel();throw Error('HTTP_'+res.status);}
  if(!res.body||(res.url&&res.url!==url)||!/^application\/(?:json|[^;]+\+json)(?:;|$)/i.test(res.headers.get('content-type')||'')){await res.body?.cancel();throw Error('INVALID_RESPONSE');}
  const reader=res.body.getReader(),parts=[];let size=0;
@@ -36,12 +37,14 @@ function save(){
  fs.writeFileSync('cbb-price-reference.json',b);fs.writeFileSync('cbb-price-summary.json',JSON.stringify({...summary,archiveSha256:hash(b)},null,2));return summary;
 }
 for(const c of candidates){
- const g={candidate:c,requests:[],mapping:null,observations:[],reason:null,...flags};results.push(g);
+ const g={candidate:c,requests:[],mapping:null,contractDiagnostics:null,observations:[],reason:null,...flags};results.push(g);
  try{
   const matches=archive.results.filter(x=>x.fixture?.sport==='ncaab'&&x.fixture.providerEventId===c.eventId&&x.action?.ok&&x.action.finalScoreReconciles&&x.box?.ok&&x.box.pointsReconciled);
   if(matches.length!==1)throw Error('PINNED_ACTION_IDENTITY');
   const x=matches[0],f=x.fixture,actions=x.action.actions;
   if(f.homeId!==c.homeId||f.awayId!==c.awayId||f.startAt!==c.startAt||f.providerReportsCompleted!==true||f.providerStatus!=='STATUS_FINAL'||actions.length!==c.n||new Set(actions.map(a=>a.playId)).size!==c.n||actions.some(a=>a.eventId!==c.eventId||a.wallClockKind!=='PROVIDER_REPORTED_ACTION_TIME'||!Number.isFinite(Date.parse(a.wallClockAt))))throw Error('PINNED_ACTION_MISMATCH');
+  const lastAction=actions.at(-1);
+  if(lastAction.homeScore!==c.homeScore||lastAction.awayScore!==c.awayScore)throw Error('ARCHIVE_FINAL_SCORE_MISMATCH');
   const times=actions.map(a=>Date.parse(a.wallClockAt)).sort((a,b)=>a-b);
   if(new Date(times[0]).toISOString()!==c.first||new Date(times.at(-1)).toISOString()!==c.last)throw Error('ACTION_WINDOW_MISMATCH');
   const e=await get('https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/summary?event='+c.eventId,g.requests);
@@ -52,7 +55,10 @@ for(const c of candidates){
    if(t?.team?.id!==c[side+'Id']||![t.team.displayName,t.team.location+' '+t.team.name].some(v=>norm(v)===norm(c[side]))||String(t.score)!==String(c[side+'Score']))throw Error('TEAM_OR_FINAL_SCORE_MISMATCH');
   }
   const meta=await get('https://gamma-api.polymarket.com/events/slug/'+c.slug,g.requests);
-  const m=exactCandidate(meta.body,{slug:c.slug,teams:[{name:c.away},{name:c.home}],dateLabel:'January 16',timeLabel:c.timeLabel});
+  const criteria={slug:c.slug,teams:[{name:c.away},{name:c.home}],dateLabel:'January 16',timeLabel:c.timeLabel};
+  const diagnostic=candidateDiagnostics(meta.body,criteria);
+  g.contractDiagnostics={eventSlugMatches:diagnostic.eventSlugMatches,marketCount:diagnostic.marketCount,exactSlugCount:diagnostic.exactSlugCount??null,checks:diagnostic.checks.map(({marketId,slug,outcomes,descriptionSha256,predicates,failed})=>({marketId,slug,outcomes,descriptionSha256,predicates,failed}))};
+  const m=exactCandidate(meta.body,criteria);
   if(!m||m.sportsMarketType!=='moneyline')throw Error('EXACT_MONEYLINE_NOT_VERIFIED');
   const rules=norm(m.description);
   const expected=order=>norm('In the upcoming CBB game, scheduled for January 16 at '+c.timeLabel+' ET: '+order.map(k=>'If the '+c[k]+' win, the market will resolve to "'+c[k]+'".').join(' ')+' If the game is postponed, this market will remain open until the game has been completed. If the game is canceled entirely, with no make-up game, this market will resolve 50-50. The result will be determined based on the final score including any overtime periods.');
@@ -61,6 +67,7 @@ for(const c of candidates){
   if(!/^\d+$/.test(String(m.id))||tokens.length!==2||labels.length!==2||new Set(tokens).size!==2)throw Error('TOKEN_IDENTITY_MISMATCH');
   g.mapping={marketId:String(m.id),slug:c.slug,labels,tokens,rulesHash:hash(m.description),identityEvidenceHash:meta.receiptSha256,sourceTeamReceipt:e.receiptSha256};
   const lo=Math.floor(times[0]/60000)*60-60,hi=Math.ceil(times.at(-1)/60000)*60;
+  g.historyWindow={startUnix:lo,endUnix:hi,classification:'OBSERVED_ACTION_WINDOW_WITH_ONE_MINUTE_LEAD_IN',pregameCoverageVerified:false};
   for(let i=0;i<2;i++){
    const role=norm(labels[i])===norm(c.away)?'AWAY':norm(labels[i])===norm(c.home)?'HOME':null;
    if(!role)throw Error('OUTCOME_ROLE_MISMATCH');
@@ -73,7 +80,7 @@ for(const c of candidates){
    g.observations.push({role,contractId:tokens[i],points:n.observations,alignment});
   }
   g.reason=g.observations.every(o=>o.points.length>0)?'RETROSPECTIVE_REFERENCE_ONLY':'EMPTY_OR_PARTIAL_HISTORY';
- }catch(e){g.reason=String(e.message??'CAPTURE_FAILED').slice(0,100);if(['HTTP_401','HTTP_403','HTTP_429','REQUEST_BUDGET'].includes(g.reason))stopReason=g.reason;}
+ }catch(e){g.reason=String(e.message??'CAPTURE_FAILED').slice(0,100);if(['HTTP_401','HTTP_403','HTTP_429','REQUEST_BUDGET','NETWORK_OR_TIMEOUT'].includes(g.reason))stopReason=g.reason;}
  save();if(stopReason)break;
 }
 const summary=save();console.log(JSON.stringify(summary));
