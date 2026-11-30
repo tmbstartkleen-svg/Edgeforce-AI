@@ -1,0 +1,48 @@
+{
+  "schema": "EDGEFORCE_HISTORICAL_RETRY_PARSER_EVIDENCE_V1",
+  "asOf": "2026-11-30",
+  "parser": {
+    "commit": "bdcf6c04f5f16754fdcd2b40efdaeff191aff9aa",
+    "blob": "522aba27854d244c4712dcaf7e726909f0bf8c94",
+    "localExecutionAndGitBlobMatch": true
+  },
+  "source": {
+    "archiveSha256": "402da58731540c37ca0c5c2ef073ced2a4c7c8f1163c1b0f437f229971b0871b",
+    "verifiedHistoricalResponses": 224,
+    "completedCaptures": 17,
+    "uniqueFixtures": 570,
+    "uniquePartitions": 168,
+    "summaryFixtures": 56,
+    "reviewRequired": 0,
+    "priorMergedInventoryIdentical": true
+  },
+  "syntheticRegression": {
+    "repeatedCapture": {
+      "passed": true,
+      "uniqueFixtures": 570,
+      "uniquePartitions": 168,
+      "partitionObservations": 180,
+      "summaryObservations": 60,
+      "reviewRequired": 0
+    },
+    "completionStateChange": {
+      "passed": true,
+      "quarantinedFixtures": 1,
+      "pendingWarehouseDedup": 569
+    },
+    "corruptedResponse": {
+      "passed": true,
+      "error": "response hash mismatch"
+    }
+  },
+  "limitations": [
+    "Synthetic replay is not an actual new historical capture.",
+    "Parser preserves observation versions but does not certify completeness or warehouse persistence.",
+    "No production changes, database reads or writes, or model promotion."
+  ],
+  "databaseReads": 0,
+  "databaseWrites": 0,
+  "warehouseImported": false,
+  "calibrationEligible": false,
+  "executionEligible": false
+}
