@@ -54,7 +54,7 @@ test('college football, college basketball and WNBA are independently scoped and
   const x=sportCase(sport),r=run(x);
   assert.equal(r.status,'SCORE_HISTORY_RESEARCH_ONLY',sport);
   assert.equal(r.frequencies.draw.hits,0);
-  assert.equal(r.modelId,'weighted-observed-score-pairs-v3');
+  assert.equal(r.modelId,'recency-strength-score-pairs-v4');
   assert.equal(r.calibrated,false);
   assert.equal(run({...x,history:x.history.map(h=>({...h,awayScore:h.homeScore}))}).reason,'INSUFFICIENT_SCORE_HISTORY');
  }
