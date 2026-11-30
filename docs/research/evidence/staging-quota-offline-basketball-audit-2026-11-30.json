@@ -1,0 +1,59 @@
+{
+  "schema": "EDGEFORCE_OFFLINE_BASKETBALL_BATCH3_MIGRATION_V1",
+  "utcDay": "2026-11-30",
+  "insights": {
+    "source": "Cloudflare D1 Insights database and query usage management API; since 2026-11-30T00:00:00Z; returned five database rows",
+    "databaseRowsRead": {
+      "edgeforce-intelligence-staging": 6552930,
+      "edgeforce-d1-pilot-isolated": 155948,
+      "marketflow-history-isolated": 76788,
+      "safeguard-state": 68818,
+      "edgeforce-intelligence": 65
+    },
+    "reportedTotal": 6854549,
+    "expensiveIntegrityQuery": {
+      "rowsRead": 2906944,
+      "executions": 1,
+      "source": "scripts/research/basketball-batch3-integrity-audit.sql"
+    },
+    "otherExpensiveStagingQueries": [
+      {
+        "operation": "cross-artifact duplicate fixture checks",
+        "rowsRead": 593400,
+        "executions": 24
+      },
+      {
+        "operation": "PRAGMA foreign_key_check",
+        "rowsRead": 446094,
+        "executions": 15
+      }
+    ]
+  },
+  "offlineAudit": {
+    "scriptCommit": "28e4719e6d44ad20be2ce94fa8a1991338737c67",
+    "scriptBlob": "3a1655babf38b171cbb2203a624c0d347fcf61de",
+    "sourceArtifact": 15370390008,
+    "sourceMember": "basketball-evidence-batch3.json",
+    "sourceSha256": "5c35844a1948c5a02609be4a5ad9c2cc1708f40a500f47086c695462a1c5585e",
+    "checksPassed": true,
+    "games": 11,
+    "nbaGames": 5,
+    "ncaabGames": 6,
+    "actions": 5248,
+    "actionPlayerLinks": 5720,
+    "minuteStates": 485,
+    "players": 315,
+    "derivedRecordCount": 11779,
+    "excludedEvent": "401810617",
+    "databaseReads": 0,
+    "databaseWrites": 0,
+    "d1PersistenceVerified": false,
+    "calibrationEligible": false,
+    "executionEligible": false
+  },
+  "limitations": [
+    "Actual local source-artifact integrity audit passed; not a D1 readback or certificate.",
+    "No automatic migration of existing workflows, production deployment or savings measurement.",
+    "Avoid repeating expensive staging SQL; preserve separate bounded persistence verification when capacity permits."
+  ]
+}
