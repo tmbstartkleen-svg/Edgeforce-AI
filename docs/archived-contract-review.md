@@ -1,0 +1,5 @@
+# V206 archived contract review bridge
+
+This offline research module joins a hash-verified fixture archive row to two separately reviewed venue detail responses. It binds exact source event, contract and outcome identifiers, the review's canonical fixture and its evidence hash, the exact selected rule-text fields, and chronological capture/review times. The Polymarket US path is separate from Gamma; international records are rejected. Normalized rule terms are supplied by an independent reviewer, not extracted by title similarity.
+
+No live matching, polling or order route invokes this module. The test payloads are synthetic, not evidence of live venue schemas or actual rule equivalence. Before use, collect genuine read-only detail responses into a trusted archive, validate actual rule-bearing fields for each venue, verify archive provenance and reviewer authorization, and record an independently approved normalized mapping. Hash agreement alone is not authentication. All certification and execution flags remain false.
