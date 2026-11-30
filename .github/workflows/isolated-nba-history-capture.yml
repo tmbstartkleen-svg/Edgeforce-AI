@@ -13,9 +13,9 @@ concurrency:
   cancel-in-progress: true
 jobs:
   capture:
-    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/v269-nba-history-capture'
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/v270-nba-research-candidates'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 7
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -32,7 +32,7 @@ jobs:
           node scripts/basketball-history-capture.mjs > nba-history-evidence.json
           code=$?
           set -e
-          node --input-type=module -e "import fs from 'node:fs';const r=JSON.parse(fs.readFileSync('nba-history-evidence.json'));console.log(JSON.stringify({status:r.status,attemptedDates:r.attemptedDates,externalRequestAttempts:r.externalRequestAttempts,distinctFinalEvents:r.distinctFinalEvents,stoppedReason:r.stoppedReason,successfulResearchRuns:r.successfulResearchRuns,simulations:r.simulations?.map(x=>({status:x.status,reason:x.reason,coverage:x.coverage,completedTrials:x.completedTrials})),databaseWrites:r.databaseWrites}));"
+          node --input-type=module -e "import fs from 'node:fs';const r=JSON.parse(fs.readFileSync('nba-history-evidence.json'));console.log(JSON.stringify({status:r.status,attemptedDates:r.attemptedDates,externalRequestAttempts:r.externalRequestAttempts,distinctFinalEvents:r.distinctFinalEvents,stoppedReason:r.stoppedReason,successfulResearchRuns:r.successfulResearchRuns,scoreResearchCandidates:r.scoreResearchCandidates?.length,simulations:r.simulations?.map(x=>({status:x.status,reason:x.reason,coverage:x.coverage,completedTrials:x.completedTrials})),databaseWrites:r.databaseWrites}));"
           exit "$code"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
