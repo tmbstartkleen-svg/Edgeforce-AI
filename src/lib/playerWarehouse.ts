@@ -1,3 +1,4 @@
+import {canonicalCombination,inferCombination,addDerivedCombinations} from './intelligence-core/combined-player-stats.mjs';
 import {finiteStat,rawHistoryEvidence,selectHistoricalGames} from './intelligence-core/recent-player-history.mjs';
 import {observedTimestamp} from './intelligence-core/prediction-observation-evidence.mjs';
 import {resolveUniquePlayer} from './intelligence-core/scoped-player-injury.mjs';
@@ -154,7 +155,7 @@ function summarize(values:number[]):StatSummary|null{
 }
 
 function featureSnapshot(rows:Array<{stats:AnyRow}>,limit:number):FeatureSnapshot{
- const selected=rows.slice(0,limit);
+ const selected=rows.slice(0,limit).map(row=>({...row,stats:addDerivedCombinations(row.stats)}));
  const keys=new Set<string>();
  for(const row of selected)for(const key of Object.keys(obj(row.stats)))keys.add(key);
  const stats:Record<string,StatSummary>={};
@@ -285,6 +286,7 @@ export async function syncPlayerWarehouseFromStatsProvider(){
 
 function inferStatKey(market:string,selection:string){
  const text=(market+' '+selection).toLowerCase();
+ const combined=inferCombination(text);if(combined)return combined;
  const aliases:Array<[RegExp,string]>=[
   [/passing\s*yards?/,'passingyards'],[/passing\s*(tds?|touchdowns?)/,'passingtds'],
   [/rushing\s*yards?/,'rushingyards'],[/receiving\s*yards?/,'receivingyards'],
@@ -338,7 +340,7 @@ export async function enrichMarketsWithPlayerWarehouse(markets:Market[]){
   if(!player?.name)return m;
   const profile=resolveUniquePlayer(profiles,{name:player.name,sport:m.sport,team:player.team});
   if(!profile)return m;
-  const statKey=normalizeKey(player.statKey||inferStatKey(m.market,m.selection));
+  const statKey=canonicalCombination(player.statKey)||normalizeKey(player.statKey||inferStatKey(m.market,m.selection));
   if(!statKey)return m;
   const preferred=['LAST_10','LAST_20','ALL'];
   let summary:AnyRow|null=null;
@@ -421,7 +423,7 @@ export async function recordPlayerPropSnapshots(rows:Scanned[]){
   const playerName=row.playerContext!.name;
   const athleteId=athleteByName.get(normalizePlayerName(playerName));
   const eventId=row.id.includes(':')?row.id.split(':')[0]:row.id;
-  const statKey=normalizeKey(row.playerContext?.statKey||inferStatKey(row.market,row.selection));
+  const statKey=canonicalCombination(row.playerContext?.statKey)||normalizeKey(row.playerContext?.statKey||inferStatKey(row.market,row.selection));
   const venue=row.sourceBook||row.consensus?.bestBook||'Unknown';
   const inserted=await sql`
    insert into player_prop_predictions(
