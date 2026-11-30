@@ -1,0 +1,3 @@
+export function displayDbCount(stats:{configured:boolean;ok:boolean;counts?:Record<string,unknown>},key:string):string;
+export function acceptedProviderLatency(panel?:{acceptedMarkets:number;latencyMs?:number}[]):number|null;
+export const reviewedHistoricalEvidence:Readonly<{asOf:string;fixtureReferences:number;attemptedPartitions:number;totalPartitions:number;emptyUnverified:number;actionFixtures:number;actions:number;minuteBuckets:number;playerReferenceActions:number;priceReferences:number;matchedActionPricePairs:number;verifiedTrainingGames:number;verifiedHoldoutGames:number;verifiedPlayerStatDeltas:number;coverageCertified:false;calibrationEligible:false;executionEligible:false;fixtureRun:number;actionRun:number}>;
