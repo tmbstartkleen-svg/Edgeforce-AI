@@ -1,0 +1,67 @@
+name: EdgeForce V291 isolated prospective evidence journal
+on:
+  pull_request:
+    paths:
+      - 'src/lib/intelligence-core/prospective-forecast-journal.mjs'
+      - 'tests/prospective-forecast-journal.test.mjs'
+      - '.github/workflows/isolated-prospective-forecast-journal.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  prospective-evidence:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/v291-prospective-validation-ledger'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/prospective-forecast-journal.test.mjs
+      - name: Verify exact V290 calibration and manifest archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15361806433" > metadata.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15361806433/zip" > evidence.zip
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          m=json.loads(pathlib.Path('metadata.json').read_text())
+          p=pathlib.Path('evidence.zip')
+          digest='400e2ea438ab3e22712d533523a078efbc4d6fda067eacb611ace2c00d879808'
+          assert m['id']==15361806433 and m['workflow_run']['id']==46388338152 and m['workflow_run']['head_sha']=='39e899c0ec2807b710767c6f12821dbddf9f2099' and not m['expired']
+          assert p.stat().st_size<2*1024*1024 and m['digest']=='sha256:'+digest and hashlib.sha256(p.read_bytes()).hexdigest()==digest
+          with zipfile.ZipFile(p) as z:
+              assert set(z.namelist())=={'calibration-evidence.json','continued-fixture-manifest.json','continued-manifest-summary.json'} and len(z.namelist())==3
+              for name in ['calibration-evidence.json','continued-manifest-summary.json']:
+                  assert z.getinfo(name).file_size<=1024*1024
+                  pathlib.Path(name).write_bytes(z.read(name))
+          PY
+      - name: Record actual prospective readiness and empty journal
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {createForecastJournal,summarizeForecastJournal,assessProspectiveReadiness} from './src/lib/intelligence-core/prospective-forecast-journal.mjs';
+          const read=p=>JSON.parse(fs.readFileSync(p));
+          const gate=assessProspectiveReadiness({calibrationReport:read('calibration-evidence.json'),manifestSummary:read('continued-manifest-summary.json')});
+          if(gate.reason!=='NO_ATTESTED_PROSPECTIVE_RECORDS_OR_BOOK_REPLAY'||gate.historicalFixtureReferences!==200||gate.verifiedPaperRoundTrips!==0||gate.netRoi!==null)throw Error('Unexpected readiness evidence');
+          const journal=createForecastJournal(),summary=summarizeForecastJournal(journal);
+          if(!summary.ok||summary.forecastRecords!==0||summary.settlementRecords!==0)throw Error('Unexpected journal state');
+          fs.writeFileSync('prospective-forecast-journal.json',JSON.stringify(journal,null,2));
+          fs.writeFileSync('prospective-validation-evidence.json',JSON.stringify({schema:'V291_PROSPECTIVE_VALIDATION_EVIDENCE_V1',gate,summary,paidOddsApiRequests:0,databaseWrites:0},null,2));
+          console.log(JSON.stringify({gate,summary}));
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v291-prospective-validation-${{ github.event.pull_request.head.sha }}
+          path: |
+            prospective-forecast-journal.json
+            prospective-validation-evidence.json
+          if-no-files-found: warn
+          retention-days: 7
