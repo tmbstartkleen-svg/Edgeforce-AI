@@ -1,0 +1,129 @@
+name: EdgeForce staging player outcome import
+on:
+  push:
+    branches: ['ops/historical-player-boxscores']
+    paths: ['.github/workflows/operational-player-outcome-import.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-staging-player-outcome-import
+  cancel-in-progress: false
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Retrieve exact successful source capture
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head=2fbfc58495e785994b6db9ee952d7d873ddd3569
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/operational-player-boxscores.yml/runs?head_sha=$head&event=push&per_page=20" > runs.json
+          python3 - <<'PY'
+          import json,pathlib
+          matches=[x for x in json.load(open('runs.json'))['workflow_runs'] if x['head_sha']=='2fbfc58495e785994b6db9ee952d7d873ddd3569' and x['event']=='push' and x['status']=='completed' and x['conclusion']=='success']
+          if len(matches)!=1: raise RuntimeError('Exact successful player capture not available')
+          pathlib.Path('run-id').write_text(str(matches[0]['id']))
+          PY
+          run=$(cat run-id)
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" > artifacts.json
+          aid=$(jq -er '[.artifacts[] | select(.name=="edgeforce-final-player-boxscore-2fbfc58495e785994b6db9ee952d7d873ddd3569" and .expired==false)] | if length==1 then .[0].id else error("artifact missing") end' artifacts.json)
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid" > metadata.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid/zip" > source.zip
+      - name: Validate and persist reconciled outcomes to isolated staging
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re,urllib.request,zipfile
+          P=pathlib.Path
+          def check(x,msg):
+              if not x: raise RuntimeError(msg)
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          js=lambda x:json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False)
+          head='2fbfc58495e785994b6db9ee952d7d873ddd3569';run=int(P('run-id').read_text())
+          m=json.load(open('metadata.json'));aid=m['id'];z=P('source.zip')
+          check(m['workflow_run']['id']==run and m['workflow_run']['head_sha']==head and not m['expired'],'source identity')
+          check(z.stat().st_size<2000000 and m['digest']=='sha256:'+sha(z.read_bytes()),'source digest')
+          with zipfile.ZipFile(z) as f:
+              check(set(f.namelist())=={'player-boxscore-evidence.json','player-boxscore-summary.json'} and len(f.namelist())==2,'members')
+              check(all(i.file_size<4000000 for i in f.infolist()),'member size')
+              raw=f.read('player-boxscore-evidence.json');archive=json.loads(raw);summary=json.loads(f.read('player-boxscore-summary.json'))
+          check(summary['archiveSha256']==sha(raw) and archive['schema']=='EDGEFORCE_FINAL_PLAYER_BOX_SCORE_REFERENCE_V1','archive digest/schema')
+          check(all(summary[k] is False for k in ['calibrationEligible','asOfFeaturesEligible','executionEligible']),'eligibility')
+          account='de9b84b39940a0b5b622ae5d27b415dc';db='882a6b98-2577-48a4-b7cc-21e49c9cc649';snap='2026-11-30-15362221701'
+          token=os.environ.get('CLOUDFLARE_D1_API_TOKEN');check(token and os.environ.get('CLOUDFLARE_ACCOUNT_ID')==account,'staging credentials absent')
+          base='https://api.cloudflare.com/client/v4/accounts/'+account+'/d1/database/'+db
+          def call(suffix,body=None):
+              req=urllib.request.Request(base+suffix,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'},method='POST' if body is not None else 'GET')
+              with urllib.request.urlopen(req,timeout=30) as resp:r=json.load(resp)
+              check(r.get('success') is True,'D1 failed')
+              if body is not None:check(all(x.get('success') is True for x in r['result']),'statement failed')
+              return r['result']
+          def q(sql,params=()):
+              return call('/query',{'sql':sql,'params':list(params)})[0].get('results',[])
+          d=call('');check(d['uuid']==db and d['name']=='edgeforce-intelligence-staging','wrong database')
+          cert=q('SELECT record_count,record_set_sha256 FROM ef_ref_import_verification WHERE snapshot_id=?',[snap])
+          check(cert==[{'record_count':13828,'record_set_sha256':'cb1175ed6cce928d9d1d95bc4956d5439dc37a564aa9ec16ca38de5251c1c23b'}],'warehouse not certified')
+          parents={(x['sport'],x['event_id']):x for x in q('SELECT sport,event_id,home_id,away_id FROM ef_ref_action_game WHERE snapshot_id=?',[snap])}
+          check(len(parents)==12,'unexpected action-game index')
+          rows=[];seen=set();games=set();played=dnp=0
+          for g in archive['results']:
+              key=(g['sport'],g['eventId'])
+              check(key in parents and key not in games,'game identity');games.add(key)
+              if not g['ok']:
+                  check(not g['rows'],'failed capture contains outcomes');continue
+              check(g['pointsReconciled'] is True and re.fullmatch('[a-f0-9]{64}',g['rawResponseSha256']),'receipt')
+              teams={parents[key]['home_id'],parents[key]['away_id']};sums={t:0 for t in teams}
+              for r in g['rows']:
+                  check((r['sport'],r['eventId'])==key and r['teamId'] in teams and re.fullmatch('[0-9]{1,20}',r['playerId']),'row identity')
+                  ident=key+(r['playerId'],)
+                  check(ident not in seen,'duplicate player-game');seen.add(ident)
+                  check(all(r[k] is False for k in ['asOfFeaturesEligible','calibrationEligible','executionEligible']) and r['classification']=='RETROSPECTIVE_FINAL_BOX_SCORE','row eligibility')
+                  stats=[r[k] for k in ['minutesSeconds','points','rebounds','assists','pra']]
+                  if r['status']=='DNP':
+                      check(all(x is None for x in stats),'DNP non-null');dnp+=1
+                  else:
+                      check(r['status']=='PLAYED' and all(type(x) is int and x>=0 for x in stats) and stats[0]<=5400 and stats[4]==sum(stats[1:4]),'invalid stats')
+                      played+=1;sums[r['teamId']]+=r['points']
+                  payload=js(r)
+                  rows.append((snap,*ident,r['teamId'],r['status'],payload,sha(payload.encode()),g['rawResponseSha256']))
+              check(sums=={x['teamId']:x['points'] for x in g['teamTotals']},'score reconciliation')
+          check(len(rows)>0 and len(rows)==summary['playerGameRows'] and played==summary['playedRows'] and dnp==summary['dnpRows'],'summary mismatch')
+          check(len(games)==summary['attemptedGames']<=12,'attempt count')
+          q("""CREATE TABLE IF NOT EXISTS ef_ref_player_outcome (snapshot_id TEXT NOT NULL,sport TEXT NOT NULL,event_id TEXT NOT NULL,player_id TEXT NOT NULL,team_id TEXT NOT NULL,status TEXT NOT NULL CHECK(status IN ('PLAYED','DNP')),payload_json TEXT NOT NULL CHECK(json_valid(payload_json)),row_sha256 TEXT NOT NULL,source_sha256 TEXT NOT NULL,PRIMARY KEY(snapshot_id,sport,event_id,player_id),FOREIGN KEY(snapshot_id,sport,event_id) REFERENCES ef_ref_action_game(snapshot_id,sport,event_id))""")
+          q("""CREATE TABLE IF NOT EXISTS ef_ref_player_import (snapshot_id TEXT PRIMARY KEY REFERENCES ef_ref_snapshot(snapshot_id),source_run INTEGER NOT NULL,source_artifact INTEGER NOT NULL,source_head TEXT NOT NULL,archive_sha256 TEXT NOT NULL,record_set_sha256 TEXT NOT NULL,player_rows INTEGER NOT NULL,played_rows INTEGER NOT NULL,dnp_rows INTEGER NOT NULL,reconciled_games INTEGER NOT NULL,verified_at TEXT NOT NULL,calibration_eligible INTEGER NOT NULL CHECK(calibration_eligible=0),execution_eligible INTEGER NOT NULL CHECK(execution_eligible=0))""")
+          cols='snapshot_id,sport,event_id,player_id,team_id,status,payload_json,row_sha256,source_sha256'
+          expected=sorted(rows,key=lambda r:r[1:4])
+          known={r[1:4]:r for r in expected}
+          def readback():
+              out=[];last=('','','')
+              while True:
+                  batch=q('SELECT '+cols+' FROM ef_ref_player_outcome WHERE snapshot_id=? AND (sport,event_id,player_id)>(?,?,?) ORDER BY sport,event_id,player_id LIMIT 40',[snap,*last])
+                  if not batch:return out
+                  out+=batch;check(len(out)<=len(expected),'unexpected extra rows')
+                  last=tuple(batch[-1][k] for k in ['sport','event_id','player_id'])
+          for x in readback():check(known.get((x['sport'],x['event_id'],x['player_id']))==tuple(x[k] for k in cols.split(',')),'existing conflict')
+          for i in range(0,len(rows),10):
+              batch=rows[i:i+10]
+              q('INSERT INTO ef_ref_player_outcome('+cols+') VALUES '+','.join(['(?,?,?,?,?,?,?,?,?)']*len(batch))+' ON CONFLICT(snapshot_id,sport,event_id,player_id) DO NOTHING',[v for row in batch for v in row])
+          check([tuple(x[k] for k in cols.split(',')) for x in readback()]==expected,'exact readback mismatch')
+          check(q('PRAGMA foreign_key_check')==[],'foreign key violation')
+          digest=sha(js(expected).encode());reconciled=len({r[1:3] for r in rows})
+          check(reconciled==summary['reconciledGames'],'game summary mismatch')
+          q("INSERT INTO ef_ref_player_import VALUES (?,?,?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),0,0) ON CONFLICT(snapshot_id) DO NOTHING",[snap,run,aid,head,sha(raw),digest,len(rows),played,dnp,reconciled])
+          report=q('SELECT * FROM ef_ref_player_import WHERE snapshot_id=?',[snap])
+          check(len(report)==1 and report[0]['record_set_sha256']==digest and report[0]['source_artifact']==aid,'verification marker conflict')
+          P('player-import-verification.json').write_text(json.dumps({'verified':True,'marker':report[0],'sourceSummary':summary,'productionWrites':0,'paidOddsApiRequests':0},indent=2))
+          print(json.dumps({'verified':True,'marker':report[0],'failedGames':summary['failedGames']}))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: player-outcome-import-verification
+          path: player-import-verification.json
+          if-no-files-found: warn
+          retention-days: 30
