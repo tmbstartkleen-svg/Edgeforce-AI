@@ -1,0 +1,92 @@
+name: EdgeForce EPL three-outcome market metadata probe
+on:
+  push:
+    branches: ['ops/market-history-expansion']
+    paths: ['.github/workflows/operational-epl-market-metadata.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-epl-market-metadata
+  cancel-in-progress: false
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Verify exact reconciled soccer source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15369171245" > metadata.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15369171245/zip" > source.zip
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          p=pathlib.Path('source.zip');m=json.load(open('metadata.json'))
+          d='b0f3787d8ffc012f8272dc9b5779bfc3a969175c0122d63fcf2a0926e763a1e7'
+          assert m['id']==15369171245 and m['workflow_run']['id']==46398147120 and m['workflow_run']['head_sha']=='de3c3d5acd0c9df4c5f061c7a9c2883f49221be8' and not m['expired']
+          assert p.stat().st_size<4000000 and m['digest']=='sha256:'+d and hashlib.sha256(p.read_bytes()).hexdigest()==d
+          with zipfile.ZipFile(p) as z:
+              assert set(z.namelist())=={'epl-key-events.json','epl-key-events-summary.json'} and len(z.namelist())==2
+              assert z.getinfo('epl-key-events.json').file_size<8000000
+              b=z.read('epl-key-events.json')
+              assert hashlib.sha256(b).hexdigest()=='d1634156200b770ee2b0860878a6a9b782f3806655c9b0197470c0f1cf65d8a3'
+              pathlib.Path('epl-key-events.json').write_bytes(b)
+          PY
+      - name: Inspect exact-date candidate market schemas
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';import {createHash} from 'node:crypto';
+          const sha=b=>createHash('sha256').update(b).digest('hex');
+          const a=JSON.parse(fs.readFileSync('epl-key-events.json'));
+          if(a.schema!=='EDGEFORCE_EPL_KEY_EVENT_REFERENCE_V1'||a.summary.goalsReconciledGames!==8||a.summary.keyEventRows!==132||a.summary.goalRows!==16||a.results.length!==8)throw Error('SOURCE_MISMATCH');
+          const flags={marketIdentityCertified:false,marketAvailabilityVerified:false,calibrationEligible:false,executionEligible:false,fillEvidence:false};
+          const alias={mnc:['mci','mnc'],bha:['bha','bri'],cry:['cry','crp'],whu:['whu','wham'],nfo:['nfo','not'],bou:['bou','bournemouth'],wol:['wol','wolves']};
+          const arr=x=>{if(Array.isArray(x))return x;try{const y=JSON.parse(x);return Array.isArray(y)?y:[];}catch{return [];}};
+          const results=[];let requests=0,stopReason=null;
+          function save(){
+           const summary={schema:'EDGEFORCE_EPL_MARKET_METADATA_V1',attemptedGames:results.length,eventsWithMetadata:results.filter(g=>g.responses.some(r=>r.status===200&&r.eventSlugMatches)).length,requests,stopReason,venue:'POLYMARKET_GLOBAL',...flags,paidOddsApiRequests:0,databaseWrites:0};
+           const payload=JSON.stringify({schema:summary.schema,summary,results},null,2);fs.writeFileSync('epl-market-metadata.json',payload);fs.writeFileSync('epl-market-metadata-summary.json',JSON.stringify({...summary,archiveSha256:sha(payload)},null,2));return summary;
+          }
+          for(const g of a.results){
+           if(!g.goalsReconciled||g.teams.length!==2)throw Error('UNRECONCILED_GAME');
+           const f=g.fixture,date=f.startAt.slice(0,10),codes=g.teams.map(t=>String(t.abbreviation).toLowerCase());
+           if(!codes.every(c=>/^[a-z]{2,4}$/.test(c)))throw Error('INVALID_TEAM_CODE');
+           const [home,away]=codes.map(c=>alias[c]??[c]);
+           const slugs=[...new Set([...home.flatMap(h=>away.map(w=>'epl-'+h+'-'+w+'-'+date)),...away.flatMap(w=>home.map(h=>'epl-'+w+'-'+h+'-'+date))])].slice(0,6);
+           const result={eventId:f.providerEventId,fixture:f,teams:g.teams,finalScore:[g.finalHome,g.finalAway],responses:[],...flags};results.push(result);
+           for(const slug of slugs){
+            if(requests>=36){stopReason='REQUEST_BUDGET';break;}
+            requests++;
+            const r={slug,status:null};result.responses.push(r);
+            try{
+             const url='https://gamma-api.polymarket.com/events/slug/'+slug;
+             const res=await fetch(url,{method:'GET',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(8000),headers:{Accept:'application/json'}});
+             r.status=res.status;
+             if(!res.ok){await res.body?.cancel();if([401,403,429].includes(res.status)){stopReason='HTTP_'+res.status;break;}continue;}
+             if((res.url&&res.url!==url)||!res.body||!/^application\/(?:json|[^;]+\+json)(?:;|$)/i.test(res.headers.get('content-type')||'')){await res.body?.cancel();throw Error('INVALID_RESPONSE');}
+             const rd=res.body.getReader(),chunks=[];let n=0;
+             try{for(;;){const {done,value}=await rd.read();if(done)break;n+=value.byteLength;if(n>6000000){await rd.cancel();throw Error('BODY_TOO_LARGE');}chunks.push(Buffer.from(value));}}finally{rd.releaseLock();}
+             const raw=Buffer.concat(chunks),b=JSON.parse(raw.toString('utf8'));r.receiptSha256=sha(raw);r.receivedAt=new Date().toISOString();r.eventSlugMatches=b.slug===slug;
+             if(!r.eventSlugMatches||!Array.isArray(b.markets)||b.markets.length>300)throw Error('UNEXPECTED_EVENT_SCHEMA');
+             r.title=String(b.title??'').slice(0,200);r.marketCount=b.markets.length;r.eventStartTime=b.startTime??null;
+             r.candidates=b.markets.filter(m=>m.slug===slug||m.sportsMarketType==='moneyline'||/(?:-draw|-tie|-win|-moneyline)$/.test(String(m.slug??''))).slice(0,24).map(m=>({id:String(m.id??''),slug:String(m.slug??'').slice(0,150),question:String(m.question??'').slice(0,300),description:String(m.description??'').slice(0,2400),rulesHash:sha(String(m.description??'')),marketType:m.sportsMarketType??null,groupItemTitle:m.groupItemTitle??null,closed:m.closed===true,active:m.active===true,gameStartTime:m.gameStartTime??null,outcomes:arr(m.outcomes).slice(0,8),tokenCount:arr(m.clobTokenIds).length,tokenIdsDistinct:new Set(arr(m.clobTokenIds)).size===arr(m.clobTokenIds).length}));
+            }catch(e){r.reason=String(e.message??'CAPTURE_FAILED').slice(0,120);}
+           }
+           save();if(stopReason)break;
+          }
+          console.log(JSON.stringify(save()));
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: edgeforce-epl-market-metadata-${{ github.sha }}
+          path: |
+            epl-market-metadata.json
+            epl-market-metadata-summary.json
+          if-no-files-found: warn
+          retention-days: 30
