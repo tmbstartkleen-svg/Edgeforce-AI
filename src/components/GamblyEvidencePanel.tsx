@@ -1,6 +1,7 @@
 'use client';
 import {useCallback,useEffect,useRef,useState} from 'react';
 import {createOperationsRequestScope,readOperationsResponse} from '@/lib/operations-request.mjs';
+import EvidenceNotificationControls from './EvidenceNotificationControls';
 type Evidence={ok:boolean;status:string;receiptCount:number|null;latestCaptureAt:string|null;reportedLedgerCount:number|null;reportedProspective:number|null;reportedEligible:number|null;reportedScored:number|null};
 const labels:Record<string,string>={DISABLED:'Storage read disabled',DATABASE_UNAVAILABLE:'Database unavailable',NO_STORED_RECEIPTS:'No stored receipts',STALE_RECEIPT:'Stored receipt is stale',EMPTY_EXPORT_RECEIPT:'Stored export was empty',NONEMPTY_EXPORT_REVIEW_REQUIRED:'Nonempty export requires review',RECEIPT_STORE_UNAVAILABLE_OR_INVALID:'Receipt store unavailable or invalid',INVALID_CLOCK:'Invalid clock',INVALID_CAPTURE_TIME:'Invalid capture time'};
 const count=(n:unknown)=>typeof n==='number'&&Number.isSafeInteger(n)&&n>=0?n.toLocaleString():'Unavailable';
@@ -30,5 +31,6 @@ export default function GamblyEvidencePanel({token}:{token:string}){
     <div className="efops-stat"><span>Reported prospective</span><strong>{count(data.reportedProspective)}</strong><small>Not independently verified</small></div>
     <div className="efops-stat"><span>Reported scored</span><strong>{count(data.reportedScored)}</strong><small>Not certified</small></div>
    </div><p>Verified Brier score: unavailable · Verified ROI: unavailable · Live synchronization: not established.</p></>}
+  <EvidenceNotificationControls status={data?.status??null}/>
  </section>;
 }
