@@ -1,0 +1,145 @@
+name: EdgeForce multisport stat evidence batch 2 import
+on:
+  push:
+    branches: ['ops/market-history-expansion']
+    paths: ['.github/workflows/operational-multisport-import-batch2.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-multisport-staging-import
+  cancel-in-progress: false
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Retrieve exact successful capture
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head=0a29b0be8f04cfe79da8eacbc263781e03db2532
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/operational-multisport-stat-lines-batch2.yml/runs?head_sha=$head&event=push&per_page=20" > runs.json
+          run=0
+          for attempt in $(seq 1 18); do
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/operational-multisport-stat-lines-batch2.yml/runs?head_sha=$head&event=push&per_page=20" > runs.json
+            run=$(jq -er --arg head "$head" '[.workflow_runs[]|select(.head_sha==$head and .status=="completed" and .conclusion=="success" and .event=="push")]|if length==1 then .[0].id elif length==0 then 0 else error("ambiguous run") end' runs.json)
+            if [ "$run" != 0 ]; then break; fi
+            sleep 10
+          done
+          test "$run" != 0
+          echo "$run" > run-id
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" > artifacts.json
+          aid=$(jq -er '[.artifacts[]|select(.name=="edgeforce-multisport-stat-evidence-batch2-0a29b0be8f04cfe79da8eacbc263781e03db2532" and .expired==false)]|if length==1 then .[0].id else error("artifact unavailable") end' artifacts.json)
+          echo "$aid" > artifact-id
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid" > metadata.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid/zip" > source.zip
+      - name: Validate source and persist reference-only lines in existing staging
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re,urllib.request,urllib.error,zipfile
+          P=pathlib.Path
+          def check(x,msg):
+              if not x: raise RuntimeError(msg)
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          js=lambda x:json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False)
+          head='0a29b0be8f04cfe79da8eacbc263781e03db2532';run=int(P('run-id').read_text());aid=int(P('artifact-id').read_text())
+          m=json.load(open('metadata.json'));z=P('source.zip')
+          check(m['id']==aid and m['workflow_run']['id']==run and m['workflow_run']['head_sha']==head and not m['expired'],'source identity')
+          check(z.stat().st_size<4000000 and m['digest']=='sha256:'+sha(z.read_bytes()),'source digest')
+          with zipfile.ZipFile(z) as f:
+              check(set(f.namelist())=={'multisport-stat-evidence.json','multisport-stat-summary.json'} and len(f.namelist())==2,'members')
+              check(all(i.file_size<12000000 for i in f.infolist()),'member size')
+              raw=f.read('multisport-stat-evidence.json');a=json.loads(raw);s=json.loads(f.read('multisport-stat-summary.json'))
+          check(s['archiveSha256']==sha(raw) and a['schema']=='EDGEFORCE_MULTISPORT_STAT_REFERENCE_V1','archive digest')
+          flags=['completeStatsVerified','statTotalsReconciled','asOfFeaturesEligible','calibrationEligible','executionEligible']
+          check(all(s[k] is False for k in flags) and s['paidOddsApiRequests']==0 and s['externalRequests']<=12 and s['sourceFixtureArtifact']==15368529512,'eligibility')
+          account='de9b84b39940a0b5b622ae5d27b415dc';db='882a6b98-2577-48a4-b7cc-21e49c9cc649';snap='2026-11-30-15362221701'
+          token=os.environ.get('CLOUDFLARE_D1_API_TOKEN');check(token and os.environ.get('CLOUDFLARE_ACCOUNT_ID')==account,'staging credentials absent')
+          base='https://api.cloudflare.com/client/v4/accounts/'+account+'/d1/database/'+db
+          def call(suffix,body=None):
+              req=urllib.request.Request(base+suffix,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'},method='POST' if body is not None else 'GET')
+              try:
+                  with urllib.request.urlopen(req,timeout=30) as resp:r=json.load(resp)
+              except urllib.error.HTTPError as e:
+                  raise RuntimeError('D1 HTTP '+str(e.code)) from None
+              check(r.get('success') is True,'D1 failed')
+              if body is not None:check(all(x.get('success') is True for x in r['result']),'statement failed')
+              return r['result']
+          def q(sql,params=()):
+              return call('/query',{'sql':sql,'params':list(params)})[0].get('results',[])
+          d=call('');check(d['uuid']==db and d['name']=='edgeforce-intelligence-staging','wrong database')
+          check(q('SELECT record_count,record_set_sha256 FROM ef_ref_import_verification WHERE snapshot_id=?',[snap])==[{'record_count':13828,'record_set_sha256':'cb1175ed6cce928d9d1d95bc4956d5439dc37a564aa9ec16ca38de5251c1c23b'}],'warehouse certificate')
+          check(q('SELECT cumulative_fixtures,cumulative_partitions,checkpoint_sha256 FROM ef_ref_fixture_delta_import WHERE snapshot_id=? AND source_artifact=15368529512',[snap])==[{'cumulative_fixtures':1219,'cumulative_partitions':368,'checkpoint_sha256':'ed6ed0bfcf490d14854afab6df1df7668beec3a187985161362c0a3d76bdf45b'}],'expanded fixture certificate')
+          check(q('SELECT stat_lines,identity_verified_games FROM ef_ref_multisport_import WHERE snapshot_id=?',[snap])==[{'stat_lines':800,'identity_verified_games':12}],'prior multisport certificate')
+          games=[];rows=[];seen=set();attempts=set()
+          for g in a['results']:
+              key=(g['sport'],g['eventId'])
+              check(key[0] in ['nfl','ncaaf','nhl'] and key not in attempts,'fixture identity');attempts.add(key)
+              parent_key=json.dumps(list(key),separators=(',',':'))
+              p=q("SELECT payload_json FROM ef_ref_record WHERE snapshot_id=? AND kind='fixture' AND row_key=?",[snap,parent_key])
+              p+=q("SELECT d.payload_json FROM ef_ref_fixture_delta d JOIN ef_ref_fixture_delta_import c ON d.snapshot_id=c.snapshot_id AND d.source_artifact=c.source_artifact WHERE d.snapshot_id=? AND d.source_artifact IN (15365293959,15367545602,15368979115,15368529512) AND d.kind='fixture' AND d.row_key=? AND c.calibration_eligible=0 AND c.execution_eligible=0",[snap,parent_key])
+              check(len(p)==1,'missing or ambiguous certified fixture reference')
+              check(q('SELECT 1 AS found FROM ef_ref_multisport_game WHERE snapshot_id=? AND sport=? AND event_id=?',[snap,*key])==[],'prior game overlap')
+              f=json.loads(p[0]['payload_json'])
+              check(f['providerReportsCompleted'] is True and f['providerStatus']=='STATUS_FINAL','parent not final')
+              if not g['ok']:
+                  check(not g['rows'],'failed capture contains rows');continue
+              check(g['finalIdentityVerified'] is True and re.fullmatch('[a-f0-9]{64}',g['rawResponseSha256']) and all(g[k] is False for k in flags),'game evidence')
+              teams={f['homeId'],f['awayId']}
+              blocks={(b['teamId'],b['blockKey']):b for b in g['blocks']}
+              check(len(blocks)==len(g['blocks']),'duplicate block')
+              for r in g['rows']:
+                  check((r['sport'],r['eventId'])==key and r['teamId'] in teams and re.fullmatch('[0-9]{1,20}',r['playerId']),'row identity')
+                  block=blocks.get((r['teamId'],r['blockKey']))
+                  check(block and block['labels']==r['labels'] and block['category']==r['category'] and set(r['values'])==set(r['labels']),'stat block mismatch')
+                  ident=key+(r['teamId'],r['blockKey'],r['playerId'])
+                  check(ident not in seen,'duplicate stat line');seen.add(ident)
+                  check(r['classification']=='RETROSPECTIVE_PROVIDER_STAT_LINE' and all(r[k] is False for k in flags),'row classification')
+                  check(r['status'] in ['DNP','REPORTED_STAT_LINE'] and (r['status']!='DNP' or all(v is None for v in r['values'].values())),'participation')
+                  payload=js(r)
+                  rows.append((snap,*ident,payload,sha(payload.encode()),g['rawResponseSha256']))
+              games.append((snap,*key,parent_key,g['rawResponseSha256'],len(g['rows']),g['rejected']))
+          check(len(attempts)==s['attemptedGames']<=12 and len(games)==s['identityVerifiedGames'] and len(rows)==s['statLines'] and 0<len(rows)<=12000,'summary mismatch')
+          q("""CREATE TABLE IF NOT EXISTS ef_ref_multisport_batch2_game (snapshot_id TEXT NOT NULL,sport TEXT NOT NULL,event_id TEXT NOT NULL,fixture_key TEXT NOT NULL,source_sha256 TEXT NOT NULL,stat_lines INTEGER NOT NULL,rejected_rows INTEGER NOT NULL,fixture_kind TEXT NOT NULL DEFAULT 'fixture' CHECK(fixture_kind='fixture'),PRIMARY KEY(snapshot_id,sport,event_id),FOREIGN KEY(snapshot_id) REFERENCES ef_ref_snapshot(snapshot_id))""")
+          q("""CREATE TABLE IF NOT EXISTS ef_ref_multisport_batch2_stat (snapshot_id TEXT NOT NULL,sport TEXT NOT NULL,event_id TEXT NOT NULL,team_id TEXT NOT NULL,block_key TEXT NOT NULL,player_id TEXT NOT NULL,payload_json TEXT NOT NULL CHECK(json_valid(payload_json)),row_sha256 TEXT NOT NULL,source_sha256 TEXT NOT NULL,PRIMARY KEY(snapshot_id,sport,event_id,team_id,block_key,player_id),FOREIGN KEY(snapshot_id,sport,event_id) REFERENCES ef_ref_multisport_batch2_game(snapshot_id,sport,event_id))""")
+          q("""CREATE TABLE IF NOT EXISTS ef_ref_multisport_batch2_import (snapshot_id TEXT PRIMARY KEY REFERENCES ef_ref_snapshot(snapshot_id),source_run INTEGER NOT NULL,source_artifact INTEGER NOT NULL,source_head TEXT NOT NULL,archive_sha256 TEXT NOT NULL,record_set_sha256 TEXT NOT NULL,stat_lines INTEGER NOT NULL,identity_verified_games INTEGER NOT NULL,summary_json TEXT NOT NULL CHECK(json_valid(summary_json)),verified_at TEXT NOT NULL,calibration_eligible INTEGER NOT NULL CHECK(calibration_eligible=0),execution_eligible INTEGER NOT NULL CHECK(execution_eligible=0))""")
+          def persist(table,cols,records,keys):
+              expected=sorted(records,key=lambda r:tuple(r[i] for i in keys))
+              keycols=[cols.split(',')[i] for i in keys]
+              def readback():
+                  out=[];last=['']*len(keys)
+                  while True:
+                      page=q('SELECT '+cols+' FROM '+table+' WHERE snapshot_id=? AND ('+','.join(keycols)+')>('+','.join(['?']*len(keys))+') ORDER BY '+','.join(keycols)+' LIMIT 40',[snap,*last])
+                      if not page:return out
+                      out.extend(tuple(x[k] for k in cols.split(',')) for x in page)
+                      check(len(out)<=len(expected),'unexpected extra rows')
+                      last=[page[-1][k] for k in keycols]
+              known={tuple(r[i] for i in keys):r for r in expected}
+              for r in readback():check(known.get(tuple(r[i] for i in keys))==r,'existing conflict')
+              for i in range(0,len(records),10):
+                  batch=records[i:i+10];width=len(batch[0])
+                  q('INSERT INTO '+table+'('+cols+') VALUES '+','.join(['('+','.join(['?']*width)+')']*len(batch))+' ON CONFLICT DO NOTHING',[v for row in batch for v in row])
+              check(readback()==expected,'exact remote readback mismatch')
+              return expected
+          g=persist('ef_ref_multisport_batch2_game','snapshot_id,sport,event_id,fixture_key,source_sha256,stat_lines,rejected_rows',games,[1,2])
+          r=persist('ef_ref_multisport_batch2_stat','snapshot_id,sport,event_id,team_id,block_key,player_id,payload_json,row_sha256,source_sha256',rows,[1,2,3,4,5])
+          check(q('PRAGMA foreign_key_check')==[],'foreign key violations')
+          digest=sha(js([g,r]).encode())
+          q("INSERT INTO ef_ref_multisport_batch2_import VALUES (?,?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),0,0) ON CONFLICT(snapshot_id) DO NOTHING",[snap,run,aid,head,sha(raw),digest,len(rows),len(games),js(s)])
+          marker=q('SELECT * FROM ef_ref_multisport_batch2_import WHERE snapshot_id=?',[snap])
+          check(len(marker)==1 and marker[0]['record_set_sha256']==digest and marker[0]['source_artifact']==aid,'marker conflict')
+          P('multisport-import-verification.json').write_text(json.dumps({'verified':True,'marker':marker[0],'productionWrites':0,'paidOddsApiRequests':0},indent=2))
+          print(json.dumps({'verified':True,'statLines':len(rows),'games':len(games),'bySport':s['bySport'],'failedGames':s['failedGames']}))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: multisport-import-verification
+          path: multisport-import-verification.json
+          if-no-files-found: warn
+          retention-days: 30
