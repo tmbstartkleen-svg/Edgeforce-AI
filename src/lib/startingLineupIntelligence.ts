@@ -1,3 +1,4 @@
+import {profileMatchesTeam} from './intelligence-core/roster-evidence.mjs';
 import {normalizeScopedInjuryReports,resolveUniquePlayer,injuryForMarket,type ScopedInjury} from './intelligence-core/scoped-player-injury.mjs';
 import {db} from './db';
 import type {ContextProvenance,Market} from './types';
@@ -37,6 +38,8 @@ export function deriveDepthChartProfiles(rows:HistoryRow[]):DepthChartProfile[]{
  const raw:DepthChartProfile[]=[];
  for(const [athleteId,games] of grouped){
   const sport=games[0].sport,team=teamKey(games[0].team),position=key(String(games[0].position||'*'));
+  // Do not pool roles across trades or leagues; rebuild from verified team-scoped history later.
+  if(games.some(g=>g.sport!==sport||teamKey(g.team)!==team))continue;
   const starts=games.filter(x=>x.starter===true).length;
   const explicitStarterGames=games.filter(x=>x.starter!==null&&x.starter!==undefined).length;
   const averageMinutes=mean(games.map(x=>num(x.minutes)).filter((x):x is number=>x!==undefined));
@@ -70,10 +73,10 @@ export async function rebuildDepthChartProfiles(){
  const run=await sql`insert into depth_chart_runs(model_version) values(${process.env.MODEL_VERSION||'edgeforce-v61'}) returning id`;
  const runId=Number((run as any[])[0]?.id||0);
  const rows=await sql`
-  select pgs.athlete_id as "athleteId",a.sport,coalesce(pgs.team,a.team) as team,a.position,
+  select pgs.athlete_id as "athleteId",a.sport,pgs.team as team,a.position,
          pgs.starter,pgs.minutes::float as minutes,pgs.usage_rate::float as usage
   from player_game_stats pgs join athletes a on a.id=pgs.athlete_id
-  where pgs.stat_date>now()-interval '730 days' and coalesce(pgs.team,a.team) is not null
+  where pgs.stat_date>now()-interval '730 days' and pgs.team is not null
   order by pgs.stat_date desc limit 40000
  `;
  const profiles=deriveDepthChartProfiles((rows as any[]).map(r=>({
@@ -88,7 +91,7 @@ export async function rebuildDepthChartProfiles(){
    ) values(
     ${p.athleteId},${p.sport},${p.teamKey},${p.positionKey},${p.games},${p.starts},${p.starterEvidenceGames},${p.starterRate},
     ${p.averageMinutes},${p.averageUsage},${p.roleScore},${p.depthRank},${p.confidence},now(),
-    ${sql.json({lookbackDays:730,explicitStarterSupport:p.starterEvidenceGames>0})}
+    ${sql.json({lookbackDays:730,explicitStarterSupport:p.starterEvidenceGames>0,rosterEvidenceVersion:'TEAM_SCOPED_V1'})}
    )
    on conflict (athlete_id) do update set
     sport=excluded.sport,team_key=excluded.team_key,position_key=excluded.position_key,games=excluded.games,
@@ -131,7 +134,7 @@ export async function enrichMarketsWithStartingLineups(markets:Market[]){
          games,starts,starter_evidence_games as "starterEvidenceGames",starter_rate::float as "starterRate",average_minutes::float as "averageMinutes",
          average_usage::float as "averageUsage",role_score::float as "roleScore",depth_rank as "depthRank",
          confidence::float as confidence
-  from depth_chart_profiles where athlete_id in ${sql(targetIds)}
+  from depth_chart_profiles where athlete_id in ${sql(targetIds)} and metadata->>'rosterEvidenceVersion'='TEAM_SCOPED_V1'
  `;
  const profileById=new Map((targetProfiles as any[]).map(x=>[String(x.athleteId),x]));
  const injuries=await latestInjuries();
@@ -144,7 +147,7 @@ export async function enrichMarketsWithStartingLineups(markets:Market[]){
  const injuredProfiles=injuredIds.length?await sql`
   select athlete_id as "athleteId",sport,team_key as "teamKey",position_key as "positionKey",
          starter_evidence_games as "starterEvidenceGames",starter_rate::float as "starterRate",role_score::float as "roleScore",depth_rank as "depthRank",confidence::float as confidence
-  from depth_chart_profiles where athlete_id in ${sql(injuredIds)}
+  from depth_chart_profiles where athlete_id in ${sql(injuredIds)} and metadata->>'rosterEvidenceVersion'='TEAM_SCOPED_V1'
  `:[];
  const injuredProfileById=new Map((injuredProfiles as any[]).map(x=>[String(x.athleteId),x]));
  let matched=0,promotions=0;
@@ -152,7 +155,8 @@ export async function enrichMarketsWithStartingLineups(markets:Market[]){
  const enriched=markets.map(m=>{
   const player=m.playerContext; if(!player?.name)return m;
   const athlete=resolveUniquePlayer(targetAthletes,{name:player.name,sport:m.sport,team:player.team}); if(!athlete)return m;
-  const profile=profileById.get(String(athlete.id));
+  const storedProfile=profileById.get(String(athlete.id));
+  const profile=profileMatchesTeam(storedProfile,m.sport,player.team)?storedProfile:undefined;
   if(!profile&&player.starter===undefined)return m;
   const liveStarter=player.starter;
   const learnedStarter=Number(profile?.starterEvidenceGames||0)>0?Number(profile?.starterRate||0):Number(profile?.roleScore??.5);
@@ -166,7 +170,7 @@ export async function enrichMarketsWithStartingLineups(markets:Market[]){
     const sameTeam=String(injured.teamKey)===teamKey(String(athlete.team||player.team||''));
     const samePosition=String(injured.positionKey)===key(String(athlete.position||'*'));
     const injuredStarter=Number(injured.starterEvidenceGames||0)>0?Number(injured.starterRate||0):Number(injured.roleScore||0);
-    if(!sameTeam||!samePosition||injuredStarter<.35)continue;
+    if(!sameTeam||!samePosition||!profileMatchesTeam(injured,m.sport,player.team)||injuredStarter<.35)continue;
     const candidateRank=Math.max(1,Number(profile?.depthRank||99));
     const rankScore=clamp(1-(candidateRank-1)*.18);
     const severity=1-injury.availability;
