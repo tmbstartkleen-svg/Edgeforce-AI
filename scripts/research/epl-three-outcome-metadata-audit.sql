@@ -22,7 +22,7 @@ WITH games AS (
  AND unixepoch(replace(json_extract(c,'$.gameStartTime'),'+00','+00:00'))=unixepoch(json_extract(g,'$.fixture.startAt'))
  AND instr(json_extract(c,'$.description'),'first 90 minutes of regular play plus stoppage time')>0
  AND instr(json_extract(c,'$.description'),'If the game is postponed, this market will remain open until the game has been completed.')>0
- AND instr(json_extract(c,'$.description'),'If the game is canceled entirely, with no make-up game, this market will resolve "'||CASE WHEN role='DRAW' THEN 'Yes' ELSE 'No' END||'".')>0
+ AND instr(json_extract(c,'$.description'),'If the game is canceled entirely, with no make-up game, this market will resolve '||CASE WHEN role='DRAW' THEN 'to "Yes".' ELSE '"No".' END)>0
  AND role IN ('HOME','DRAW','AWAY') THEN 1 ELSE 0 END AS checks_pass
  FROM candidates
 )
