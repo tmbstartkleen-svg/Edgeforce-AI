@@ -1,3 +1,4 @@
+import {historyWeight,describeIndependentForm} from './independent-form-context.mjs';
 /** Research-only independent individual-sport outcomes. No prices or market model inputs. */
 import {observedTimestamp} from './prediction-observation-evidence.mjs';
 const id=x=>typeof x==='string'&&x.trim()===x&&x.length>0;
@@ -57,14 +58,19 @@ export function runIndependentIndividualResearch({fixture,history,asOf,seed=1,tr
  const aGames=games.filter(r=>contains(r,A)),bGames=games.filter(r=>contains(r,B));
  const coverage={leagueMatches:games.length,participantAMatches:aGames.length,participantBMatches:bGames.length,rejected,duplicates,conflictingEvents:conflicts.size};
  if(games.length<30||aGames.length<5||bGames.length<5)return blocked('INSUFFICIENT_MATCH_HISTORY',coverage);
- // Symmetric ten-match league prior plus each relevant event once. No artificial role advantage.
+ // Symmetric ten-match league prior, weighted by recency; each participant event once.
  const pool=[];
- const priorWeight=5/games.length;
+ const weight=g=>historyWeight(g.row.completedAt,cutoff,fixture.sport);
+ const leagueWeight=games.reduce((s,g)=>s+weight(g),0);
+ const formContext=describeIndependentForm(games.map(g=>({eventId:g.row.eventId,a:g.row.participantAId,b:g.row.participantBId,resultA:g.result.winner==='DRAW'?.5:g.result.winner==='A'?1:0,completedAt:g.row.completedAt,observedAt:g.row.observedAt})),{sport:fixture.sport,cutoff,targetStart:start,participantA:A,participantB:B});
+ const strengthTilt=.15*Math.tanh(formContext.ratingDifference/400);
  for(const g of games){
+  const priorWeight=5*weight(g)/leagueWeight;
   pool.push({outcome:g.result,weight:priorWeight},{outcome:reverse(g.result),weight:priorWeight});
-  if(contains(g,A))pool.push({outcome:g.row.participantAId===A?g.result:reverse(g.result),weight:1});
-  else if(contains(g,B))pool.push({outcome:g.row.participantBId===B?g.result:reverse(g.result),weight:1});
+  if(contains(g,A))pool.push({outcome:g.row.participantAId===A?g.result:reverse(g.result),weight:weight(g)});
+  else if(contains(g,B))pool.push({outcome:g.row.participantBId===B?g.result:reverse(g.result),weight:weight(g)});
  }
+ for(const item of pool)item.weight*=Math.exp(item.outcome.winner==='A'?strengthTilt:item.outcome.winner==='B'?-strengthTilt:0);
  let totalWeight=0;const cumulative=pool.map(x=>{totalWeight+=x.weight;return totalWeight;});
  const rng=random(seed),counts={participantAWin:0,participantBWin:0,draw:0};
  if(fixture.sport==='mma')for(const method of METHODS){counts['A_'+method]=0;counts['B_'+method]=0;}
@@ -81,5 +87,5 @@ export function runIndependentIndividualResearch({fixture,history,asOf,seed=1,tr
    if(totalSetsLine!==undefined){const n=x.aSets+x.bSets;counts[n>totalSetsLine?'overSets':n<totalSetsLine?'underSets':'setsPush']++;}
   }
  }
- return {status:'INDIVIDUAL_HISTORY_RESEARCH_ONLY',modelId:'oriented-individual-outcome-bootstrap-v1',sport:fixture.sport,eventId:fixture.eventId,scope:fixture.scope,asOf,seed,completedTrials:trials,coverage,trainingEventIds:games.map(g=>g.row.eventId),frequencies:Object.fromEntries(Object.entries(counts).map(([k,v])=>[k,interval(v,trials)])),projectedSets:fixture.sport==='mma'?null:{participantA:aSets/trials,participantB:bSets/trials,total:(aSets+bSets)/trials},totalSetsLine:totalSetsLine??null,marketPricesUsed:false,modelProbability:null,calibrated:false,sourceAuthenticityCertified:false,venueSettlementVerified:false,approvedForBetting:false};
+ return {status:'INDIVIDUAL_HISTORY_RESEARCH_ONLY',modelId:'recency-strength-individual-bootstrap-v2',sport:fixture.sport,eventId:fixture.eventId,scope:fixture.scope,asOf,seed,completedTrials:trials,coverage,formContext:{...formContext,strengthTilt},trainingEventIds:games.map(g=>g.row.eventId),frequencies:Object.fromEntries(Object.entries(counts).map(([k,v])=>[k,interval(v,trials)])),projectedSets:fixture.sport==='mma'?null:{participantA:aSets/trials,participantB:bSets/trials,total:(aSets+bSets)/trials},totalSetsLine:totalSetsLine??null,marketPricesUsed:false,modelProbability:null,calibrated:false,sourceAuthenticityCertified:false,venueSettlementVerified:false,approvedForBetting:false};
 }

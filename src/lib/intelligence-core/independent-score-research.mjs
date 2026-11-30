@@ -1,3 +1,4 @@
+import {historyWeight,weightedMean,describeIndependentForm} from './independent-form-context.mjs';
 /** Score-only research baseline. No odds, market probabilities or market movement inputs. */
 import {observedTimestamp} from './prediction-observation-evidence.mjs';
 const FULL='FULL_GAME_INCLUDING_OVERTIME';
@@ -29,7 +30,6 @@ const allowsTie=(spec,fixture)=>spec.ties&&(fixture.sport!=='nfl'||fixture.seaso
 const id=x=>typeof x==='string'&&x.trim()===x&&x.length>0;
 const time=x=>observedTimestamp(x)?Date.parse(x):NaN;
 const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
-const mean=xs=>xs.reduce((a,b)=>a+b,0)/xs.length;
 const score=(v,max)=>Number.isSafeInteger(v)&&v>=0&&v<=max;
 const key=r=>JSON.stringify([r.startAt,r.completedAt,r.homeId,r.awayId,r.homeScore,r.awayScore,r.scope,r.neutralSite,r.seasonType??null,r.scheduledInnings??null,r.shortened??null,r.evidenceSha256]);
 function random(seed){
@@ -64,14 +64,17 @@ export function runIndependentScoreResearch({fixture,history,asOf,seed=1,trials=
  const home=games.filter(r=>r.homeId===fixture.homeId),away=games.filter(r=>r.awayId===fixture.awayId);
  const coverage={leagueGames:games.length,homeTeamHomeGames:home.length,awayTeamAwayGames:away.length,rejected,duplicates,conflictingEvents:conflict.size};
  if(games.length<30||home.length<5||away.length<5)return blocked('INSUFFICIENT_SCORE_HISTORY',coverage);
- const leagueHome=mean(games.map(r=>r.homeScore)),leagueAway=mean(games.map(r=>r.awayScore));
- // Fixed shrinkage prior, not fitted or calibrated. Home/away roles are deliberately separate.
- const shrink=(rows,field,prior)=>(rows.reduce((s,r)=>s+r[field],0)+10*prior)/(rows.length+10);
+ const weight=r=>historyWeight(r.completedAt,cutoff,fixture.sport);
+ const leagueHome=weightedMean(games,r=>r.homeScore,weight),leagueAway=weightedMean(games,r=>r.awayScore,weight);
+ // Fixed ten effective-observation prior; recent records count more than old records.
+ const shrink=(rows,field,prior)=>(rows.reduce((s,r)=>s+r[field]*weight(r),0)+10*prior)/(rows.reduce((s,r)=>s+weight(r),0)+10);
+ const formContext=describeIndependentForm(games.map(r=>({eventId:r.eventId,a:r.homeId,b:r.awayId,resultA:r.homeScore===r.awayScore?.5:r.homeScore>r.awayScore?1:0,completedAt:r.completedAt,observedAt:r.observedAt})),{sport:fixture.sport,cutoff,targetStart:start,participantA:fixture.homeId,participantB:fixture.awayId});
  const homeMean=(shrink(home,'homeScore',leagueHome)+shrink(away,'homeScore',leagueHome))/2;
  const awayMean=(shrink(away,'awayScore',leagueAway)+shrink(home,'awayScore',leagueAway))/2;
  // Sport-specific fixed kernel scales are research assumptions, not fitted parameters.
- const targetTotal=homeMean+awayMean,targetMargin=homeMean-awayMean;
- const logWeights=games.map(r=>-.5*(((r.homeScore+r.awayScore-targetTotal)/spec.totalScale)**2+((r.homeScore-r.awayScore-targetMargin)/spec.marginScale)**2));
+ const strengthMargin=spec.marginScale*.15*Math.tanh(formContext.ratingDifference/400);
+ const targetTotal=homeMean+awayMean,targetMargin=homeMean-awayMean+strengthMargin;
+ const logWeights=games.map(r=>Math.log(weight(r))-.5*(((r.homeScore+r.awayScore-targetTotal)/spec.totalScale)**2+((r.homeScore-r.awayScore-targetMargin)/spec.marginScale)**2));
  const maxLog=Math.max(...logWeights);
  const weights=logWeights.map(x=>Math.exp(x-maxLog));
  let sumWeight=0,sumSquared=0;
@@ -95,5 +98,5 @@ export function runIndependentScoreResearch({fixture,history,asOf,seed=1,trials=
   if(homeSpread!==undefined)counts[h-a+homeSpread>0?'homeCover':h-a+homeSpread<0?'awayCover':'spreadPush']++;
  }
  const frequencies=Object.fromEntries(Object.entries(counts).filter(([k])=>!(['over','under','totalPush'].includes(k)&&totalLine===undefined)&&!(['homeCover','awayCover','spreadPush'].includes(k)&&homeSpread===undefined)).map(([k,v])=>[k,{hits:v,...interval(v,trials)}]));
- return {status:'SCORE_HISTORY_RESEARCH_ONLY',modelId:'weighted-observed-score-pairs-v3',sport:fixture.sport,eventId:fixture.eventId,scope:spec.scope,seasonType:spec.seasonTypeRequired?fixture.seasonType:null,scheduledInnings:spec.nineInningsRequired?fixture.scheduledInnings:null,venueSettlementVerified:false,asOf,seed,completedTrials:trials,coverage:{...coverage,effectiveScorePairs},targetScoreMeans:{home:homeMean,away:awayMean},kernelScales:{total:spec.totalScale,margin:spec.marginScale},trainingEventIds:games.map(r=>r.eventId),projectedHomeScore:sumHome/trials,projectedAwayScore:sumAway/trials,projectedTotal:(sumHome+sumAway)/trials,projectedHomeMargin:(sumHome-sumAway)/trials,totalLine:totalLine??null,homeSpread:homeSpread??null,frequencies,tieMeaning:!allowsTie(spec,fixture)?'FINAL_TIE_NOT_PERMITTED':fixture.sport==='nfl'?'REGULAR_SEASON_TIE_SETTLEMENT_RULE_REQUIRED':fixture.sport==='nhl'?'REGULATION_HOCKEY_DRAW':'REGULATION_DRAW',marketPricesUsed:false,modelProbability:null,calibrated:false,sourceAuthenticityCertified:false,approvedForBetting:false};
+ return {status:'SCORE_HISTORY_RESEARCH_ONLY',modelId:'recency-strength-score-pairs-v4',sport:fixture.sport,eventId:fixture.eventId,scope:spec.scope,seasonType:spec.seasonTypeRequired?fixture.seasonType:null,scheduledInnings:spec.nineInningsRequired?fixture.scheduledInnings:null,venueSettlementVerified:false,asOf,seed,completedTrials:trials,coverage:{...coverage,effectiveScorePairs},targetScoreMeans:{home:homeMean,away:awayMean},formContext:{...formContext,strengthMarginAdjustment:strengthMargin},kernelScales:{total:spec.totalScale,margin:spec.marginScale},trainingEventIds:games.map(r=>r.eventId),projectedHomeScore:sumHome/trials,projectedAwayScore:sumAway/trials,projectedTotal:(sumHome+sumAway)/trials,projectedHomeMargin:(sumHome-sumAway)/trials,totalLine:totalLine??null,homeSpread:homeSpread??null,frequencies,tieMeaning:!allowsTie(spec,fixture)?'FINAL_TIE_NOT_PERMITTED':fixture.sport==='nfl'?'REGULAR_SEASON_TIE_SETTLEMENT_RULE_REQUIRED':fixture.sport==='nhl'?'REGULATION_HOCKEY_DRAW':'REGULATION_DRAW',marketPricesUsed:false,modelProbability:null,calibrated:false,sourceAuthenticityCertified:false,approvedForBetting:false};
 }
