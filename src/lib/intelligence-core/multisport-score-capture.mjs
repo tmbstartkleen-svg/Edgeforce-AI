@@ -1,0 +1,96 @@
+/** Read-only NFL and NCAA basketball score evidence. Separate from original NBA candidate model. */
+import {createHash} from 'node:crypto';
+import {scoreboardSource} from './score-source-catalog.mjs';
+import {easternDate,completedEasternDates} from './basketball-source-probe.mjs';
+import {buildFixtureIdentityEvidence,buildBasketballScoreEvidence,readArchivedFixtureEvidence,projectScoreboardFixture} from './archived-fixture-evidence.mjs';
+import {runIndependentScoreResearch} from './independent-score-research.mjs';
+const sports=['nfl','ncaab'],MAX_BYTES=250000,sha=x=>createHash('sha256').update(x).digest('hex');
+const halt=new Set(['HTTP_429','HTTP_401','HTTP_403','CAPTURE_FAILED']);
+const iso=t=>new Date(t).toISOString();
+const spec=sport=>sports.includes(sport)?scoreboardSource(sport):null;
+function projection(event,sport){
+ const fixture=buildFixtureIdentityEvidence(event,sport);
+ if(!fixture)return null;
+ if(sport==='ncaab')return buildBasketballScoreEvidence(event,sport);
+ const status=event.status?.type,seasonType=event.season?.type===2?'REGULAR':event.season?.type===3?'POSTSEASON':null;
+ if(!seasonType||typeof status?.completed!=='boolean'||!['STATUS_FINAL','STATUS_SCHEDULED'].includes(status.name)||status.completed!==(status.name==='STATUS_FINAL'))return null;
+ const teams=event.competitions[0].competitors;
+ if(status.completed&&!teams.every(t=>typeof t.score==='string'&&/^\d{1,3}$/.test(t.score)&&Number(t.score)<=100))return null;
+ if(status.completed&&seasonType==='POSTSEASON'&&Number(teams[0].score)===Number(teams[1].score))return null;
+ return {schema:'ESPN_NFL_SCORE_V1',fixture,seasonType,status:{name:status.name,completed:status.completed},scores:status.completed?teams.map(t=>({homeAway:t.homeAway,teamId:t.team.id,score:t.score})):null};
+}
+async function bounded(response){
+ if(Number(response.headers.get('content-length')||0)>MAX_BYTES){await response.body?.cancel();throw Error('RESPONSE_TOO_LARGE');}
+ if(!response.body)throw Error('EMPTY_RESPONSE');
+ const r=response.body.getReader(),chunks=[];let n=0;
+ try{while(true){const {done,value}=await r.read();if(done)break;n+=value.byteLength;if(n>MAX_BYTES){await r.cancel();throw Error('RESPONSE_TOO_LARGE');}chunks.push(Buffer.from(value));}}finally{r.releaseLock();}
+ return Buffer.concat(chunks);
+}
+export async function captureScoreDate({sport,date,clock=Date.now,fetchImpl=fetch}={}){
+ const source=spec(sport),started=clock(),today=easternDate(started);
+ if(!source||![today,...completedEasternDates(started,7)].includes(date))return {ok:false,reason:'INVALID_SCOPE',attempts:0,rows:[]};
+ const sourceUrl=source.endpoint+'?dates='+date;
+ const base={sport,date,sourceUrl,attempts:1,paidOddsApiRequests:0,databaseWrites:0,sourceAuthenticityCertified:false,sourceUsageRightsCertified:false};
+ const fail=reason=>({...base,ok:false,reason,rows:[]});
+ try{
+  const response=await fetchImpl(sourceUrl,{method:'GET',redirect:'error',cache:'no-store',headers:{Accept:'application/json'},signal:AbortSignal.timeout(8000)});
+  if(!response.ok){await response.body?.cancel();return fail('HTTP_'+response.status);}
+  if(response.url&&response.url!==sourceUrl){await response.body?.cancel();return fail('UNEXPECTED_RESPONSE_URL');}
+  if(!/^application\/(?:json|[^;]+\+json)(?:;|$)/i.test(response.headers.get('content-type')||'')){await response.body?.cancel();return fail('UNEXPECTED_CONTENT_TYPE');}
+  const raw=await bounded(response),received=clock();
+  if(!Number.isFinite(received)||received<started)return fail('INVALID_RECEIPT_CLOCK');
+  let body;try{body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));}catch{return fail('INVALID_JSON');}
+  if(!Array.isArray(body?.events)||body.events.length>200)return fail('INVALID_EVENT_ARRAY');
+  const rows=[],ids=new Set();let rejected=0,scheduled=0,final=0;
+  for(const event of body.events){
+   const p=projection(event,sport);
+   if(!p||easternDate(Date.parse(event.date))!==date){rejected++;continue;}
+   if(ids.has(event.id))return fail('DUPLICATE_EVENT_ID');ids.add(event.id);
+   if(p.status.completed){if(Date.parse(event.date)>=received){rejected++;continue;}final++;}
+   else{if(date!==today||Date.parse(event.date)<=received){rejected++;continue;}scheduled++;}
+   const payload=JSON.stringify({fixtureIdentityEvidence:p.fixture,...(sport==='nfl'?{footballScoreEvidence:p}:{basketballScoreEvidence:p})});
+   rows.push({source_id:source.sourceId,upstream_id:source.upstreamId,event_id:event.id,observation_kind:'score',observed_at:iso(received),payload,payload_hash:sha(payload)});
+  }
+  return {...base,ok:rows.length>0,reason:rows.length?'SOURCE_SHAPED_OBSERVATIONS_CAPTURED':'NO_ELIGIBLE_FIXTURE_OR_FINAL',observedAt:iso(received),rawResponseSha256:sha(raw),rawResponseBytes:raw.length,returnedEvents:body.events.length,rejected,scheduled,final,rows,completeScheduleVerified:false};
+ }catch(e){return fail(['RESPONSE_TOO_LARGE','EMPTY_RESPONSE'].includes(e?.message)?e.message:'CAPTURE_FAILED');}
+}
+function projectRow(row,sport,now){
+ const source=spec(sport),read=readArchivedFixtureEvidence(row,[{source_id:source.sourceId,upstream_id:source.upstreamId,enabled:1}],{now,maxAgeMs:86400000});
+ if(!read.ok||read.fixture.neutral!==false)return null;
+ const x=JSON.parse(row.payload),p=sport==='nfl'?x.footballScoreEvidence:x.basketballScoreEvidence,f=read.fixture;
+ if(p?.schema!==(sport==='nfl'?'ESPN_NFL_SCORE_V1':'ESPN_BASKETBALL_SCORE_V1')||p.fixture?.catalogSport!==sport||JSON.stringify(projectScoreboardFixture(p.fixture.event,sport))!==JSON.stringify(f))return null;
+ if(sport==='nfl'&&!['REGULAR','POSTSEASON'].includes(p.seasonType))return null;
+ const fixture={sport,providerId:source.sourceId,leagueId:f.leagueId,eventId:f.eventId,homeId:f.homeId,awayId:f.awayId,neutralSite:false,startAt:f.startAt,scope:'FULL_GAME_INCLUDING_OVERTIME',...(sport==='nfl'?{seasonType:p.seasonType}:{})};
+ if(p.status?.name==='STATUS_SCHEDULED'&&p.status.completed===false&&p.scores===null&&Date.parse(row.observed_at)<Date.parse(f.startAt))return {kind:'SCHEDULED',fixture};
+ if(p.status?.name!=='STATUS_FINAL'||p.status.completed!==true||Date.parse(row.observed_at)<=Date.parse(f.startAt)||!Array.isArray(p.scores)||p.scores.length!==2)return null;
+ const h=p.scores.filter(x=>x?.homeAway==='home'&&x.teamId===f.homeId),a=p.scores.filter(x=>x?.homeAway==='away'&&x.teamId===f.awayId);
+ if(h.length!==1||a.length!==1||![h[0],a[0]].every(x=>typeof x.score==='string'&&/^\d{1,3}$/.test(x.score)))return null;
+ return {kind:'FINAL',fixture:{...fixture,completed:true,completedAt:row.observed_at,observedAt:row.observed_at,homeScore:Number(h[0].score),awayScore:Number(a[0].score),evidenceSha256:row.payload_hash}};
+}
+export async function captureMultiSportScores({clock=Date.now,fetchImpl=fetch}={}){
+ const started=clock(),dates=completedEasternDates(started,7),today=easternDate(started),lanes=[];let stoppedReason=null,attempts=0;
+ for(const sport of sports){
+  const captures=[],byId=new Map(),conflicts=new Set(),targets=[];
+  if(!stoppedReason)for(const date of [...dates,today]){
+   const r=await captureScoreDate({sport,date,clock,fetchImpl});attempts+=r.attempts;
+   const {rows,...summary}=r;captures.push(summary);
+   for(const row of rows){
+    const p=projectRow(row,sport,clock());if(!p)continue;
+    if(p.kind==='SCHEDULED'){targets.push(row);continue;}
+    const prior=byId.get(row.event_id);if(prior&&prior.payload_hash!==row.payload_hash)conflicts.add(row.event_id);
+    else if(!prior)byId.set(row.event_id,row);
+   }
+   if(halt.has(r.reason)){stoppedReason=r.reason;break;}
+  }
+  const historyRows=[...byId].filter(([id])=>!conflicts.has(id)).map(([,row])=>row),asOf=iso(clock());
+  const history=historyRows.map(row=>projectRow(row,sport,Date.parse(asOf))).filter(p=>p?.kind==='FINAL').map(p=>p.fixture);
+  const simulations=targets.slice(0,15).map(row=>{
+   const p=projectRow(row,sport,Date.parse(asOf));
+   if(!p||Date.parse(asOf)-Date.parse(row.observed_at)>3600000)return {eventId:row.event_id,status:'BLOCKED',reason:'STALE_OR_INVALID_TARGET'};
+   const r=runIndependentScoreResearch({fixture:p.fixture,history,asOf,seed:23,trials:10000});
+   return {eventId:row.event_id,status:r.status,reason:r.reason??null,coverage:r.coverage??(Number.isInteger(r.leagueGames)?{leagueGames:r.leagueGames,homeTeamHomeGames:r.homeTeamHomeGames,awayTeamAwayGames:r.awayTeamAwayGames}:null),completedTrials:r.completedTrials??0,calibrated:false,executionEligible:false};
+  });
+  lanes.push({sport,captures,historyRows,targets,distinctFinalEvents:historyRows.length,conflictingEvents:conflicts.size,simulations,successfulResearchRuns:simulations.filter(x=>x.status==='SCORE_HISTORY_RESEARCH_ONLY').length,completeScheduleVerified:false});
+ }
+ return {schema:'MULTISPORT_SCORE_CAPTURE_V1',status:lanes.some(x=>x.historyRows.length||x.targets.length)?'SOURCE_RESEARCH_ONLY':'BLOCKED',externalRequestAttempts:attempts,stoppedReason,lanes,paidOddsApiRequests:0,databaseWrites:0,receiptTimeBasis:'ACTUAL_COLLECTION_TIME_NOT_HISTORICAL_AS_OF',historicalBacktestEligible:false,calibrationEligible:false,executionEligible:false};
+}
