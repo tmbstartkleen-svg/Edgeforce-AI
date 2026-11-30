@@ -10,7 +10,7 @@ const iso=t=>new Date(t).toISOString();
 const spec=sport=>sports.includes(sport)?scoreboardSource(sport):null;
 const limits=Object.freeze({nfl:{days:28,bytes:250000},ncaab:{days:14,bytes:1000000},ncaaf:{days:14,bytes:1000000},'soccer-epl':{days:14,bytes:250000}});
 function projection(event,sport){
- const fixture=buildFixtureIdentityEvidence(event,sport);
+ const fixture=buildFixtureIdentityEvidence(event,sport,{allowMissingEplVenue:true});
  if(!fixture)return null;
  if(sport==='ncaab')return buildBasketballScoreEvidence(event,sport);
  if(sport==='ncaaf'||sport==='soccer-epl'){
@@ -39,10 +39,10 @@ async function bounded(response,MAX_BYTES){
 }
 export async function captureScoreDate({sport,date,clock=Date.now,fetchImpl=fetch}={}){
  const source=spec(sport),started=clock(),today=easternDate(started);
- if(!source||![today,...completedEasternDates(started,limits[sport].days)].includes(date))return {ok:false,reason:'INVALID_SCOPE',attempts:0,rows:[]};
+ if(!source||![today,...completedEasternDates(started,limits[sport].days)].includes(date))return {ok:false,reason:'INVALID_SCOPE',attempts:0,rows:[],sourceOnlyObservations:[]};
  const sourceUrl=source.endpoint+'?dates='+date;
  const base={sport,date,sourceUrl,responseByteLimit:limits[sport].bytes,attempts:1,paidOddsApiRequests:0,databaseWrites:0,sourceAuthenticityCertified:false,sourceUsageRightsCertified:false};
- const fail=reason=>({...base,ok:false,reason,rows:[]});
+ const fail=reason=>({...base,ok:false,reason,rows:[],sourceOnlyObservations:[]});
  try{
   const response=await fetchImpl(sourceUrl,{method:'GET',redirect:'error',cache:'no-store',headers:{Accept:'application/json'},signal:AbortSignal.timeout(8000)});
   if(!response.ok){await response.body?.cancel();return fail('HTTP_'+response.status);}
@@ -52,17 +52,29 @@ export async function captureScoreDate({sport,date,clock=Date.now,fetchImpl=fetc
   if(!Number.isFinite(received)||received<started)return fail('INVALID_RECEIPT_CLOCK');
   let body;try{body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));}catch{return fail('INVALID_JSON');}
   if(!Array.isArray(body?.events)||body.events.length>200)return fail('INVALID_EVENT_ARRAY');
-  const rows=[],ids=new Set();let rejected=0,scheduled=0,final=0;
+  const rows=[],sourceOnlyObservations=[],ids=new Set();
+  const observedAt=iso(received),rawResponseSha256=sha(raw);
+  let rejected=0,scheduled=0,final=0;
   for(const event of body.events){
    const p=projection(event,sport);
    if(!p||easternDate(Date.parse(event.date))!==date){rejected++;continue;}
    if(ids.has(event.id))return fail('DUPLICATE_EVENT_ID');ids.add(event.id);
-   if(p.status.completed){if(Date.parse(event.date)>=received){rejected++;continue;}final++;}
-   else{if(date!==today||Date.parse(event.date)<=received){rejected++;continue;}scheduled++;}
+   if(p.status.completed){if(Date.parse(event.date)>=received){rejected++;continue;}}
+   else if(date!==today||Date.parse(event.date)<=received){rejected++;continue;}
    const payload=JSON.stringify({fixtureIdentityEvidence:p.fixture,...(['nfl','ncaaf'].includes(sport)?{footballScoreEvidence:p}:sport==='soccer-epl'?{soccerScoreEvidence:p}:{basketballScoreEvidence:p})});
-   rows.push({source_id:source.sourceId,upstream_id:source.upstreamId,event_id:event.id,observation_kind:'score',observed_at:iso(received),payload,payload_hash:sha(payload)});
+   const row={source_id:source.sourceId,upstream_id:source.upstreamId,event_id:event.id,observation_kind:'score',observed_at:observedAt,payload,payload_hash:sha(payload)};
+   if(!Object.hasOwn(p.fixture.event.competitions[0],'neutralSite')){
+    sourceOnlyObservations.push({
+     reason:'MISSING_NEUTRAL_SITE',kind:p.status.completed?'FINAL':'SCHEDULED',
+     sourceDate:date,sourceUrl,rawResponseSha256,row
+    });
+    continue;
+   }
+   if(p.status.completed)final++;else scheduled++;
+   rows.push(row);
   }
-  return {...base,ok:rows.length>0,reason:rows.length?'SOURCE_SHAPED_OBSERVATIONS_CAPTURED':'NO_ELIGIBLE_FIXTURE_OR_FINAL',observedAt:iso(received),rawResponseSha256:sha(raw),rawResponseBytes:raw.length,returnedEvents:body.events.length,rejected,scheduled,final,rows,completeScheduleVerified:false};
+  const reason=rows.length?'SOURCE_SHAPED_OBSERVATIONS_CAPTURED':sourceOnlyObservations.length?'SOURCE_ONLY_VENUE_UNVERIFIED':'NO_ELIGIBLE_FIXTURE_OR_FINAL';
+  return {...base,ok:rows.length+sourceOnlyObservations.length>0,reason,observedAt,rawResponseSha256,rawResponseBytes:raw.length,returnedEvents:body.events.length,rejected,scheduled,final,rows,sourceOnlyObservations,completeScheduleVerified:false};
  }catch(e){return fail(['RESPONSE_TOO_LARGE','EMPTY_RESPONSE'].includes(e?.message)?e.message:'CAPTURE_FAILED');}
 }
 function projectRow(row,sport,now){
@@ -87,10 +99,16 @@ export async function captureMultiSportScores({clock=Date.now,fetchImpl=fetch,gr
  const started=clock(),today=easternDate(started),lanes=[];let stoppedReason=null,attempts=0;
  for(const sport of selected){
   const dates=completedEasternDates(started,limits[sport].days);
-  const captures=[],byId=new Map(),conflicts=new Set(),targets=[];
+  const captures=[],byId=new Map(),conflicts=new Set(),targets=[],sourceOnlyById=new Map();
   if(!stoppedReason)for(const date of [...dates,today]){
    const r=await captureScoreDate({sport,date,clock,fetchImpl});attempts+=r.attempts;
-   const {rows,...summary}=r;captures.push(summary);
+   const {rows,sourceOnlyObservations,...summary}=r;
+   captures.push({...summary,sourceOnlyCount:sourceOnlyObservations.length});
+   for(const evidence of sourceOnlyObservations){
+    const id=evidence.row.event_id,prior=sourceOnlyById.get(id);
+    if(prior&&prior.row.payload_hash!==evidence.row.payload_hash)conflicts.add(id);
+    else if(!prior)sourceOnlyById.set(id,evidence);
+   }
    for(const row of rows){
     const p=projectRow(row,sport,clock());if(!p)continue;
     if(p.kind==='SCHEDULED'){targets.push(row);continue;}
@@ -99,15 +117,20 @@ export async function captureMultiSportScores({clock=Date.now,fetchImpl=fetch,gr
    }
    if(halt.has(r.reason)){stoppedReason=r.reason;break;}
   }
+  for(const id of sourceOnlyById.keys()){
+   if(byId.has(id)||targets.some(row=>row.event_id===id))conflicts.add(id);
+  }
+  const sourceOnlyObservations=[...sourceOnlyById.values()].filter(e=>!conflicts.has(e.row.event_id));
   const historyRows=[...byId].filter(([id])=>!conflicts.has(id)).map(([,row])=>row),asOf=iso(clock());
   const history=historyRows.map(row=>projectRow(row,sport,Date.parse(asOf))).filter(p=>p?.kind==='FINAL').map(p=>p.fixture);
-  const simulations=targets.slice(0,15).map(row=>{
+  const researchTargets=targets.filter(row=>!conflicts.has(row.event_id));
+  const simulations=researchTargets.slice(0,15).map(row=>{
    const p=projectRow(row,sport,Date.parse(asOf));
    if(!p||Date.parse(asOf)-Date.parse(row.observed_at)>3600000)return {eventId:row.event_id,status:'BLOCKED',reason:'STALE_OR_INVALID_TARGET'};
    const r=runIndependentScoreResearch({fixture:p.fixture,history,asOf,seed:23,trials:10000});
    return {eventId:row.event_id,status:r.status,reason:r.reason??null,coverage:r.coverage??(Number.isInteger(r.leagueGames)?{leagueGames:r.leagueGames,homeTeamHomeGames:r.homeTeamHomeGames,awayTeamAwayGames:r.awayTeamAwayGames}:null),completedTrials:r.completedTrials??0,calibrated:false,executionEligible:false};
   });
-  lanes.push({sport,requestedHistoricalDays:limits[sport].days,responseByteLimit:limits[sport].bytes,captures,historyRows,targets,distinctFinalEvents:historyRows.length,conflictingEvents:conflicts.size,simulations,successfulResearchRuns:simulations.filter(x=>x.status==='SCORE_HISTORY_RESEARCH_ONLY').length,completeScheduleVerified:false});
+  lanes.push({sport,requestedHistoricalDays:limits[sport].days,responseByteLimit:limits[sport].bytes,captures,historyRows,targets:researchTargets,sourceOnlyObservations,distinctFinalEvents:historyRows.length,conflictingEvents:conflicts.size,simulations,successfulResearchRuns:simulations.filter(x=>x.status==='SCORE_HISTORY_RESEARCH_ONLY').length,completeScheduleVerified:false});
  }
- return {schema:'MULTISPORT_SCORE_CAPTURE_V1',status:lanes.some(x=>x.historyRows.length||x.targets.length)?'SOURCE_RESEARCH_ONLY':'BLOCKED',externalRequestAttempts:attempts,stoppedReason,lanes,paidOddsApiRequests:0,databaseWrites:0,receiptTimeBasis:'ACTUAL_COLLECTION_TIME_NOT_HISTORICAL_AS_OF',historicalBacktestEligible:false,calibrationEligible:false,executionEligible:false};
+ return {schema:'MULTISPORT_SCORE_CAPTURE_V1',status:lanes.some(x=>x.historyRows.length||x.targets.length||x.sourceOnlyObservations.length)?'SOURCE_RESEARCH_ONLY':'BLOCKED',externalRequestAttempts:attempts,stoppedReason,lanes,paidOddsApiRequests:0,databaseWrites:0,receiptTimeBasis:'ACTUAL_COLLECTION_TIME_NOT_HISTORICAL_AS_OF',historicalBacktestEligible:false,calibrationEligible:false,executionEligible:false};
 }

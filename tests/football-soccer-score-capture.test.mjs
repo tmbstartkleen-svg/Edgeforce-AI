@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {readArchivedFixtureEvidence} from '../src/lib/intelligence-core/archived-fixture-evidence.mjs';
 import {captureScoreDate,captureMultiSportScores} from '../src/lib/intelligence-core/multisport-score-capture.mjs';
 const now=Date.parse('2026-11-30T15:00:00Z'),clock=()=>now;
 const json=x=>new Response(JSON.stringify(x),{headers:{'content-type':'application/json'}});
@@ -33,4 +35,55 @@ test('throttle stops both new lanes and arbitrary groups rejected',async()=>{
  let n=0;const r=await captureMultiSportScores({group:'football-soccer',clock,fetchImpl:async()=>{n++;return new Response('',{status:429});}});
  assert.equal(n,1);assert.equal(r.lanes[1].captures.length,0);
  await assert.rejects(()=>captureMultiSportScores({group:'arbitrary',clock}),/UNAPPROVED_GROUP/);
+});
+
+test('EPL preserves regulation scores without a venue flag as source-only evidence', async () => {
+ const draw = event('soccer-epl', '20261129', 'source-only');
+ delete draw.competitions[0].neutralSite;
+ const extraTime = structuredClone(draw);
+ extraTime.id = 'extra-time';
+ extraTime.status.period = 4;
+ const invalidVenue = structuredClone(draw);
+ invalidVenue.id = 'invalid-venue';
+ invalidVenue.competitions[0].neutralSite = 'false';
+ const scheduled = event('soccer-epl', '20261130', 'target', false);
+ delete scheduled.competitions[0].neutralSite;
+ const body = {events: [draw, extraTime, invalidVenue]};
+ const report = await captureMultiSportScores({group: 'football-soccer', clock, fetchImpl: async url => {
+  if (url.endsWith('eng.1/scoreboard?dates=20261129')) return json(body);
+  if (url.endsWith('eng.1/scoreboard?dates=20261130')) return json({events: [scheduled]});
+  return json({events: []});
+ }});
+ const lane = report.lanes.find(x => x.sport === 'soccer-epl');
+ const [final, fixture] = lane.sourceOnlyObservations;
+ assert.equal(report.status, 'SOURCE_RESEARCH_ONLY');
+ assert.equal(lane.captures[0].rejected, 2);
+ assert.equal(lane.distinctFinalEvents, 0);
+ assert.deepEqual(lane.targets, []);
+ assert.deepEqual(lane.simulations, []);
+ assert.equal(report.calibrationEligible, false);
+ assert.equal(report.executionEligible, false);
+ assert.deepEqual(lane.sourceOnlyObservations.map(x => x.kind), ['FINAL', 'SCHEDULED']);
+ assert.equal(fixture.row.event_id, 'target');
+ assert.equal(final.reason, 'MISSING_NEUTRAL_SITE');
+ assert.match(final.sourceUrl, /eng\.1\/scoreboard\?dates=20261129$/);
+ assert.equal(final.sourceDate, '20261129');
+ assert.equal(final.row.observed_at, new Date(now).toISOString());
+ assert.equal(final.rawResponseSha256, createHash('sha256').update(JSON.stringify(body)).digest('hex'));
+ assert.equal(final.row.payload_hash, createHash('sha256').update(final.row.payload).digest('hex'));
+ const payload = JSON.parse(final.row.payload);
+ assert.equal(Object.hasOwn(payload.fixtureIdentityEvidence.event.competitions[0], 'neutralSite'), false);
+ assert.deepEqual(payload.soccerScoreEvidence.scores.map(x => x.score), ['1', '1']);
+ const registrations = [{source_id: final.row.source_id, upstream_id: final.row.upstream_id, enabled: 1}];
+ assert.equal(readArchivedFixtureEvidence(final.row, registrations, {now}).reason, 'FIXTURE_IDENTITY_MISMATCH');
+});
+
+test('missing venue cannot enter the college football lane', async () => {
+ const fixture = event('ncaaf', '20261129', 'missing');
+ delete fixture.competitions[0].neutralSite;
+ const result = await captureScoreDate({sport: 'ncaaf', date: '20261129', clock,
+  fetchImpl: async () => json({events: [fixture]})});
+ assert.equal(result.rejected, 1);
+ assert.deepEqual(result.rows, []);
+ assert.deepEqual(result.sourceOnlyObservations, []);
 });

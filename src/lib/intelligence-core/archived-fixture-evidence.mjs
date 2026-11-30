@@ -10,11 +10,16 @@ const digest=x=>createHash('sha256').update(x,'utf8').digest('hex');
 const leagueBySport=Object.freeze({nfl:'nfl',ncaaf:'college-football',nba:'nba',ncaab:'mens-college-basketball',wnba:'wnba',mlb:'mlb',nhl:'nhl','soccer-epl':'eng.1'});
 const familyBySport=Object.freeze({nfl:'american-football',ncaaf:'american-football',nba:'basketball',ncaab:'basketball',wnba:'basketball',mlb:'baseball',nhl:'ice-hockey','soccer-epl':'soccer'});
 export function projectScoreboardFixture(event,sport){
+ return projectFixture(event,sport,false);
+}
+function projectFixture(event,sport,allowMissingEplVenue){
  if(!Object.hasOwn(leagueBySport,sport)||!event||!identity(event.id)||!observedTimestamp(event.date))return null;
  const competitions=event.competitions;
  if(!Array.isArray(competitions)||competitions.length!==1)return null;
  const c=competitions[0],teams=c?.competitors;
- if(!Array.isArray(teams)||teams.length!==2||typeof c.neutralSite!=='boolean')return null;
+ if(!Array.isArray(teams)||teams.length!==2)return null;
+ const missingEplVenue=allowMissingEplVenue&&sport==='soccer-epl'&&!Object.hasOwn(c,'neutralSite');
+ if(typeof c.neutralSite!=='boolean'&&!missingEplVenue)return null;
  const home=teams.filter(t=>t?.homeAway==='home'),away=teams.filter(t=>t?.homeAway==='away');
  if(home.length!==1||away.length!==1||!identity(home[0]?.team?.id)||!identity(away[0]?.team?.id)||home[0].team.id===away[0].team.id)return null;
  return {sport:familyBySport[sport],leagueId:leagueBySport[sport],eventId:event.id,homeId:home[0].team.id,awayId:away[0].team.id,neutral:c.neutralSite,startAt:event.date};
@@ -37,10 +42,10 @@ export function readArchivedFixtureEvidence(row,registrations,{now=Date.now(),ma
  return {ok:true,reason:'ARCHIVED_FIXTURE_PAYLOAD_HASH_VERIFIED',fixture,fixtureEvidenceSha256:row.payload_hash,sourceId:row.source_id,upstreamId:row.upstream_id,collectionTime:row.observed_at,payloadIntegrityVerified:true,sourceAuthenticityCertified:false,settlementEquivalenceCertified:false};
 }
 /** Store only exact source fields needed to reproduce the projection. */
-export function buildFixtureIdentityEvidence(event,catalogSport){
- if(!projectScoreboardFixture(event,catalogSport))return null;
+export function buildFixtureIdentityEvidence(event,catalogSport,{allowMissingEplVenue=false}={}){
+ if(!projectFixture(event,catalogSport,allowMissingEplVenue))return null;
  const c=event.competitions[0];
- return {schema:'ESPN_FIXTURE_PROJECTION_V1',catalogSport,event:{id:event.id,date:event.date,competitions:[{neutralSite:c.neutralSite,competitors:c.competitors.map(t=>({homeAway:t.homeAway,team:{id:t.team.id}}))}]}};
+ return {schema:'ESPN_FIXTURE_PROJECTION_V1',catalogSport,event:{id:event.id,date:event.date,competitions:[{...(Object.hasOwn(c,'neutralSite')?{neutralSite:c.neutralSite}:{}),competitors:c.competitors.map(t=>({homeAway:t.homeAway,team:{id:t.team.id}}))}]}};
 }
 
 /** Preserve explicit source status and oriented scores for the basketball-only bridge. */
