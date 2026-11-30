@@ -1,0 +1,18 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {usHistoryUrl,normalizeUSDisplayHistory as normalize} from '../src/lib/intelligence-core/polymarket-us-display-history.mjs';
+const start=1768500000,end=start+3600,slug='test-nba-moneyline';
+const mapping={venue:'POLYMARKET_US',slug,eventId:'1234',rulesHash:'a'.repeat(64),identityEvidenceHash:'b'.repeat(64),reviewStatus:'VERIFIED_EVENT_AND_RULES'};
+const point=(timestamp=start+60,longPrice=.43,shortPrice=.60)=>({timestamp,longPrice,shortPrice});
+const args=()=>({mapping,start,end,body:{history:[point()]},receiptSha256:'c'.repeat(64),sourceUrl:usHistoryUrl({slug,start,end})});
+test('documented host and exact query',()=>{const u=new URL(usHistoryUrl({slug,start,end}));assert.equal(u.origin,'https://gateway.polymarket.us');assert.equal(u.pathname,'/v1/price-history');assert.deepEqual(Object.fromEntries(u.searchParams),{symbol:slug,'timestamp.startTimestamp':String(start),'timestamp.endTimestamp':String(end),fidelity:'1'});});
+test('invalid range and slug rejected',()=>{for(const a of [{slug:'../bad',start,end},{slug,start,end:start},{slug,start,end:start+86401},{slug,start:start*1000,end:end*1000}])assert.throws(()=>usHistoryUrl(a),/INVALID_US_HISTORY_REQUEST/);});
+test('irregular timestamps sorted; display spread preserved and no availability inferred',()=>{const r=normalize({...args(),body:{history:[point(start+79),point(start+13)]}});assert.equal(r.ok,true);assert.deepEqual(r.observations.map(x=>x.observedAtUnix),[start+13,start+79]);for(const x of r.observations){assert.equal(x.observedDisplaySum,1.03);assert.equal(x.bid,null);assert.equal(x.ask,null);assert.equal(x.volume,null);assert.equal(x.availableNotBeforeUnix,null);for(const k of ['calibrationEligible','executionEligible','fillEvidence','liveAvailabilityVerified','completeCoverageVerified'])assert.equal(x[k],false);}});
+test('global source rejected',()=>{assert.equal(normalize({...args(),mapping:{...mapping,venue:'POLYMARKET_GLOBAL'}}).ok,false);assert.equal(normalize({...args(),sourceUrl:'https://clob.polymarket.com/prices-history'}).ok,false);});
+test('wrong slug or time range in URL rejected',()=>{assert.equal(normalize({...args(),sourceUrl:usHistoryUrl({slug:'wrong-market',start,end})}).reason,'US_HISTORY_SOURCE_MISMATCH');assert.equal(normalize({...args(),sourceUrl:usHistoryUrl({slug,start:start+1,end})}).ok,false);});
+test('rejects unreviewed identity or invalid receipt',()=>{assert.equal(normalize({...args(),mapping:{...mapping,reviewStatus:'PENDING'}}).ok,false);assert.equal(normalize({...args(),receiptSha256:'missing'}).ok,false);});
+test('duplicate timestamps rejected',()=>{assert.equal(normalize({...args(),body:{history:[point(),point()]}}).ok,false);});
+test('rejects missing, out-of-range or nonnumeric prices',()=>{for(const p of [{timestamp:start+60,longPrice:.5},{...point(),shortPrice:null},point(start+60,1.01,.5),point(start+60,'0.5',.5),point(start+60,NaN,.5)])assert.equal(normalize({...args(),body:{history:[p]}}).ok,false);});
+test('rejects out-of-range and fractional timestamps',()=>{for(const t of [start-1,end+1,start+.5,start*1000])assert.equal(normalize({...args(),body:{history:[point(t)]}}).ok,false);});
+test('empty response stays explicitly unverified',()=>{const r=normalize({...args(),body:{history:[]}});assert.equal(r.ok,true);assert.equal(r.reason,'EMPTY_HISTORY_UNVERIFIED');assert.equal(r.completeCoverageVerified,false);});
+test('rejects malformed and oversized response',()=>{for(const body of [{},{history:null},{history:Array(10001).fill(point())}])assert.equal(normalize({...args(),body}).ok,false);});
