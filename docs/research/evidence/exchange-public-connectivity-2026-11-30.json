@@ -1,0 +1,40 @@
+{
+  "schema": "EDGEFORCE_PUBLIC_CONNECTIVITY_PROBE_V1",
+  "observedAt": "2026-11-30T22:05:48.985Z",
+  "diagnosticCommit": "a56e22d4cd3659965fc84c9530cab58aabfc455f",
+  "sourceBlob": "8d06cde3adf7868cdaef1a24ed35f1bb9986aec4",
+  "testBlob": "77e16aa76f7627b49ab42bb05a3800e5dfa68b1c",
+  "offlineRecheck": {
+    "runtime": "Node.js v22.16.0",
+    "hashesMatched": true,
+    "tests": 8,
+    "pass": 8,
+    "fail": 0,
+    "durationMs": 257.344105
+  },
+  "publicProbes": [
+    {
+      "venue": "KALSHI",
+      "host": "external-api.kalshi.com",
+      "path": "/trade-api/v2/markets?status=open&limit=1",
+      "httpStatus": null,
+      "dnsError": "EAI_AGAIN",
+      "elapsedMs": 76
+    },
+    {
+      "venue": "POLYMARKET_US",
+      "host": "gateway.polymarket.us",
+      "path": "/v1/markets?active=true&closed=false&limit=1",
+      "httpStatus": null,
+      "dnsError": "EAI_AGAIN",
+      "elapsedMs": 5008
+    }
+  ],
+  "authenticatedRequests": 0,
+  "credentialsLoaded": false,
+  "publicHttpResponses": 0,
+  "cloudflareRequests": 0,
+  "productionChanges": false,
+  "liveAuthenticationVerified": false,
+  "interpretation": "Runtime DNS resolution failed for both public hosts. This does not establish provider outages, invalid exchange keys, or remote GitHub runner connectivity. Synthetic tests passed again; public and authenticated readiness remain unverified."
+}
