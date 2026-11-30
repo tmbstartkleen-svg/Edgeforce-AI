@@ -1,0 +1,36 @@
+name: EdgeForce isolated NBA source evidence probe
+on:
+  pull_request:
+    paths:
+      - 'src/lib/intelligence-core/basketball-source-probe.mjs'
+      - 'scripts/basketball-source-probe.mjs'
+      - 'tests/basketball-source-probe.test.mjs'
+      - '.github/workflows/isolated-nba-source-probe.yml'
+permissions:
+  contents: read
+concurrency:
+  group: edgeforce-isolated-nba-source-probe
+  cancel-in-progress: true
+jobs:
+  probe:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/v268-isolated-nba-source-probe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/basketball-source-probe.test.mjs
+      - name: Capture one public NBA scoreboard response
+        run: node scripts/basketball-source-probe.mjs > nba-source-evidence.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: nba-source-evidence-${{ github.event.pull_request.head.sha }}
+          path: nba-source-evidence.json
+          if-no-files-found: warn
+          retention-days: 2
