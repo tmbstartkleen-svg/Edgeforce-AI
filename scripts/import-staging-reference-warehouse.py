@@ -147,7 +147,7 @@ def remote(rows,expected,digest):
   got=[];after_kind='';after_key=''
   columns='kind,row_key,row_sha256' if hash_only else COLS
   while True:
-   q=query('SELECT '+columns+' FROM ef_ref_record WHERE snapshot_id=? AND (kind>? OR (kind=? AND row_key>?)) ORDER BY kind,row_key LIMIT 32',[SNAP,after_kind,after_kind,after_key])
+   q=query('SELECT '+columns+' FROM ef_ref_record WHERE snapshot_id=? AND (kind,row_key)>(?,?) ORDER BY kind,row_key LIMIT 32',[SNAP,after_kind,after_key])
    if not q:break
    got.extend(q);require(len(got)<=len(expected),'unexpected extra rows')
    after_kind=q[-1]['kind'];after_key=q[-1]['row_key']
