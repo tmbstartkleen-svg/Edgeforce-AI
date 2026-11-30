@@ -1,0 +1,27 @@
+'use client';
+import {useState} from 'react';
+import {researchSnapshot as s,summarizeReferenceWindows,type OutcomeFilter,type Horizon} from '@/lib/intelligence-core/unified-research-snapshot.mjs';
+const fmt=(n:number)=>n.toLocaleString('en-US');
+export default function UnifiedResearchPanel({onNavigate}:{onNavigate:(view:'markets'|'gambly-evidence'|'prediction-arbs')=>void}){
+ const [outcome,setOutcome]=useState<OutcomeFilter>('ALL'),[seconds,setSeconds]=useState<Horizon>(60);
+ const w=summarizeReferenceWindows({outcome,seconds});
+ const stats=[['Historical action records',fmt(s.actions),'Four basketball fixtures'],['Observed minute buckets',fmt(s.minuteBuckets),'Not verified minute-close states'],['Historical price samples',fmt(s.priceSamples),'One independent game'],['Matched action-price pairs',fmt(s.matchedActionPricePairs),'Retrospective only']];
+ return <section aria-label="Unified EdgeForce research">
+  <div className="efops-panel"><div className="efops-panel-head"><h2>Unified research evidence</h2><span className="efops-pill">DATED SNAPSHOT</span></div>
+   <p>Reviewed {s.asOf} · 2026 backfill target: {s.periodStart} through {s.through}. Not a live market feed. {fmt(s.firstBatchFixtures)} fixtures discovered in the first bounded batch; {fmt(s.plannedPartitions)} sport-date partitions planned, not imported.</p>
+   <div className="efops-grid">{stats.map(([label,value,note])=><div className="efops-stat" key={label}><span>{label}</span><strong>{value}</strong><small>{note}</small></div>)}</div>
+   <div className="efops-panel-head"><button className="efops-action" onClick={()=>onNavigate('markets')}>Sports network evidence</button><button className="efops-action" onClick={()=>onNavigate('gambly-evidence')}>Gambly personnel evidence</button><button className="efops-action" onClick={()=>onNavigate('prediction-arbs')}>MarketFlow / exchange research</button></div>
+   <p>{fmt(s.playerReferences)} player-reference actions and {fmt(s.scoringActions)} scoring actions. Player references are not verified player-stat deltas.</p>
+  </div>
+  <div className="efops-panel"><div className="efops-panel-head"><h2>Observed market movement · Miami–Detroit</h2><div><label>Contract <select value={outcome} onChange={e=>setOutcome(e.target.value as OutcomeFilter)}><option value="ALL">Both outcomes</option><option>Heat</option><option>Pistons</option></select></label><label> Window <select value={seconds} onChange={e=>setSeconds(Number(e.target.value) as Horizon)}><option value={60}>1 minute</option><option value={120}>2 minutes</option><option value={300}>5 minutes</option></select></label></div></div>
+   <p>{w.complete} evaluable windows · {w.missingOrRightCensored} missing or right-censored · {w.contracts} correlated contracts in one game. Rates describe overlapping gross endpoint changes, not fill probabilities or net returns.</p>
+   <div className="efops-research-bars">{w.thresholds.map((n,i)=><div className="efops-research-bar" key={i}><strong>{i+1}%+</strong><div className="efops-research-track"><div style={{width:((w.rates[i]??0)*100)+'%'}}/></div><span>{n} / {w.complete} · {w.rates[i]===null?'Unavailable':(w.rates[i]!*100).toFixed(1)+'%'}</span></div>)}</div>
+   <p>Increased: {w.up} · Decreased: {w.down} · Unchanged: {w.unchanged}. No interpolation across missing samples.</p>
+  </div>
+  <div className="efops-panel"><h2>Calibration and paper-trading readiness</h2><div className="efops-grid">{[['Training fixtures',s.verifiedTrainingGames+' / '+s.requiredTrainingGames],['Holdout fixtures',s.verifiedHoldoutGames+' / '+s.requiredHoldoutGames],['Historical net ROI','Unavailable'],['Calibrated Brier score','Unavailable']].map(([label,value])=><div className="efops-stat" key={label}><span>{label}</span><strong>{value}</strong></div>)}</div>
+   <p>Log loss: unavailable. No verified historical fills. Live stream, independent training, chronological validation and model promotion are not certified.</p>
+   <h3>Synthetic verification — not historical results</h3><p>{fmt(s.syntheticTrials)} test trials; {s.syntheticReplay.entries} entries, {s.syntheticReplay.exits} exits, {s.syntheticReplay.wins} win, {s.syntheticReplay.losses} loss, {s.syntheticReplay.unfilledExits} unresolved exit. Capital reconciliation passed. Execution disabled.</p>
+  </div>
+  <div className="efops-panel"><h2>Source evidence</h2><p>These CI run records support the dated snapshot. Downloadable CI artifacts have limited retention.</p><div className="efops-tablebox"><table><thead><tr><th>Evidence</th><th>Workflow run</th><th>Artifact ID</th><th>Commit</th></tr></thead><tbody>{s.sources.map(x=><tr key={x.runId}><td>{x.label}</td><td><a className="efops-research-source" href={'https://github.com/tmbstartkleen-svg/Edgeforce-AI/actions/runs/'+x.runId} target="_blank" rel="noreferrer">{x.runId}</a></td><td>{x.artifactId}</td><td>{x.head.slice(0,12)}</td></tr>)}</tbody></table></div></div>
+ </section>;
+}
