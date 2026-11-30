@@ -8,7 +8,7 @@ const score=x=>Number.isSafeInteger(x)&&x>=0&&x<=999;
 const fields=['period','teamId','clockDisplay','clockValue','providerWallClock','homeScore','awayScore','typeId','scoringPlay'];
 const fail=reason=>({ok:false,reason,actions:[],observedBuckets:[],...flags});
 export function inspectMultisportChronology(game){
- const f=game?.fixture,l=limits[f?.sport],start=epoch(f?.startAt),received=epoch(game?.receivedAt);
+ const f=game?.fixture,l=Object.hasOwn(limits,f?.sport)?limits[f.sport]:null,start=epoch(f?.startAt),received=epoch(game?.receivedAt);
  if(!l||!id(f.providerEventId)||!id(f.homeId)||!id(f.awayId)||f.homeId===f.awayId||f.providerReportsCompleted!==true||f.providerStatus!=='STATUS_FINAL'||game.identityVerified!==true||start===null||received===null||received<=start||!Array.isArray(game.candidates)||game.candidates.length>2500)return fail('IDENTITY_OR_SOURCE_INVALID');
  if(!/^[a-f0-9]{64}$/.test(game.rawResponseSha256??'')||!score(game.finalScore?.home)||!score(game.finalScore?.away))return fail('SOURCE_RECEIPT_OR_FINAL_INVALID');
  const groups=new Map();let missingId=0,duplicateCopies=0,conflicts=0,unusable=0,ambiguousTimestamps=0;
@@ -30,7 +30,7 @@ export function inspectMultisportChronology(game){
  const frequency=new Map();
  for(const c of proposed)frequency.set(c.wallClockMs,(frequency.get(c.wallClockMs)??0)+1);
  const actions=proposed.filter(c=>{if(frequency.get(c.wallClockMs)!==1){ambiguousTimestamps++;return false;}return true;}).sort((a,b)=>a.wallClockMs-b.wallClockMs);
- const diagnostics={sourceCandidates:game.candidates.length,distinctPlayIds:groups.size,missingId,duplicateCopies,conflicts,unusable,ambiguousTimestamps,accepted:actions.length};
+ const diagnostics={sourceCandidates:game.candidates.length,distinctPlayIds:groups.size,missingId,duplicateCopies,conflicts,unusable,ambiguousTimestamps,candidateStates:actions.length,accepted:0};
  const rejected=reason=>({...fail(reason),diagnostics});
  if(actions.length<2)return rejected('INSUFFICIENT_DISTINCT_CLOCK_STATES');
  const directions=new Map();
@@ -44,6 +44,7 @@ export function inspectMultisportChronology(game){
   }
  }
  if(actions.some(a=>a.homeScore>game.finalScore.home||a.awayScore>game.finalScore.away))return rejected('EXCEEDS_FINAL_SCORE');
+ diagnostics.accepted=actions.length;
  // Clock direction is descriptive only. A display-clock bucket is not a minute-close observation.
  const buckets=new Map();
  for(const a of actions){const minute=Math.floor(a.displayClockSeconds/60),key=a.period+':'+minute;
