@@ -12,8 +12,9 @@ test('partial allocation exposes asymmetric outcomes and capital commitment',()=
  const r=run(legs.map((l,i)=>({...l,assumedAllocatedQuantity:i===0?100:i===1?50:0})));
  assert.equal(r.completeSetsInAssumedAllocation,0);assert.equal(r.assumedAllocatedCapitalUsd,48.5);
  assert.deepEqual(r.normalOutcomes.map(x=>x.allocatedNetPnlUsd),[51.5,1.5,-48.5]);
- assert.equal(r.worstIndependentAllocationPnlUsd,-66);assert.equal(r.normalOutcomes[2].minConditionalPnlUsd,-64);
- assert.deepEqual(r.normalOutcomes[2].worstAllocation,{HOME:100,DRAW:100,AWAY:0});
+ assert.equal(r.worstIndependentAllocationPnlUsd,-66);// A single winning AWAY contract returns $1 but costs $1.31 including the flat fee.
+ assert.equal(r.normalOutcomes[2].minConditionalPnlUsd,-64.31);
+ assert.deepEqual(r.normalOutcomes[2].worstAllocation,{HOME:100,DRAW:100,AWAY:1});
 });
 test('all void and mixed void scenarios explicitly charged or refunded',()=>{
  const r=run();assert.equal(r.allVoid.allocatedNetPnlUsd,-6);assert.equal(r.mixedVoidStress.length,18);
@@ -26,4 +27,25 @@ test('winner fees reduce payouts and budget breaches flagged',()=>{
 test('malformed and inconsistent evidence rejected, no guessed fees',()=>{
  for(const patch of [{eventId:'wrong'},{scope:'INCLUDING_EXTRA_TIME'},{entryFeeMicrosPerContract:undefined},{assumedAllocatedQuantity:101},{reviewedAt:'2026-12-01T00:00:00Z'},{payoutMicros:2000000},{outcome:'DRAW'}])assert.equal(run([{...legs[0],...patch},legs[1],legs[2]]).status,'BLOCKED');
  assert.equal(run(legs,{budgetMicros:-1}).status,'BLOCKED');
+});
+
+test('independent allocation extrema agree with exhaustive enumeration including flat fees and voids',()=>{
+ const small=legs.map((l,i)=>({...l,requestedQuantity:3+i,assumedAllocatedQuantity:2,entryMicros:250000+i*100000,entryFeeMicrosPerContract:10000+i*20000,winnerFeeMicrosPerContract:i*10000,flatEntryFeeMicros:1000000-i*250000,refundEntryFeesOnVoid:i===1}));
+ const r=run(small);
+ for(const scenario of [...r.normalOutcomes,r.allVoid,...r.mixedVoidStress]){
+  let min=Infinity,max=-Infinity;
+  for(let h=0;h<=small[0].requestedQuantity;h++)for(let d=0;d<=small[1].requestedQuantity;d++)for(let a=0;a<=small[2].requestedQuantity;a++){
+   const quantities=[h,d,a];let net=0;
+   for(let i=0;i<3;i++){
+    const l=small[i],q=quantities[i];
+    const fees=q*l.entryFeeMicrosPerContract+(q>0?l.flatEntryFeeMicros:0);
+    const cost=q*l.entryMicros+fees;
+    const returned=scenario.voidedOutcomes.includes(l.outcome)?q*l.entryMicros+(l.refundEntryFeesOnVoid?fees:0):scenario.winner===l.outcome?q*(1000000-l.winnerFeeMicrosPerContract):0;
+    net+=returned-cost;
+   }
+   min=Math.min(min,net);max=Math.max(max,net);
+  }
+  assert.equal(scenario.minConditionalPnlUsd,min/1000000);
+  assert.equal(scenario.maxConditionalPnlUsd,max/1000000);
+ }
 });
