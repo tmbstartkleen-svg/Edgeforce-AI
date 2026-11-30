@@ -1,0 +1,91 @@
+name: EdgeForce multisport historical final stat evidence
+on:
+  push:
+    branches: ['ops/multisport-final-stat-evidence']
+    paths:
+      - 'src/lib/intelligence-core/multisport-final-stat-lines.mjs'
+      - 'tests/multisport-final-stat-lines.test.mjs'
+      - '.github/workflows/operational-multisport-stat-lines.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-multisport-stat-lines
+  cancel-in-progress: false
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/multisport-final-stat-lines.test.mjs
+      - name: Verify exact fixture checkpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15360889401" > metadata.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15360889401/zip" > source.zip
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          m=json.load(open('metadata.json'));p=pathlib.Path('source.zip')
+          digest='7961586c84f4d41c3e8e2db3a0933c623939d07a7e79ada397c02177dd7f6ef0'
+          assert m['id']==15360889401 and m['workflow_run']['id']==46389143276 and m['workflow_run']['head_sha']=='495ca51300a2132d2b9679ca403a2e546892610a' and not m['expired']
+          assert p.stat().st_size<=2000000 and m['digest']=='sha256:'+digest and hashlib.sha256(p.read_bytes()).hexdigest()==digest
+          with zipfile.ZipFile(p) as z:
+              assert set(z.namelist())=={'fixture-checkpoint.json','fixture-summary.json'} and len(z.namelist())==2
+              assert z.getinfo('fixture-checkpoint.json').file_size<=8000000
+              b=z.read('fixture-checkpoint.json')
+              assert hashlib.sha256(b).hexdigest()=='5d039a1c16931061cdef6333219678341080d7e4f8d4beb6bdb86b96457817ee'
+              pathlib.Path('fixture-checkpoint.json').write_bytes(b)
+          PY
+      - name: Capture up to twelve completed NFL CFB NHL games
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {createHash} from 'node:crypto';
+          import {validateManifest,summarizeManifest} from './src/lib/intelligence-core/resumable-fixture-manifest.mjs';
+          import {captureMultisportStatLines} from './src/lib/intelligence-core/multisport-final-stat-lines.mjs';
+          const m=JSON.parse(fs.readFileSync('fixture-checkpoint.json'));
+          if(summarizeManifest(m).distinctFixtureReferences!==428)throw Error('Unexpected checkpoint');
+          const latest=validateManifest(m),pools={nfl:[],ncaaf:[],nhl:[]},seen=new Set();
+          for(const a of latest.values())for(const f of a.capture.fixtures){
+           const k=f.sport+':'+f.providerEventId;
+           if(Object.hasOwn(pools,f.sport)&&!seen.has(k)&&f.providerReportsCompleted===true&&f.providerStatus==='STATUS_FINAL'){pools[f.sport].push(f);seen.add(k);}
+          }
+          for(const p of Object.values(pools))p.sort((a,b)=>a.startAt.localeCompare(b.startAt)||a.providerEventId.localeCompare(b.providerEventId));
+          const candidates=[];for(let i=0;i<4;i++)for(const sport of ['nfl','ncaaf','nhl'])if(pools[sport][i])candidates.push(pools[sport][i]);
+          if(candidates.length!==12)throw Error('Expected 12 fixture candidates');
+          const results=[];let stopReason=null;
+          function save(){
+           const bySport=Object.fromEntries(Object.keys(pools).map(sport=>{
+             const a=results.filter(g=>g.sport===sport),ok=a.filter(g=>g.ok),rows=ok.flatMap(g=>g.rows);
+             return [sport,{attempted:a.length,identityVerifiedGames:ok.length,statLines:rows.length,distinctPlayers:new Set(rows.map(r=>r.playerId)).size,rejectedRows:ok.reduce((n,g)=>n+g.rejected,0),categories:[...new Set(rows.map(r=>r.category))].sort()}];
+           }));
+           const summary={schema:'EDGEFORCE_MULTISPORT_STAT_REFERENCE_V1',selectedGames:12,attemptedGames:results.length,identityVerifiedGames:results.filter(g=>g.ok).length,statLines:results.reduce((n,g)=>n+g.rows.length,0),bySport,failedGames:results.filter(g=>!g.ok).map(g=>({sport:g.sport,eventId:g.eventId,reason:g.reason})),externalRequests:results.reduce((n,g)=>n+g.externalRequests,0),stopReason,classification:'RETROSPECTIVE_PROVIDER_STAT_LINE',completeStatsVerified:false,statTotalsReconciled:false,asOfFeaturesEligible:false,calibrationEligible:false,executionEligible:false,paidOddsApiRequests:0,databaseWrites:0};
+           const payload=JSON.stringify({schema:summary.schema,summary,results},null,2);
+           fs.writeFileSync('multisport-stat-evidence.json',payload);
+           fs.writeFileSync('multisport-stat-summary.json',JSON.stringify({...summary,archiveSha256:createHash('sha256').update(payload).digest('hex')},null,2));
+           return summary;
+          }
+          for(const f of candidates){
+           const g=await captureMultisportStatLines(f);results.push(g);
+           if(['HTTP_401','HTTP_403','HTTP_429','CAPTURE_FAILED'].includes(g.reason))stopReason=g.reason;
+           save();if(stopReason)break;
+          }
+          const report=save();console.log(JSON.stringify(report));if(!report.identityVerifiedGames)throw Error('No verified game identity');
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: edgeforce-multisport-stat-evidence-${{ github.sha }}
+          path: |
+            multisport-stat-evidence.json
+            multisport-stat-summary.json
+          if-no-files-found: warn
+          retention-days: 30
