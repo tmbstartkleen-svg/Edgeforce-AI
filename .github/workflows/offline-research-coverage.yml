@@ -1,0 +1,59 @@
+name: EdgeForce offline research coverage
+on:
+  workflow_dispatch:
+  push:
+    branches: [ops/market-history-expansion]
+    paths:
+      - '.github/workflows/offline-research-coverage.yml'
+      - 'scripts/research/run_offline_research.py'
+      - 'src/lib/intelligence-core/offline-research-coverage.json'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: offline-research-coverage-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  source-audits:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Download exactly three original repository artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/edgeforce-archives"
+          for id in 15370390008 15370866247 15368463461; do
+            timeout 45s gh api "repos/${GITHUB_REPOSITORY}/actions/artifacts/${id}/zip" > "${RUNNER_TEMP}/edgeforce-archives/github-actions-artifact-${id}.zip"
+          done
+      - name: Run pinned audits and reconcile dashboard manifest
+        run: |
+          set -euo pipefail
+          python3 -I scripts/research/run_offline_research.py "${RUNNER_TEMP}/edgeforce-archives" > offline-coverage-receipt.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          a=json.loads(Path('offline-coverage-receipt.json').read_text())
+          m=json.loads(Path('src/lib/intelligence-core/offline-research-coverage.json').read_text())
+          assert a['status']==m['status']=='SOURCE_AUDITS_PASSED'
+          assert a['games']==m['games'] and a['gamesBySport']==m['gamesBySport']
+          assert all(a[k]==v for k,v in m['records'].items())
+          assert {x['artifactId']:x['sha256'] for x in m['sources']} == {x['report']['sourceArtifact']:x['report']['sourceSha256'] for x in a['lanes'].values()}
+          assert all(a[k] is False and m[k] is False for k in ('liveAuthVerified','d1PersistenceVerified','calibrationEligible','executionEligible'))
+          assert all(a[k]==m[k]==0 for k in ('databaseReads','databaseWrites'))
+          assert len(a['lanes']['basketball']['report']['excluded'])==m['excluded']['basketballFixtures']
+          assert a['lanes']['football_hockey']['report']['rejectedRows']==m['excluded']['footballHockeyStatRows']
+          print('Offline coverage manifest reconciled; no D1 queries or exchange access.')
+          PY
+      - name: Retain audit result
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: offline-research-coverage-${{ github.sha }}
+          path: offline-coverage-receipt.json
+          retention-days: 7
+          if-no-files-found: warn
