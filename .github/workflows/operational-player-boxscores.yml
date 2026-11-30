@@ -1,0 +1,89 @@
+name: EdgeForce historical basketball player box scores
+on:
+  push:
+    branches: ['ops/historical-player-boxscores']
+    paths:
+      - 'src/lib/intelligence-core/final-basketball-boxscore.mjs'
+      - 'tests/final-basketball-boxscore.test.mjs'
+      - '.github/workflows/operational-player-boxscores.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-historical-player-boxscores
+  cancel-in-progress: false
+jobs:
+  historical-boxscores:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/final-basketball-boxscore.test.mjs
+      - name: Verify original fixture and action archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for id in 15360889401 15362221701; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" > "$id.json"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$id.zip"
+          done
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          for aid,run,head,digest,member,memberhash in [
+            (15360889401,46389143276,'495ca51300a2132d2b9679ca403a2e546892610a','7961586c84f4d41c3e8e2db3a0933c623939d07a7e79ada397c02177dd7f6ef0','fixture-checkpoint.json','5d039a1c16931061cdef6333219678341080d7e4f8d4beb6bdb86b96457817ee'),
+            (15362221701,46389403446,'8b9062281738d86aeecbec09586f378dbad5b683','e0286880ba9d0b155cfbc14f7d28abc9f79fbcfae73c00fc3f2b782c2fe1d531','action-checkpoint.json','db38cc510ce4f700ead56b7432234987ad205fd87160b6fa95156e56a075779b')]:
+              m=json.loads(pathlib.Path(f'{aid}.json').read_text())
+              p=pathlib.Path(f'{aid}.zip')
+              assert m['id']==aid and m['workflow_run']['id']==run and m['workflow_run']['head_sha']==head and not m['expired']
+              assert p.stat().st_size<=2000000 and m['digest']=='sha256:'+digest and hashlib.sha256(p.read_bytes()).hexdigest()==digest
+              with zipfile.ZipFile(p) as z:
+                  assert z.getinfo(member).file_size<=8000000
+                  raw=z.read(member)
+                  assert hashlib.sha256(raw).hexdigest()==memberhash
+                  pathlib.Path(member).write_bytes(raw)
+          PY
+      - name: Capture individual player outcomes for the same twelve games
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {createHash} from 'node:crypto';
+          import {captureFinalBoxscore} from './src/lib/intelligence-core/final-basketball-boxscore.mjs';
+          import {validateManifest,summarizeManifest} from './src/lib/intelligence-core/resumable-fixture-manifest.mjs';
+          const manifest=JSON.parse(fs.readFileSync('fixture-checkpoint.json'));
+          const prior=JSON.parse(fs.readFileSync('action-checkpoint.json'));
+          const profile=summarizeManifest(manifest),latest=validateManifest(manifest);
+          if(profile.distinctFixtureReferences!==428||prior.results.length!==12||prior.summary.calibrationEligible!==false)throw Error('Unexpected source');
+          const fixtures=new Map();
+          for(const a of latest.values())for(const f of a.capture.fixtures)fixtures.set(f.sport+':'+f.providerEventId,f);
+          const results=[],seen=new Set();
+          function save(){
+           const rows=results.flatMap(g=>g.rows),ok=results.filter(g=>g.ok),summary={schema:'EDGEFORCE_FINAL_PLAYER_BOX_SCORE_REFERENCE_V1',requestedGames:12,attemptedGames:results.length,reconciledGames:ok.length,playerGameRows:rows.length,playedRows:rows.filter(r=>r.status==='PLAYED').length,dnpRows:rows.filter(r=>r.status==='DNP').length,uniquePlayers:new Set(rows.map(r=>r.sport+':'+r.playerId)).size,sourceRequests:results.reduce((n,g)=>n+g.externalRequests,0),failedGames:results.filter(g=>!g.ok).map(g=>({sport:g.sport,eventId:g.eventId,reason:g.reason})),classification:'RETROSPECTIVE_FINAL_BOX_SCORE',calibrationEligible:false,asOfFeaturesEligible:false,executionEligible:false,paidOddsApiRequests:0,databaseWrites:0};
+           const payload=JSON.stringify({schema:summary.schema,summary,results},null,2);
+           fs.writeFileSync('player-boxscore-evidence.json',payload);
+           fs.writeFileSync('player-boxscore-summary.json',JSON.stringify({...summary,archiveSha256:createHash('sha256').update(payload).digest('hex')},null,2));
+           return summary;
+          }
+          for(const g of prior.results){
+           const key=g.sport+':'+g.eventId,f=fixtures.get(key);
+           if(!f||seen.has(key)||!g.ok||!g.finalScoreReconciles)throw Error('Invalid prior game identity');
+           seen.add(key);const r=await captureFinalBoxscore(f);results.push(r);save();
+           if(['HTTP_401','HTTP_403','HTTP_429','CAPTURE_FAILED'].includes(r.reason))break;
+          }
+          const report=save();console.log(JSON.stringify(report));
+          if(!report.reconciledGames)throw Error('No reconciled player box scores');
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: edgeforce-final-player-boxscore-${{ github.sha }}
+          path: |
+            player-boxscore-evidence.json
+            player-boxscore-summary.json
+          if-no-files-found: warn
+          retention-days: 30
