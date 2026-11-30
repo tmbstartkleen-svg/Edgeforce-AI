@@ -1,0 +1,158 @@
+name: EdgeForce additive fixture backfill staging import
+on:
+  push:
+    branches: ['ops/2026-reference-backfill-batch3']
+    paths: ['.github/workflows/operational-fixture-delta-import-batch3.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-fixture-delta-import
+  cancel-in-progress: false
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Retrieve exact completed checkpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head=865106f107058d0d471368fa1d6a03f69bec2c05
+          gh api "repos/$GITHUB_REPOSITORY/actions/workflows/operational-2026-reference-backfill-batch3.yml/runs?head_sha=$head&event=push&per_page=20" > runs.json
+          run=$(jq -er '[.workflow_runs[]|select(.head_sha=="865106f107058d0d471368fa1d6a03f69bec2c05" and .status=="completed" and .conclusion=="success" and .event=="push")]|if length==1 then .[0].id else error("exact successful checkpoint unavailable") end' runs.json)
+          echo "$run" > run-id
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" > artifacts.json
+          aid=$(jq -er '[.artifacts[]|select(.name=="edgeforce-reference-backfill-batch3-865106f107058d0d471368fa1d6a03f69bec2c05" and .expired==false)]|if length==1 then .[0].id else error("artifact unavailable") end' artifacts.json)
+          echo "$aid" > artifact-id
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid" > metadata.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid/zip" > source.zip
+      - name: Verify exact archive and checkpoint
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          P=pathlib.Path
+          m=json.load(open('metadata.json'));p=P('source.zip')
+          assert m['id']==int(P('artifact-id').read_text()) and m['workflow_run']['id']==int(P('run-id').read_text()) and m['workflow_run']['head_sha']=='865106f107058d0d471368fa1d6a03f69bec2c05' and not m['expired']
+          assert p.stat().st_size<4000000 and m['digest']=='sha256:'+hashlib.sha256(p.read_bytes()).hexdigest()
+          with zipfile.ZipFile(p) as z:
+              assert set(z.namelist())=={'fixture-checkpoint.json','fixture-summary.json'} and len(z.namelist())==2
+              assert all(i.file_size<12000000 for i in z.infolist())
+              for n in z.namelist():P(n).write_bytes(z.read(n))
+          s=json.load(open('fixture-summary.json'))
+          assert s['previousManifestSha256']=='3b20987314aa0d39956c1d0dcac298237458b788e77743139b98e2e454a3608f'
+          assert s['checkpointSha256']==hashlib.sha256(P('fixture-checkpoint.json').read_bytes()).hexdigest()
+          assert s['before']['attemptedPartitions']==176 and s['before']['distinctFixtureReferences']==704 and s['requests']<=64
+          assert all(s[k] is False for k in ['coverageCertified','modelEligible','executionEligible']) and s['paidOddsApiRequests']==0
+          PY
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';import {validateManifest,summarizeManifest} from './src/lib/intelligence-core/resumable-fixture-manifest.mjs';
+          const m=JSON.parse(fs.readFileSync('fixture-checkpoint.json')),s=JSON.parse(fs.readFileSync('fixture-summary.json'));
+          validateManifest(m);const actual=summarizeManifest(m);
+          if(JSON.stringify(actual)!==JSON.stringify(s.after)||actual.identityConflictCount!==0||actual.attemptedPartitions<=176||actual.attemptedPartitions>240)throw Error('Checkpoint inconsistent');
+          JS
+      - name: Persist only new partitions and fixtures in isolated staging
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,urllib.request,urllib.error
+          P=pathlib.Path
+          def check(x,msg):
+              if not x:raise RuntimeError(msg)
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          js=lambda x:json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False)
+          m=json.load(open('fixture-checkpoint.json'));s=json.load(open('fixture-summary.json'))
+          source=int(P('artifact-id').read_text());run=int(P('run-id').read_text())
+          snap='2026-11-30-15362221701';account='de9b84b39940a0b5b622ae5d27b415dc';db='882a6b98-2577-48a4-b7cc-21e49c9cc649'
+          token=os.environ.get('CLOUDFLARE_D1_API_TOKEN');check(token and os.environ.get('CLOUDFLARE_ACCOUNT_ID')==account,'staging credentials absent')
+          base='https://api.cloudflare.com/client/v4/accounts/'+account+'/d1/database/'+db
+          def call(suffix,body=None):
+              req=urllib.request.Request(base+suffix,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'},method='POST' if body is not None else 'GET')
+              try:
+                  with urllib.request.urlopen(req,timeout=30) as resp:r=json.load(resp)
+              except urllib.error.HTTPError as e:raise RuntimeError('D1 HTTP '+str(e.code)) from None
+              check(r.get('success') is True,'D1 failed')
+              if body is not None:check(all(x.get('success') is True for x in r['result']),'statement failed')
+              return r['result']
+          def q(sql,params=()):
+              return call('/query',{'sql':sql,'params':list(params)})[0].get('results',[])
+          d=call('');check(d['uuid']==db and d['name']=='edgeforce-intelligence-staging','wrong database')
+          check(q('SELECT record_count,record_set_sha256 FROM ef_ref_import_verification WHERE snapshot_id=?',[snap])==[{'record_count':13828,'record_set_sha256':'cb1175ed6cce928d9d1d95bc4956d5439dc37a564aa9ec16ca38de5251c1c23b'}],'warehouse certificate')
+          latest={x['index']:x for x in m['attempts']}
+          old={k:a for k,a in latest.items() if k<176};new={k:a for k,a in latest.items() if k>=176}
+          check(len(old)==176 and len(new)==s['after']['attemptedPartitions']-176 and set(new)==set(range(176,176+len(new))),'partition sequence')
+          old_f={(f['sport'],f['providerEventId']):f for a in old.values() for f in a['capture']['fixtures']}
+          check(len(old_f)==704,'baseline fixture count')
+          check(q('SELECT cumulative_partitions,cumulative_fixtures,checkpoint_sha256 FROM ef_ref_fixture_delta_import WHERE snapshot_id=? AND source_artifact=15365293959',[snap])==[{'cumulative_partitions':176,'cumulative_fixtures':704,'checkpoint_sha256':'3b20987314aa0d39956c1d0dcac298237458b788e77743139b98e2e454a3608f'}],'prior delta certificate')
+          baseline={};last=''
+          while True:
+              page=q("SELECT row_key,payload_json FROM ef_ref_record WHERE snapshot_id=? AND kind='fixture' AND row_key>? ORDER BY row_key LIMIT 40",[snap,last])
+              if not page:break
+              for x in page:
+                  k=tuple(json.loads(x['row_key']))
+                  check(k not in baseline,'duplicate baseline fixture')
+                  baseline[k]=json.loads(x['payload_json'])
+              check(len(baseline)<=428,'unexpected baseline rows')
+              last=page[-1]['row_key']
+          last=''
+          while True:
+              page=q("SELECT row_key,payload_json FROM ef_ref_fixture_delta WHERE snapshot_id=? AND source_artifact=15365293959 AND kind='fixture' AND row_key>? ORDER BY row_key LIMIT 40",[snap,last])
+              if not page:break
+              for x in page:
+                  k=tuple(json.loads(x['row_key']))
+                  check(k not in baseline,'duplicate prior fixture')
+                  baseline[k]=json.loads(x['payload_json'])
+              check(len(baseline)<=704,'unexpected prior rows')
+              last=page[-1]['row_key']
+          check(baseline==old_f,'baseline fixture reconciliation failed')
+          rows=[]
+          for i,a in sorted(new.items()):
+              payload=js(a);rows.append((snap,source,'partition',str(i),i,payload,sha(payload.encode())))
+              for f in a['capture']['fixtures']:
+                  k=(f['sport'],f['providerEventId'])
+                  check(k not in old_f,'duplicate prior fixture')
+                  old_f[k]=f;payload=js(f);rows.append((snap,source,'fixture',js(list(k)),i,payload,sha(payload.encode())))
+          check(len(old_f)==s['after']['distinctFixtureReferences'],'fixture count mismatch')
+          q("""CREATE TABLE IF NOT EXISTS ef_ref_fixture_delta (snapshot_id TEXT NOT NULL REFERENCES ef_ref_snapshot(snapshot_id),source_artifact INTEGER NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('partition','fixture')),row_key TEXT NOT NULL,partition_index INTEGER NOT NULL,payload_json TEXT NOT NULL CHECK(json_valid(payload_json)),row_sha256 TEXT NOT NULL,PRIMARY KEY(snapshot_id,source_artifact,kind,row_key))""")
+          q("""CREATE TABLE IF NOT EXISTS ef_ref_fixture_delta_import (snapshot_id TEXT NOT NULL REFERENCES ef_ref_snapshot(snapshot_id),source_artifact INTEGER NOT NULL,source_run INTEGER NOT NULL,checkpoint_sha256 TEXT NOT NULL,record_set_sha256 TEXT NOT NULL,new_partitions INTEGER NOT NULL,new_fixtures INTEGER NOT NULL,cumulative_partitions INTEGER NOT NULL,cumulative_fixtures INTEGER NOT NULL,summary_json TEXT NOT NULL CHECK(json_valid(summary_json)),verified_at TEXT NOT NULL,calibration_eligible INTEGER NOT NULL CHECK(calibration_eligible=0),execution_eligible INTEGER NOT NULL CHECK(execution_eligible=0),PRIMARY KEY(snapshot_id,source_artifact))""")
+          cols='snapshot_id,source_artifact,kind,row_key,partition_index,payload_json,row_sha256'
+          expected=sorted(rows,key=lambda r:r[2:4])
+          known={r[2:4]:r for r in expected}
+          def readback():
+              out=[];last=['','']
+              while True:
+                  page=q('SELECT '+cols+' FROM ef_ref_fixture_delta WHERE snapshot_id=? AND source_artifact=? AND (kind,row_key)>(?,?) ORDER BY kind,row_key LIMIT 10',[snap,source,*last])
+                  if not page:return out
+                  out.extend(tuple(x[k] for k in cols.split(',')) for x in page)
+                  check(len(out)<=len(expected),'unexpected rows')
+                  last=[page[-1]['kind'],page[-1]['row_key']]
+          for r in readback():check(known.get(r[2:4])==r,'existing row conflict')
+          for i in range(0,len(rows),20):
+              statements=[{'sql':'INSERT INTO ef_ref_fixture_delta('+cols+') VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING','params':list(r)} for r in rows[i:i+20]]
+              check(len(json.dumps(statements).encode())<1000000,'batch size limit')
+              call('/query',{'batch':statements})
+          check(readback()==expected,'remote readback mismatch')
+          check(q('PRAGMA foreign_key_check')==[],'foreign key violations')
+          digest=sha(js(expected).encode());nf=len(old_f)-704
+          q("INSERT INTO ef_ref_fixture_delta_import VALUES (?,?,?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),0,0) ON CONFLICT DO NOTHING",[snap,source,run,s['checkpointSha256'],digest,len(new),nf,s['after']['attemptedPartitions'],len(old_f),js(s)])
+          marker=q('SELECT * FROM ef_ref_fixture_delta_import WHERE snapshot_id=? AND source_artifact=?',[snap,source])
+          check(len(marker)==1 and marker[0]['record_set_sha256']==digest,'marker conflict')
+          P('fixture-delta-verification.json').write_text(json.dumps({'verified':True,'marker':marker[0],'productionWrites':0,'paidOddsApiRequests':0},indent=2))
+          print(json.dumps({'verified':True,'newPartitions':len(new),'newFixtures':nf,'cumulativeFixtures':len(old_f),'sourceRun':run,'sourceArtifact':source}))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: fixture-delta-import-verification
+          path: fixture-delta-verification.json
+          if-no-files-found: warn
+          retention-days: 30
