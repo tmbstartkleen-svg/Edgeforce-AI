@@ -1,0 +1,123 @@
+name: EdgeForce EPL reconciled historical key events
+on:
+  push:
+    branches: ['ops/market-history-expansion']
+    paths: ['.github/workflows/operational-epl-key-events.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-epl-key-events
+  cancel-in-progress: false
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Verify certified fixture archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15367545602" > metadata.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15367545602/zip" > source.zip
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          m=json.load(open('metadata.json'));p=pathlib.Path('source.zip')
+          d='7c676a288433dfe94190ad8e5c807aed9e307511ae84ea96c857dd3840c45b28'
+          assert m['id']==15367545602 and m['workflow_run']['id']==46396168275 and m['workflow_run']['head_sha']=='865106f107058d0d471368fa1d6a03f69bec2c05' and not m['expired']
+          assert p.stat().st_size<4000000 and m['digest']=='sha256:'+d and hashlib.sha256(p.read_bytes()).hexdigest()==d
+          with zipfile.ZipFile(p) as z:
+              assert set(z.namelist())=={'fixture-checkpoint.json','fixture-summary.json'} and len(z.namelist())==2
+              assert z.getinfo('fixture-checkpoint.json').file_size<=12000000
+              b=z.read('fixture-checkpoint.json')
+              assert hashlib.sha256(b).hexdigest()=='4a9fbc9782e11d1a88c5e32d25ecfa4bd33e83fe24a3712928ced9ac40f18b5a'
+              pathlib.Path('fixture-checkpoint.json').write_bytes(b)
+          PY
+      - name: Inspect final soccer scores and source event schemas
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';import {createHash} from 'node:crypto';
+          import {validateManifest,summarizeManifest} from './src/lib/intelligence-core/resumable-fixture-manifest.mjs';
+          const sha=b=>createHash('sha256').update(b).digest('hex'),m=JSON.parse(fs.readFileSync('fixture-checkpoint.json')),s=summarizeManifest(m);
+          if(s.distinctFixtureReferences!==883||s.attemptedPartitions!==240||s.identityConflictCount!==0)throw Error('Checkpoint mismatch');
+          const pool=new Map();
+          for(const a of validateManifest(m).values())for(const f of a.capture.fixtures)if(f.sport==='soccer-epl'&&f.providerReportsCompleted===true&&f.providerStatus==='STATUS_FULL_TIME')pool.set(f.providerEventId,f);
+          if(pool.size!==44)throw Error('EPL inventory mismatch');
+          const selected=[...pool.values()].sort((a,b)=>a.startAt.localeCompare(b.startAt)||a.providerEventId.localeCompare(b.providerEventId)).slice(0,8);
+          const flags={calibrationEligible:false,executionEligible:false,marketIdentityCertified:false,sourceUsageRightsCertified:false,minuteCloseVerified:false};
+          const results=[];let stopReason=null;
+          const int=x=>typeof x==='string'&&/^\d{1,2}$/.test(x)?Number(x):Number.isInteger(x)&&x>=0&&x<=99?x:null;
+          function save(){
+           const ok=results.filter(x=>x.identityVerified&&x.goalsReconciled===true),summary={schema:'EDGEFORCE_EPL_KEY_EVENT_REFERENCE_V1',selectedGames:8,attemptedGames:results.length,identityVerifiedGames:results.filter(x=>x.identityVerified).length,goalsReconciledGames:ok.length,keyEventRows:ok.reduce((n,x)=>n+x.events.length,0),goalRows:ok.reduce((n,x)=>n+x.events.filter(e=>e.scoringPlay).length,0),outcomes:Object.fromEntries(['HOME','DRAW','AWAY'].map(k=>[k,ok.filter(x=>x.outcome===k).length])),arrays:ok.map(x=>({eventId:x.fixture.providerEventId,arrays:x.arrays.map(a=>({path:a.path,length:a.length,explicitWallclockFields:a.explicitWallclockFields}))})),stopReason,...flags,paidOddsApiRequests:0,databaseWrites:0};
+           const payload=JSON.stringify({schema:summary.schema,summary,results},null,2);
+           fs.writeFileSync('epl-key-events.json',payload);
+           fs.writeFileSync('epl-key-events-summary.json',JSON.stringify({...summary,archiveSha256:sha(payload)},null,2));
+           return summary;
+          }
+          for(const fixture of selected){
+           const g={fixture,identityVerified:false,goalsReconciled:false,events:[],outcome:null,arrays:[],reason:null,...flags};results.push(g);
+           try{
+            const url='https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/summary?event='+fixture.providerEventId;
+            const res=await fetch(url,{method:'GET',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(8000),headers:{Accept:'application/json'}});
+            g.status=res.status;g.sourceUrl=url;
+            if(!res.ok){await res.body?.cancel();throw Error('HTTP_'+res.status);}
+            if((res.url&&res.url!==url)||!res.body||!/^application\/(?:json|[^;]+\+json)(?:;|$)/i.test(res.headers.get('content-type')||'')){await res.body?.cancel();throw Error('INVALID_RESPONSE');}
+            const rd=res.body.getReader(),chunks=[];let size=0;
+            try{for(;;){const {done,value}=await rd.read();if(done)break;size+=value.byteLength;if(size>6000000){await rd.cancel();throw Error('BODY_TOO_LARGE');}chunks.push(Buffer.from(value));}}finally{rd.releaseLock();}
+            const raw=Buffer.concat(chunks),b=JSON.parse(raw.toString('utf8'));g.rawResponseSha256=sha(raw);g.rawResponseBytes=size;g.receivedAt=new Date().toISOString();
+            const h=b.header,c=h?.competitions;
+            if(h?.id!==fixture.providerEventId||!Array.isArray(c)||c.length!==1||c[0].id!==fixture.providerCompetitionId||c[0].status?.type?.name!=='STATUS_FULL_TIME'||c[0].status?.type?.completed!==true)throw Error('FINAL_IDENTITY_MISMATCH');
+            const teams=c[0].competitors;
+            if(!Array.isArray(teams)||teams.length!==2)throw Error('TEAM_IDENTITY_MISMATCH');
+            const home=teams.find(x=>x.homeAway==='home'&&x.team?.id===fixture.homeId),away=teams.find(x=>x.homeAway==='away'&&x.team?.id===fixture.awayId);
+            if(!home||!away)throw Error('TEAM_ORIENTATION_MISMATCH');
+            const hs=int(home.score),as=int(away.score);
+            if(hs===null||as===null)throw Error('FINAL_SCORE_UNAVAILABLE');
+            g.identityVerified=true;g.finalHome=hs;g.finalAway=as;g.outcome=hs>as?'HOME':hs===as?'DRAW':'AWAY';g.teams=[home,away].map(x=>({id:x.team.id,name:x.team.displayName,abbreviation:x.team.abbreviation}));g.topLevelKeys=Object.keys(b).sort();
+            for(const [path,rows] of [['plays',b.plays],['keyEvents',b.keyEvents],['commentary',b.commentary],['header.competitions[0].details',c[0].details]]){
+             if(!Array.isArray(rows))continue;if(rows.length>3000)throw Error('EVENT_ARRAY_OVERSIZE');
+             g.arrays.push({path,length:rows.length,fieldNames:[...new Set(rows.flatMap(x=>Object.keys(x??{})))].sort(),explicitWallclockFields:rows.filter(x=>typeof x?.wallclock==='string'&&Number.isFinite(Date.parse(x.wallclock))).length,
+              examples:rows.slice(0,3).map(x=>({id:x.id??null,type:x.type??null,clock:x.clock??null,period:x.period??null,teamId:x.team?.id??null,homeScore:x.homeScore??null,awayScore:x.awayScore??null,scoringPlay:x.scoringPlay??null,wallclock:x.wallclock??null}))});
+            }
+            const keys=b.keyEvents,details=c[0].details;
+            if(!Array.isArray(keys)||keys.length<4||keys.length>300||!Array.isArray(details)||details.length>100)throw Error('KEY_EVENT_SCHEMA_UNVERIFIED');
+            const ids=new Set(),events=[];let previous=0,ph=0,pa=0;
+            const goals=details.filter(x=>x.scoringPlay===true);
+            const matched=new Set();
+            for(const p of keys){
+             const wall=Date.parse(p.wallclock),period=p.period?.number,clock=p.clock?.displayValue,seconds=p.clock?.value;
+             if(typeof p.id!=='string'||!/^\d{1,20}$/.test(p.id)||ids.has(p.id)||!Number.isFinite(wall)||wall<Date.parse(fixture.startAt)-900000||wall>Date.parse(fixture.startAt)+21600000||wall<previous||![1,2].includes(period)||typeof clock!=='string'||clock.length>20||!Number.isFinite(seconds)||seconds<0||seconds>7200||typeof p.scoringPlay!=='boolean'||p.shootout===true)throw Error('KEY_EVENT_IDENTITY_OR_CLOCK_INVALID');
+             ids.add(p.id);previous=wall;
+             let teamId=[fixture.homeId,fixture.awayId].includes(p.team?.id)?p.team.id:null;
+             if(p.scoringPlay){
+              const matches=goals.map((d,i)=>({d,i})).filter(({d,i})=>!matched.has(i)&&d.clock?.displayValue===clock&&d.clock?.value===seconds&&d.team?.id===teamId&&d.ownGoal!==true);
+              if(!teamId||matches.length!==1)throw Error('GOAL_IDENTITY_UNRECONCILED');
+              matched.add(matches[0].i);
+              if(teamId===fixture.homeId)ph++;else pa++;
+             }
+             events.push({eventId:fixture.providerEventId,playId:p.id,period,clockDisplay:clock,clockSeconds:seconds,teamId,scoringPlay:p.scoringPlay,playTypeId:p.type?.id??null,playType:p.type?.type??null,wallClockAt:new Date(wall).toISOString(),wallClockKind:'PROVIDER_REPORTED_ACTION_TIME',reconstructedHomeScore:ph,reconstructedAwayScore:pa,classification:'RETROSPECTIVE_KEY_EVENT_REFERENCE',calibrationEligible:false,executionEligible:false});
+            }
+            if(ph!==hs||pa!==as||matched.size!==goals.length)throw Error('GOAL_TOTAL_MISMATCH');
+            g.events=events;g.goalsReconciled=true;
+            g.reason='RECONCILED_KEY_EVENTS_REFERENCE_ONLY';
+           }catch(e){g.reason=String(e.message??'CAPTURE_FAILED').slice(0,120);if(['HTTP_401','HTTP_403','HTTP_429'].includes(g.reason))stopReason=g.reason;}
+           save();if(stopReason)break;
+          }
+          const report=save();console.log(JSON.stringify(report));if(!report.goalsReconciledGames)throw Error('No final identity verified');
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: edgeforce-epl-key-events-${{ github.sha }}
+          path: |
+            epl-key-events.json
+            epl-key-events-summary.json
+          if-no-files-found: warn
+          retention-days: 30
