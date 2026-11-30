@@ -9,14 +9,21 @@ const escaped=x=>x.replace(/[.*+?^$\u007b\u007d()|[\]\\]/g,'\\$&');
 const word=(s,x)=>new RegExp('\\b'+escaped(x)+'\\b','i').test(s);
 const flags={marketIdentityCertified:false,marketAvailabilityVerified:false,calibrationEligible:false,executionEligible:false,fillEvidence:false};
 const alias={gs:'gsw',no:'nop',ny:'nyk',sa:'sas',utah:'uta',wsh:'was'};
-export function exactCandidate(body,{slug,teams,dateLabel,timeLabel}){
- if(body?.slug!==slug||!Array.isArray(body.markets)||body.markets.length>300)return null;
- const matches=body.markets.filter(m=>{
+export function candidateDiagnostics(body,{slug,teams,dateLabel,timeLabel}){
+ if(body?.slug!==slug||!Array.isArray(body.markets)||body.markets.length>300)return {eventSlugMatches:body?.slug===slug,marketCount:Array.isArray(body?.markets)?body.markets.length:null,checks:[]};
+ const checks=body.markets.filter(m=>m.slug===slug).slice(0,12).map(m=>{
   const o=arr(m.outcomes),t=arr(m.clobTokenIds),d=String(m.description??'');
-  if(m.slug!==slug||m.closed!==true||o.length!==2||t.length!==2||new Set(t).size!==2||!t.every(x=>typeof x==='string'&&/^\d{1,78}$/.test(x)))return false;
-  if(!teams.every(x=>o.filter(y=>clean(y)===clean(x.name)).length===1))return false;
-  return word(d,dateLabel)&&word(d,timeLabel)&&/\b(?:ET|EST|EDT)\b/i.test(d)&&/overtime/i.test(d)&&/cancel/i.test(d)&&/postpon/i.test(d)&&/50[\s-]*50/.test(d)&&teams.every(x=>new RegExp('\\b'+escaped(x.name)+'\\s+win','i').test(d));
+  const predicates={closed:m.closed===true,binary:o.length===2,uniqueTokens:t.length===2&&new Set(t).size===2&&t.every(x=>typeof x==='string'&&/^\d{1,78}$/.test(x)),teamLabels:teams.every(x=>o.filter(y=>clean(y)===clean(x.name)).length===1),date:word(d,dateLabel),time:word(d,timeLabel),timezone:/\b(?:ET|EST|EDT)\b/i.test(d),overtime:/overtime/i.test(d),cancel:/cancel/i.test(d),postpone:/postpon/i.test(d),split:/50[\s-]*50/.test(d),winRules:teams.every(x=>new RegExp('\\b'+escaped(x.name)+'\\s+win','i').test(d))};
+  return {marketId:String(m.id??'').slice(0,80),slug:String(m.slug??'').slice(0,120),outcomes:o.map(x=>String(x).slice(0,80)).slice(0,4),description:d.slice(0,1800),descriptionSha256:sha(d),predicates,failed:Object.keys(predicates).filter(k=>!predicates[k])};
  });
+ return {eventSlugMatches:true,marketCount:body.markets.length,exactSlugCount:body.markets.filter(m=>m.slug===slug).length,checks};
+}
+export function exactCandidate(body,criteria){
+ const d=candidateDiagnostics(body,criteria);
+ if(!d.eventSlugMatches||d.exactSlugCount>12)return null;
+ const accepted=d.checks.filter(x=>x.failed.length===0);
+ if(accepted.length!==1)return null;
+ const matches=body.markets.filter(m=>m.slug===criteria.slug&&String(m.id??'').slice(0,80)===accepted[0].marketId);
  return matches.length===1?matches[0]:null;
 }
 async function get(url,receipts){
@@ -59,7 +66,7 @@ const main=async()=>{
   return summary;
  }
  for(const x of candidates){
-  const f=x.fixture,eventId=f.providerEventId,game={eventId,fixture:f,requests:[],observations:[],candidate:null,reason:null,...flags};results.push(game);
+  const f=x.fixture,eventId=f.providerEventId,game={eventId,fixture:f,requests:[],observations:[],candidate:null,diagnostics:[],reason:null,...flags};results.push(game);
   try{
    const source=await get('https://site.api.espn.com/apis/site/v2/sports/basketball/nba/summary?event='+eventId,game.requests),teams=identity(source.body,f);
    const start=Date.parse(f.startAt),dateParts=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(start);
@@ -68,9 +75,10 @@ const main=async()=>{
    const dateLabel=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',month:'long',day:'numeric'}).format(start);
    const timeLabel=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',hour:'numeric',minute:'2-digit',hour12:true}).format(start);
    const slugs=['nba-'+teams[0].code+'-'+teams[1].code+'-'+date,'nba-'+teams[1].code+'-'+teams[0].code+'-'+date];
+   game.expectedIdentity={teams,dateLabel,timeLabel,slugs};
    const matches=[];
    for(const slug of slugs){
-    try{const meta=await get('https://gamma-api.polymarket.com/events/slug/'+slug,game.requests),m=exactCandidate(meta.body,{slug,teams,dateLabel,timeLabel});if(m)matches.push({m,slug,receipt:meta.receiptSha256});}
+    try{const meta=await get('https://gamma-api.polymarket.com/events/slug/'+slug,game.requests),m=exactCandidate(meta.body,{slug,teams,dateLabel,timeLabel});game.diagnostics.push({slug,receiptSha256:meta.receiptSha256,...candidateDiagnostics(meta.body,{slug,teams,dateLabel,timeLabel})});if(m)matches.push({m,slug,receipt:meta.receiptSha256});}
     catch(e){if(e.message!=='HTTP_404')throw e;}
    }
    if(matches.length!==1)throw Error('EXACT_CONTRACT_CANDIDATE_NOT_UNIQUE');
