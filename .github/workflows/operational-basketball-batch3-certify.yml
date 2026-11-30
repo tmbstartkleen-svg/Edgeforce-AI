@@ -118,21 +118,19 @@ jobs:
           q("""CREATE TABLE IF NOT EXISTS ef_ref_basketball_delta_import (snapshot_id TEXT NOT NULL REFERENCES ef_ref_snapshot(snapshot_id),source_artifact INTEGER NOT NULL,source_run INTEGER NOT NULL,archive_sha256 TEXT NOT NULL,record_set_sha256 TEXT NOT NULL,record_count INTEGER NOT NULL,paired_games INTEGER NOT NULL,summary_json TEXT NOT NULL CHECK(json_valid(summary_json)),verified_at TEXT NOT NULL,calibration_eligible INTEGER NOT NULL CHECK(calibration_eligible=0),execution_eligible INTEGER NOT NULL CHECK(execution_eligible=0),PRIMARY KEY(snapshot_id,source_artifact))""")
           cols='snapshot_id,source_artifact,sport,event_id,kind,row_key,payload_json,row_sha256,source_sha256'
           expected=sorted(rows,key=lambda r:r[2:6]);known={r[2:6]:r for r in expected}
-          # Exact, prefix-scoped primary-key reads avoid repeated scans of the entire imported batch.
-          # Recovery certifies only existing rows; it never fills missing data.
+          # Full event-level JSON aggregation retains exact field-level equality
+          # without hundreds of pagination requests. No data rows are mutated.
           actual_count=q('SELECT COUNT(*) AS n FROM ef_ref_basketball_delta WHERE snapshot_id=? AND source_artifact=?',[snap,aid])
           check(actual_count==[{'n':len(expected)}],'staging count does not match pinned archive')
-          groups=sorted(set(r[2:5] for r in expected))
-          for sport,event,kind in groups:
-              want=[r for r in expected if r[2:5]==(sport,event,kind)]
-              got=[];last=''
-              while True:
-                  page=q('SELECT '+cols+' FROM ef_ref_basketball_delta WHERE snapshot_id=? AND source_artifact=? AND sport=? AND event_id=? AND kind=? AND row_key>? ORDER BY row_key LIMIT 40',[snap,aid,sport,event,kind,last])
-                  if not page:break
-                  got.extend(tuple(x[k] for k in cols.split(',')) for x in page)
-                  check(len(got)<=len(want),'unexpected existing row')
-                  last=page[-1]['row_key']
-              check(got==want,'exact prefix readback mismatch')
+          groups=sorted(set(r[2:4] for r in expected))
+          for sport,event in groups:
+              want=[r for r in expected if r[2:4]==(sport,event)]
+              sql="SELECT json_group_array(json_array(snapshot_id,source_artifact,sport,event_id,kind,row_key,payload_json,row_sha256,source_sha256)) AS rows_json FROM (SELECT * FROM ef_ref_basketball_delta WHERE snapshot_id=? AND source_artifact=? AND sport=? AND event_id=? ORDER BY kind,row_key)"
+              data=q(sql,[snap,aid,sport,event])
+              check(len(data)==1 and isinstance(data[0]['rows_json'],str) and len(data[0]['rows_json'].encode())<=1000000,'bounded event readback')
+              got=[tuple(r) for r in json.loads(data[0]['rows_json'])]
+              check(got==want,'exact event readback mismatch')
+          check(sha(js(expected).encode())=='907c0663191dbd296b67d64b5bb753c27ab5d1497951d290c8343eb21add90c4','independently reproduced record-set digest mismatch')
           check(q('PRAGMA foreign_key_check')==[],'foreign key violation')
           check(len(expected)==11779 and len(games)==11,'unexpected recovery cohort')
           check(len([x for x in a['results'] if x['fixture']['providerEventId']=='401810617' and x['action']['ok'] is True and x['box']['ok'] is False and x['box']['reason']=='PLAYER_IDENTITY_DUPLICATE_OR_INVALID'])==1,'excluded game reason mismatch')
