@@ -1,0 +1,60 @@
+name: EdgeForce EPL historical price reference capture
+on:
+  push:
+    branches: ['ops/market-history-expansion']
+    paths: ['.github/workflows/operational-epl-price-references.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-epl-price-references
+  cancel-in-progress: false
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Verify both pinned source archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for aid in 15369171245 15369461685; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid" > "$aid.json"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid/zip" > "$aid.zip"
+          done
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          pins=[
+              (15369171245,46398147120,'de3c3d5acd0c9df4c5f061c7a9c2883f49221be8','b0f3787d8ffc012f8272dc9b5779bfc3a969175c0122d63fcf2a0926e763a1e7','epl-key-events.json','epl-key-events-summary.json','d1634156200b770ee2b0860878a6a9b782f3806655c9b0197470c0f1cf65d8a3'),
+              (15369461685,46398544861,'2a0da5d387bb36af63456274e5c301ab7d5bfeef','704030b6bb6fc141ee7398eb77152d52ca89605e1ee14bec7ddb48dd07149494','epl-market-metadata.json','epl-market-metadata-summary.json','96aab6cf8344cc22e7b1d4047f47feafc98002bd6c477bcf9f8bf24bd9f85905')
+          ]
+          for aid,run,head,d,member,summary,md in pins:
+              p=pathlib.Path(str(aid)+'.zip');m=json.load(open(str(aid)+'.json'))
+              assert m['id']==aid and m['workflow_run']['id']==run and m['workflow_run']['head_sha']==head and not m['expired']
+              assert p.stat().st_size<4000000 and m['digest']=='sha256:'+d and hashlib.sha256(p.read_bytes()).hexdigest()==d
+              with zipfile.ZipFile(p) as z:
+                  assert set(z.namelist())=={member,summary} and len(z.namelist())==2
+                  assert all(i.file_size<8000000 for i in z.infolist())
+                  b=z.read(member);assert hashlib.sha256(b).hexdigest()==md
+                  pathlib.Path(member).write_bytes(b)
+          PY
+      - name: Capture historical reference prices for complete matched outcome sets
+        run: |
+          node --check scripts/epl-historical-market-references.mjs
+          node scripts/epl-historical-market-references.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: edgeforce-epl-price-references-${{ github.sha }}
+          path: |
+            epl-price-reference.json
+            epl-price-summary.json
+          if-no-files-found: warn
+          retention-days: 30
