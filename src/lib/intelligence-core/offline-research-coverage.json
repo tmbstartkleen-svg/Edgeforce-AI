@@ -1,0 +1,50 @@
+{
+  "schema": "EDGEFORCE_OFFLINE_COVERAGE_MANIFEST_V1",
+  "asOf": "2026-11-30",
+  "status": "SOURCE_AUDITS_PASSED",
+  "runnerCommit": "b6a339f68901d9dc392df70d1088c825392337da",
+  "runnerBlob": "8a763908759927805718a677b5986588b8b17987",
+  "games": 28,
+  "gamesBySport": {
+    "nba": 5,
+    "ncaab": 6,
+    "nfl": 4,
+    "ncaaf": 4,
+    "nhl": 4,
+    "epl": 5
+  },
+  "records": {
+    "basketballDerivedRecords": 11779,
+    "footballHockeyStatLines": 767,
+    "soccerPriceRows": 1740,
+    "soccerActionPairs": 252
+  },
+  "sources": [
+    {
+      "lane": "Basketball",
+      "artifactId": 15370390008,
+      "sha256": "5c35844a1948c5a02609be4a5ad9c2cc1708f40a500f47086c695462a1c5585e"
+    },
+    {
+      "lane": "Football and hockey",
+      "artifactId": 15370866247,
+      "sha256": "b8cb595658012b90f401aa10e986bc746cf64eb09283f7475a68cee6ca5b2de0"
+    },
+    {
+      "lane": "EPL — Polymarket Global reference only",
+      "artifactId": 15368463461,
+      "sha256": "8dbd4ad02b41e555a4bb0fae8ae1c7c47bb10b9f87ac9e2c9d33b78eab9c1b00"
+    }
+  ],
+  "excluded": {
+    "basketballFixtures": 1,
+    "footballHockeyStatRows": 5
+  },
+  "databaseReads": 0,
+  "databaseWrites": 0,
+  "liveAuthVerified": false,
+  "d1PersistenceVerified": false,
+  "calibrationEligible": false,
+  "executionEligible": false,
+  "scope": "Three pinned historical source batches only; not full-season, live or independent training coverage."
+}
