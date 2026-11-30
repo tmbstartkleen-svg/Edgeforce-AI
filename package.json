@@ -64,7 +64,7 @@
     "test:d1-remote-dashboard": "node --test tests/d1-remote-operations-dashboard.test.mjs",
     "test:d1-source-registry": "node --test tests/d1-licensed-odds-source-registry.test.mjs",
     "test:d1-native-release": "node --test tests/d1-native-release-workflow.test.mjs tests/d1-native-schema-gate.test.mjs",
-    "test:market-identity": "node --test tests/market-identity-and-movement.test.mjs tests/soccer-market-identity-join.test.mjs tests/soccer-board-identity-adapter.test.mjs tests/fixture-settlement-review.test.mjs tests/archived-fixture-evidence.test.mjs",
+    "test:market-identity": "node --test tests/market-identity-and-movement.test.mjs tests/soccer-market-identity-join.test.mjs tests/soccer-board-identity-adapter.test.mjs tests/fixture-settlement-review.test.mjs tests/archived-fixture-evidence.test.mjs tests/archived-contract-review.test.mjs",
     "test:d1-opportunities": "node --test tests/d1-sportsbook-opportunities.test.mjs",
     "test:prediction-arbs": "node --test tests/prediction-arbitrage-calculator.test.mjs",
     "test:prediction-discovery": "node --test tests/prediction-public-catalog.test.mjs tests/prediction-observation-evidence.test.mjs",
