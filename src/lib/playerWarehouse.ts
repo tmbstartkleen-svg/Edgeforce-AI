@@ -408,11 +408,11 @@ export async function recordPlayerPropSnapshots(rows:Scanned[]){
  if(!props.length)return 0;
  const names=[...new Set(props.map(x=>normalizePlayerName(x.playerContext!.name)))];
  const athletes=await sql`
-  select id,normalized_name as "normalizedName"
+  select id,normalized_name as "normalizedName",sport,team
   from athletes
   where normalized_name in ${sql(names)}
  `;
- const athleteByName=new Map((athletes as any[]).map(x=>[String(x.normalizedName),String(x.id)]));
+ const targetAthletes=athletes as any[];
  const observedHour=new Date(Math.floor(Date.now()/3600000)*3600000).toISOString();
  let written=0;
 
@@ -421,7 +421,7 @@ export async function recordPlayerPropSnapshots(rows:Scanned[]){
   const direction=text.includes('under')?'UNDER':text.includes('over')?'OVER':'OTHER';
   const line=parseLine(row);
   const playerName=row.playerContext!.name;
-  const athleteId=athleteByName.get(normalizePlayerName(playerName));
+  const athleteId=resolveUniquePlayer(targetAthletes,{name:playerName,sport:row.sport,team:row.playerContext?.team})?.id;
   const eventId=row.id.includes(':')?row.id.split(':')[0]:row.id;
   const statKey=canonicalCombination(row.playerContext?.statKey)||normalizeKey(row.playerContext?.statKey||inferStatKey(row.market,row.selection));
   const venue=row.sourceBook||row.consensus?.bestBook||'Unknown';
@@ -435,9 +435,7 @@ export async function recordPlayerPropSnapshots(rows:Scanned[]){
     ${row.simProbability},${row.dynamicConfidence},${observedHour},
     ${sql.json({market:row.market,selection:row.selection,sourceBook:row.sourceBook,consensus:row.consensus||null})}
    )
-   on conflict (market_id,venue,observed_hour) do update set
-    offered_odds=excluded.offered_odds,model_probability=excluded.model_probability,
-    sim_probability=excluded.sim_probability,dynamic_confidence=excluded.dynamic_confidence,raw=excluded.raw
+   on conflict (market_id,venue,observed_hour) do nothing
    returning id
   `;
   written+=inserted.length;
@@ -454,30 +452,11 @@ export type PlayerPropSettlement={
  settledAt?:string;
 };
 
+/** Generic result labels cannot establish a player prop settlement. Preserve the
+ * previous ledger; an authenticated evidence writer is intentionally not configured.
+ */
 export async function settlePlayerPropPredictions(results:PlayerPropSettlement[]){
- const sql=db();
- if(!sql)return {matched:0,settled:0};
- let matched=0;
- let settled=0;
- for(const result of results){
-  const rows=await sql`
-   update player_prop_predictions
-   set result=${result.result},
-       closing_odds=coalesce(${result.closingOdds??null},closing_odds),
-       settled_at=${result.settledAt||new Date().toISOString()}
-   where result is null
-    and event_id=${result.eventId}
-    and lower(coalesce(raw->>'selection',''))=lower(${result.selectionKey})
-    and (
-      ${result.marketKey??null}::text is null
-      or lower(coalesce(raw->>'market',''))=lower(${result.marketKey??''})
-    )
-   returning id
-  `;
-  matched+=rows.length;
-  settled+=rows.length;
- }
- return {matched,settled};
+ return {matched:0,settled:0,withheld:results.length,status:'EXACT_PLAYER_PROP_EVIDENCE_REQUIRED'};
 }
 
 export async function loadPropPerformance(){
@@ -486,7 +465,7 @@ export async function loadPropPerformance(){
  const rows=await sql`
   select sport,coalesce(stat_key,'unknown') as "statKey",direction,sim_probability::float as "simProbability",result
   from player_prop_predictions
-  where result in ('win','loss','push')
+  where result in ('win','loss','push') and raw->>'settlementEvidenceVersion'='AUTHENTICATED_PROP_V1'
  `;
  const source=rows as unknown as Array<{sport:string;statKey:string;direction:string;simProbability:number;result:string}>;
  const summarizeGroup=(keyFn:(row:typeof source[number])=>string)=>{
