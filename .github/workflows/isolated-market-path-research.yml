@@ -1,0 +1,67 @@
+name: EdgeForce V282 isolated market path research
+on:
+  pull_request:
+    paths:
+      - 'src/lib/intelligence-core/market-path-research.mjs'
+      - 'tests/market-path-research.test.mjs'
+      - '.github/workflows/isolated-market-path-research.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-v282-market-path-research
+  cancel-in-progress: true
+jobs:
+  path-audit:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/v282-market-path-research'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/market-path-research.test.mjs
+      - name: Verify exact V281 price archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15360501698" > metadata.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15360501698/zip" > prices.zip
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          m=json.loads(pathlib.Path('metadata.json').read_text())
+          expected='sha256:b46be828da47b7bec81ba8c80be66d938557b58eb6495d905e0d02ab4a4b6901'
+          p=pathlib.Path('prices.zip')
+          assert m['id']==15360501698 and m['workflow_run']['id']==46384993246 and m['workflow_run']['head_sha']=='9c74aa0034c08a9f3fc845bddf11c86485c20710' and not m['expired']
+          assert p.stat().st_size<1024*1024 and m['digest']==expected and 'sha256:'+hashlib.sha256(p.read_bytes()).hexdigest()==expected
+          with zipfile.ZipFile(p) as z:
+              assert z.namelist()==['historical-market-evidence.json']
+              assert z.getinfo('historical-market-evidence.json').file_size<=8*1024*1024
+              pathlib.Path('historical-market-evidence.json').write_bytes(z.read('historical-market-evidence.json'))
+          PY
+      - name: Audit observed paths and run synthetic simulation separately
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {auditHistoricalMarketPath,historicalSimulationGate,simulateSyntheticFixture} from './src/lib/intelligence-core/market-path-research.mjs';
+          const source=JSON.parse(fs.readFileSync('historical-market-evidence.json'));
+          const audit=auditHistoricalMarketPath(source);
+          if(!audit.ok)throw Error(audit.reason);
+          const gate=historicalSimulationGate({verifiedTrainingGameIds:[],verifiedHoldoutGameIds:[],sourceAvailabilityVerified:false,marketIdentityCertified:false});
+          const synthetic=simulateSyntheticFixture({fixtureKind:'SYNTHETIC_FIXED_TEST_V1',seed:23});
+          const report={audit,realDataSimulationGate:gate,syntheticTest:synthetic,paidOddsApiRequests:0,databaseWrites:0};
+          fs.writeFileSync('market-path-research.json',JSON.stringify(report,null,2));
+          console.log(JSON.stringify(report));
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v282-market-path-research-${{ github.event.pull_request.head.sha }}
+          path: market-path-research.json
+          if-no-files-found: warn
+          retention-days: 7
