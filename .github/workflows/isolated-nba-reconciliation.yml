@@ -1,0 +1,65 @@
+name: EdgeForce isolated NBA candidate reconciliation
+on:
+  pull_request:
+    paths:
+      - 'src/lib/intelligence-core/nba-research-reconciliation.mjs'
+      - 'scripts/nba-research-reconciliation.mjs'
+      - 'tests/nba-research-reconciliation.test.mjs'
+      - '.github/workflows/isolated-nba-reconciliation.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-isolated-nba-reconciliation
+  cancel-in-progress: true
+jobs:
+  reconcile:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/v271-nba-result-reconciliation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/nba-research-reconciliation.test.mjs
+      - name: Read exact V270 evidence artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15355894657" > artifact-meta.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15355894657/zip" > artifact.zip
+          python3 - <<'PY'
+          import json,hashlib,zipfile,pathlib
+          meta=json.loads(pathlib.Path('artifact-meta.json').read_text())
+          assert meta['id']==15355894657 and meta['workflow_run']['id']==46376653566 and meta['workflow_run']['head_sha']=='00d2fce695c0f6361e3581a6a100ce57515aa09a' and not meta['expired']
+          p=pathlib.Path('artifact.zip')
+          assert p.stat().st_size<=1024*1024
+          assert 'sha256:'+hashlib.sha256(p.read_bytes()).hexdigest()==meta['digest']
+          with zipfile.ZipFile(p) as z:
+              assert z.namelist()==['nba-history-evidence.json']
+              info=z.getinfo('nba-history-evidence.json')
+              assert info.file_size<=4*1024*1024
+              pathlib.Path('nba-history-evidence.json').write_bytes(z.read(info))
+          PY
+      - name: Reconcile preserved candidates against one public scoreboard request
+        shell: bash
+        run: |
+          set +e
+          node scripts/nba-research-reconciliation.mjs nba-history-evidence.json artifact-meta.json > nba-reconciliation.json
+          code=$?
+          set -e
+          node --input-type=module -e "import fs from 'node:fs';const r=JSON.parse(fs.readFileSync('nba-reconciliation.json'));console.log(JSON.stringify({status:r.status,reason:r.reason,candidates:r.candidates,scored:r.scored,pending:r.pending,rejected:r.rejected,brier:r.brier,logLoss:r.logLoss,sourceReason:r.sourceReason,roi:r.roi}));"
+          exit "$code"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: nba-reconciliation-${{ github.event.pull_request.head.sha }}
+          path: nba-reconciliation.json
+          if-no-files-found: warn
+          retention-days: 2
