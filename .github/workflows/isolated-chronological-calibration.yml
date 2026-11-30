@@ -1,0 +1,89 @@
+name: EdgeForce V290 isolated calibration and backfill evidence
+on:
+  pull_request:
+    paths:
+      - 'src/lib/intelligence-core/chronological-calibration-evidence.mjs'
+      - 'tests/chronological-calibration-evidence.test.mjs'
+      - '.github/workflows/isolated-chronological-calibration.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-v290-calibration
+  cancel-in-progress: true
+jobs:
+  calibration-evidence:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/v290-calibration-evidence-gate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/chronological-calibration-evidence.test.mjs
+      - name: Verify exact V287 and V289 archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for id in 15360154711 15360204657; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" > "$id.json"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$id.zip"
+          done
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          expected=[
+            (15360154711,46386552242,'49dd1c7fc8847d4ea0b0f1b421c0bbcac205f030','9ef649800ef241d008002b253d2850be5e907f8b7a2d3e44b8579fa668b21a1f','fixture-manifest.json',{'fixture-manifest.json','fixture-manifest-summary.json'}),
+            (15360204657,46387910424,'382827755b7a6bd26c7f29ea9cd0bd32505c440b','726603ab5a0654dc85a6a325d95c5f5c191258b65b1a55510a4ef6c93a4a8a20','unified-reference-evidence.json',{'unified-reference-evidence.json'})]
+          for ident,run,head,digest,name,members in expected:
+              m=json.loads(pathlib.Path(f'{ident}.json').read_text())
+              p=pathlib.Path(f'{ident}.zip')
+              assert m['id']==ident and m['workflow_run']['id']==run and m['workflow_run']['head_sha']==head and not m['expired']
+              assert p.stat().st_size<2*1024*1024 and m['digest']=='sha256:'+digest and hashlib.sha256(p.read_bytes()).hexdigest()==digest
+              with zipfile.ZipFile(p) as z:
+                  assert set(z.namelist())==members and len(z.namelist())==len(members) and z.getinfo(name).file_size<=8*1024*1024
+                  pathlib.Path(name).write_bytes(z.read(name))
+          PY
+      - name: Audit verified reference calibration eligibility
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {assessReferenceCalibration} from './src/lib/intelligence-core/chronological-calibration-evidence.mjs';
+          const r=assessReferenceCalibration(JSON.parse(fs.readFileSync('unified-reference-evidence.json')));
+          if(r.reason!=='NO_VERIFIED_PROSPECTIVE_FORECAST_COHORT'||r.fixtureReferences!==82||r.calibrationEligible!==false)throw Error('Reference gate mismatch');
+          fs.writeFileSync('calibration-evidence.json',JSON.stringify(r,null,2));
+          console.log(JSON.stringify(r));
+          JS
+      - name: Advance historical manifest in at most four eight-request batches
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {advanceManifest,summarizeManifest} from './src/lib/intelligence-core/resumable-fixture-manifest.mjs';
+          let m=JSON.parse(fs.readFileSync('fixture-manifest.json'));
+          const before=summarizeManifest(m);
+          if(before.attemptedPartitions!==16||before.distinctFixtureReferences!==82)throw Error('Unexpected checkpoint');
+          let requests=0,stopReason=null,batches=0;
+          for(let i=0;i<4;i++){
+            const r=await advanceManifest(m,{limit:8});
+            m=r.manifest;requests+=r.externalRequests;batches++;stopReason=r.stopReason;
+            fs.writeFileSync('continued-fixture-manifest.json',JSON.stringify(m,null,2));
+            if(stopReason||r.externalRequests===0)break;
+          }
+          const summary={before,after:summarizeManifest(m),requests,batches,stopReason,paidOddsApiRequests:0,databaseWrites:0};
+          fs.writeFileSync('continued-manifest-summary.json',JSON.stringify(summary,null,2));
+          console.log(JSON.stringify(summary));
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v290-calibration-and-manifest-${{ github.event.pull_request.head.sha }}
+          path: |
+            calibration-evidence.json
+            continued-fixture-manifest.json
+            continued-manifest-summary.json
+          if-no-files-found: warn
+          retention-days: 7
