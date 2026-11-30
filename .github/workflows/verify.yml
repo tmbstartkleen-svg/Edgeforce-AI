@@ -53,6 +53,8 @@ jobs:
         run: npm run test:polymarket-us-readiness
       - name: Verify V196 D1 verified edge evidence join
         run: npm run test:d1-verified-edge-review
+      - name: Verify consolidated evidence and research suite
+        run: npm run test:market-identity
       - name: Verify prediction persistence against PostgreSQL
         run: node --test tests/prediction-persistence.postgres.mjs
         env:
