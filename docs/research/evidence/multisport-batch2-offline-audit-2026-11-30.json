@@ -1,0 +1,42 @@
+{
+  "schema": "EDGEFORCE_MULTISPORT_OFFLINE_AUDIT_V1",
+  "sourceArtifact": 15370866247,
+  "sourceMember": "multisport-stat-evidence.json",
+  "sourceSha256": "b8cb595658012b90f401aa10e986bc746cf64eb09283f7475a68cee6ca5b2de0",
+  "scriptCommit": "2cb7dce4b716126383f3578681ec17244ba2fd62",
+  "scriptBlob": "f9b12eec985896f4a3a74418d8fcc30512e25b3d",
+  "checksPassed": true,
+  "bySport": {
+    "nfl": {
+      "games": 4,
+      "statLines": 317,
+      "playerGameIdentities": 258,
+      "rejectedRows": 0
+    },
+    "ncaaf": {
+      "games": 4,
+      "statLines": 298,
+      "playerGameIdentities": 245,
+      "rejectedRows": 5
+    },
+    "nhl": {
+      "games": 4,
+      "statLines": 152,
+      "playerGameIdentities": 152,
+      "rejectedRows": 0
+    }
+  },
+  "games": 12,
+  "statLines": 767,
+  "rejectedRows": 5,
+  "databaseReads": 0,
+  "databaseWrites": 0,
+  "rawProviderResponsesIndependentlyVerified": false,
+  "d1PersistenceVerified": false,
+  "completeStatsVerified": false,
+  "statTotalsReconciled": false,
+  "asOfFeaturesEligible": false,
+  "calibrationEligible": false,
+  "executionEligible": false,
+  "productionChanges": false
+}
