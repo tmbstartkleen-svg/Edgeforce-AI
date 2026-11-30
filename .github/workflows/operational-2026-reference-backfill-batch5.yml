@@ -1,0 +1,84 @@
+name: EdgeForce 2026 reference backfill batch 5
+on:
+  push:
+    branches: ['ops/market-history-expansion']
+    paths:
+      - '.github/workflows/operational-2026-reference-backfill-batch5.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-operational-2026-reference-batch5
+  cancel-in-progress: false
+jobs:
+  continuation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/resumable-fixture-manifest.test.mjs
+      - name: Verify exact prior 304-partition checkpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15368979115" > metadata.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15368979115/zip" > evidence.zip
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          m=json.loads(pathlib.Path('metadata.json').read_text())
+          p=pathlib.Path('evidence.zip')
+          d='364b535891d08d8e5e17f9b00afc11fd492e376a3a56ae0b11c995bbdb2f1d93'
+          assert m['id']==15368979115 and m['workflow_run']['id']==46400567585 and m['workflow_run']['head_sha']=='996081eb867dfaef555069d717264464805ad63e' and not m['expired']
+          assert p.stat().st_size<2*1024*1024 and m['digest']=='sha256:'+d and hashlib.sha256(p.read_bytes()).hexdigest()==d
+          with zipfile.ZipFile(p) as z:
+              assert set(z.namelist())=={'fixture-checkpoint.json','fixture-summary.json'} and len(z.namelist())==2
+              name='fixture-checkpoint.json'
+              assert z.getinfo(name).file_size<=8*1024*1024
+              raw=z.read(name)
+              assert hashlib.sha256(raw).hexdigest()=='0e1a45389c0f0749ffb1a6782f5effcb7725fff192b154d380085247f5869472'
+              pathlib.Path('prior-manifest.json').write_bytes(raw)
+          PY
+      - name: Resume historical fixture collection with bounded requests
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {createHash} from 'node:crypto';
+          import {advanceManifest,summarizeManifest} from './src/lib/intelligence-core/resumable-fixture-manifest.mjs';
+          const bytes=fs.readFileSync('prior-manifest.json');
+          let m=JSON.parse(bytes),before=summarizeManifest(m);
+          if(before.attemptedPartitions!==304||before.distinctFixtureReferences!==1068||before.identityConflictCount!==0)throw Error('Unexpected checkpoint');
+          let requests=0,batches=0,stopReason=null;
+          function checkpoint(){
+            const payload=JSON.stringify(m,null,2);
+            fs.writeFileSync('fixture-checkpoint.tmp',payload);
+            fs.renameSync('fixture-checkpoint.tmp','fixture-checkpoint.json');
+            const summary={schema:'EDGEFORCE_OPERATIONAL_FIXTURE_CONTINUATION_V1',previousManifestSha256:createHash('sha256').update(bytes).digest('hex'),checkpointSha256:createHash('sha256').update(payload).digest('hex'),before,after:summarizeManifest(m),requests,batches,stopReason,coverageCertified:false,modelEligible:false,executionEligible:false,paidOddsApiRequests:0,databaseWrites:0};
+            fs.writeFileSync('fixture-summary.json',JSON.stringify(summary,null,2));return summary;
+          }
+          checkpoint();
+          for(let i=0;i<8;i++){
+            const r=await advanceManifest(m,{limit:8});
+            m=r.manifest;requests+=r.externalRequests;batches++;stopReason=r.stopReason;
+            checkpoint();
+            if(stopReason||r.externalRequests===0)break;
+            if(i<7)await new Promise(resolve=>setTimeout(resolve,1000));
+          }
+          const report=checkpoint();console.log(JSON.stringify(report));
+          if(report.after.identityConflictCount!==0||requests>64||report.after.attemptedPartitions<before.attemptedPartitions)throw Error('Continuation integrity failure');
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: edgeforce-reference-backfill-batch5-${{ github.sha }}
+          path: |
+            fixture-checkpoint.json
+            fixture-summary.json
+          if-no-files-found: warn
+          retention-days: 30
