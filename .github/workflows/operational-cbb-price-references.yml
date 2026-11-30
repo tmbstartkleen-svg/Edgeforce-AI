@@ -1,0 +1,58 @@
+name: EdgeForce CBB historical price references
+on:
+  push:
+    branches: ['ops/market-history-expansion']
+    paths:
+      - 'scripts/cbb-historical-price-references.mjs'
+      - '.github/workflows/operational-cbb-price-references.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-cbb-price-references
+  cancel-in-progress: false
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/historical-market-expansion.test.mjs tests/historical-market-alignment.test.mjs
+      - name: Verify exact reconciled basketball source archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15366695144" > metadata.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15366695144/zip" > source.zip
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          m=json.load(open('metadata.json'));p=pathlib.Path('source.zip')
+          d='82eba7dc7baac3587844188f5f3866b28f12aa92ef828ea80962866478f620ad'
+          assert m['id']==15366695144 and m['workflow_run']['id']==46395438938 and m['workflow_run']['head_sha']=='ebf955c5aa566887a89150332fae508f68182397' and not m['expired']
+          assert p.stat().st_size<4000000 and m['digest']=='sha256:'+d and hashlib.sha256(p.read_bytes()).hexdigest()==d
+          with zipfile.ZipFile(p) as z:
+              assert set(z.namelist())=={'basketball-evidence-batch2.json','basketball-evidence-summary.json'} and len(z.namelist())==2
+              assert z.getinfo('basketball-evidence-batch2.json').file_size<=16000000
+              b=z.read('basketball-evidence-batch2.json')
+              assert hashlib.sha256(b).hexdigest()=='f13b9c3d4e0337cd32cd501f4b90e408f8d9c5f3e35750d6be655516b01dfbe0'
+              pathlib.Path('basketball-evidence-batch2.json').write_bytes(b)
+          PY
+      - name: Check CBB collector syntax
+        run: node --check scripts/cbb-historical-price-references.mjs
+      - name: Bounded CBB historical price reference capture
+        run: node scripts/cbb-historical-price-references.mjs basketball-evidence-batch2.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: edgeforce-cbb-price-references-${{ github.sha }}
+          path: |
+            cbb-price-reference.json
+            cbb-price-summary.json
+          if-no-files-found: error
+          retention-days: 30
