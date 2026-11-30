@@ -1,16 +1,21 @@
 /** Historical fixture discovery ONLY. No live model admission, trading, database or paid APIs. */
 import {createHash} from 'node:crypto';
 import {scoreSports,scoreboardSource} from './score-source-catalog.mjs';
-const FIRST=Date.UTC(2026,0,1), LAST=Date.UTC(2026,11,31), DAY=86400000, MAX_BYTES=2_000_000;
+const FIRST=Date.UTC(2022,0,1), LAST=Date.UTC(2026,11,31), DAY=86400000, MAX_BYTES=2_000_000;
 const ids=scoreSports.map(x=>x.id), isId=x=>typeof x==='string'&&/^\d{1,16}$/.test(x);
 const fmt=t=>new Date(t).toISOString().slice(0,10);
 const day=s=>{if(typeof s!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(s))return NaN;const t=Date.parse(s+'T00:00:00Z');return Number.isFinite(t)&&fmt(t)===s?t:NaN;};
 export function easternDay(t){const p=new Intl.DateTimeFormat('en-US',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(t);const v=k=>p.find(x=>x.type===k)?.value;return v('year')+'-'+v('month')+'-'+v('day');}
+/** Explicit legacy cursor translation: V1 began 2026-01-01. Never reuse its raw integer in V2. */
+export function translate2026Cursor(cursor){
+ if(!Number.isSafeInteger(cursor)||cursor<0||cursor>365*ids.length)throw Error('INVALID_LEGACY_CURSOR');
+ return ((Date.UTC(2026,0,1)-FIRST)/DAY)*ids.length+cursor;
+}
 export function planHistoricalBatch({through,cursor=0,limit=8}={}){
  const t=day(through);if(!Number.isFinite(t)||t<FIRST||t>LAST||!Number.isSafeInteger(cursor)||cursor<0||!Number.isSafeInteger(limit)||limit<1||limit>8)throw Error('INVALID_BACKFILL_SCOPE');
  const total=((t-FIRST)/DAY+1)*ids.length;if(cursor>total)throw Error('INVALID_BACKFILL_CURSOR');
  const partitions=[];for(let i=cursor;i<Math.min(cursor+limit,total);i++)partitions.push({index:i,date:fmt(FIRST+Math.floor(i/ids.length)*DAY),sport:ids[i%ids.length]});
- return {schema:'HISTORICAL_FIXTURE_PLAN_V1',from:'2026-01-01',through,totalPartitions:total,cursor,partitions,plannedNextCursor:cursor+partitions.length,completeCoverageVerified:false};
+ return {schema:'HISTORICAL_FIXTURE_PLAN_V2',from:'2022-01-01',through,totalPartitions:total,cursor,partitions,plannedNextCursor:cursor+partitions.length,completeCoverageVerified:false};
 }
 async function readBounded(res){if(!res.body||Number(res.headers.get('content-length')||0)>MAX_BYTES){await res.body?.cancel();throw Error('RESPONSE_SIZE_OR_BODY');}const r=res.body.getReader(),parts=[];let n=0;try{for(;;){const {done,value}=await r.read();if(done)break;n+=value.byteLength;if(n>MAX_BYTES){await r.cancel();throw Error('RESPONSE_SIZE_OR_BODY');}parts.push(Buffer.from(value));}}finally{r.releaseLock();}return Buffer.concat(parts);}
 export async function discoverHistoricalPartition({sport,date,clock=Date.now,fetchImpl=fetch}={}){
@@ -43,5 +48,5 @@ export async function discoverHistoricalPartition({sport,date,clock=Date.now,fet
 export async function runHistoricalBatch({through,cursor=0,limit=8,clock=Date.now,fetchImpl=fetch}={}){
  const p=planHistoricalBatch({through,cursor,limit});if(through>=easternDay(clock()))throw Error('UNCOMPLETED_DATE_SCOPE');
  const captures=[];let nextCursor=cursor;for(const part of p.partitions){const c=await discoverHistoricalPartition({...part,clock,fetchImpl});captures.push({index:part.index,...c});if(!c.ok)break;nextCursor++;}
- return {...p,schema:'HISTORICAL_FIXTURE_DISCOVERY_BATCH_V1',captures,nextCursor,stopReason:captures.find(x=>!x.ok)?.reason??null,externalRequests:captures.reduce((n,x)=>n+x.externalRequests,0),discoveredFixtures:captures.reduce((n,x)=>n+x.fixtures.length,0),completeCoverageVerified:false,playByPlayCaptured:0,marketHistoryCaptured:0,databaseWrites:0,paidOddsApiRequests:0,executionEligible:false};
+ return {...p,schema:'HISTORICAL_FIXTURE_DISCOVERY_BATCH_V2',captures,nextCursor,stopReason:captures.find(x=>!x.ok)?.reason??null,externalRequests:captures.reduce((n,x)=>n+x.externalRequests,0),discoveredFixtures:captures.reduce((n,x)=>n+x.fixtures.length,0),completeCoverageVerified:false,playByPlayCaptured:0,marketHistoryCaptured:0,databaseWrites:0,paidOddsApiRequests:0,executionEligible:false};
 }
