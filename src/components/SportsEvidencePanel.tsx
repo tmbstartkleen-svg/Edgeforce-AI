@@ -17,7 +17,7 @@ export default function SportsEvidencePanel({token}:{token:string}){
   if(file.size>4*1024*1024){setLocalError('Evidence file exceeds the 4 MiB limit.');return;}
   try{const result=reviewPersonnel(JSON.parse(await file.text()));if(seq===localSequence.current)setLocalReview(result);}catch{if(seq===localSequence.current)setLocalError('Invalid JSON evidence file.');}
  }
- useEffect(()=>{const current=scope.current;return()=>current.reset()},[]);
+ useEffect(()=>{const current=scope.current;return()=>{current.reset();localSequence.current++}},[]);
  async function load(){
   const request=scope.current.begin();setBusy(true);setError('');
   try{const response=await fetch('/api/operations/sports-evidence',{headers:{authorization:'Bearer '+token.trim()},cache:'no-store',signal:request.signal});
@@ -50,6 +50,10 @@ export default function SportsEvidencePanel({token}:{token:string}){
     {data.researchStatus.personnel.map(x=><div className="efops-stat" key={x.kind}><span>{x.kind.replaceAll('-',' ')}</span><strong>{x.observations?.toLocaleString()??'Unavailable'}</strong><small>{date(x.latest)}</small></div>)}
    </div><p role="status">Personnel evidence: {data.researchStatus.personnelStatus.replaceAll('_',' ').toLowerCase()} · {data.researchStatus.returnedQuoteRowsWithStoredTrials??'Unavailable'} returned quote rows with stored trial evidence. Not independent-model certification.</p>
    <div className="efops-tablebox"><table><thead><tr><th>Research lane</th><th>Outcome engine</th><th>Player-stat research</th><th>Live validation</th></tr></thead><tbody>{data.researchStatus.lanes.filter(x=>!query||[x.id,x.label,x.engine].join(' ').toLowerCase().includes(query)).map(x=><tr key={x.id}><td>{x.label}</td><td>{x.engine.replaceAll('_',' ')}</td><td>{x.playerStats?'Implemented research':'Not implemented in PlayerIQ baseline'}</td><td>Not certified</td></tr>)}</tbody></table></div></>:<p>Independent research and personnel coverage unavailable from this endpoint.</p>}
+   <h3>All registered sports and league feeds</h3>
+   <div className="efops-tablebox"><table><thead><tr><th>Sport / League</th><th>Family</th><th>Score observations</th><th>Latest source time</th><th>Coverage status</th></tr></thead><tbody>{coverage.map(x=><tr key={x.id}><td>{x.label}</td><td>{x.family}</td><td>{x.observations.toLocaleString()}</td><td>{date(x.latest)}</td><td>{x.status.replaceAll('_',' ')}<br/><small>{x.sources.join(', ')||'No stored source evidence'}</small></td></tr>)}</tbody></table></div>
+   {!coverage.length&&<p>No registered sports or observed sources match this search.</p>}
+  </>}
    <h3>Local PlayerIQ archive review</h3>
    <p>Extract the personnel JSON from its archive and select it below. It is processed in this browser only, never uploaded, persisted, or merged with live evidence. Receipt timestamps do not verify upstream freshness. This review does not certify player availability, calibration, or execution.</p>
    <label className="efops-field">Personnel evidence JSON<input type="file" accept=".json,application/json" onChange={e=>{const f=e.currentTarget.files?.[0];e.currentTarget.value='';void reviewLocal(f)}}/></label>
@@ -57,9 +61,5 @@ export default function SportsEvidencePanel({token}:{token:string}){
    {localError&&<p role="alert" className="efops-error">{localError}</p>}
    {localReview&&!localReview.ok&&<p role="alert" className="efops-error">Invalid or inconsistent evidence archive.</p>}
    {localReview?.ok&&<><p role="status">Reference only · Latest local receipt: {date(localReview.latestReceiptAt)}</p><div className="efops-grid">{[['Roster records',localReview.rosterRecords],['Player-game records',localReview.playerGameRows],['Played',localReview.played],['Did not play',localReview.dnp],['Unknown participation',localReview.unknown],['Injury references',localReview.injuryRecords]].map(([label,value])=><div className="efops-stat" key={label}><span>{label}</span><strong>{value}</strong></div>)}</div><p>Brier: unavailable · ROI: unavailable · Execution: disabled. Zero injury references does not mean no injuries.</p></>}
-   <h3>All registered sports and league feeds</h3>
-   <div className="efops-tablebox"><table><thead><tr><th>Sport / League</th><th>Family</th><th>Score observations</th><th>Latest source time</th><th>Coverage status</th></tr></thead><tbody>{coverage.map(x=><tr key={x.id}><td>{x.label}</td><td>{x.family}</td><td>{x.observations.toLocaleString()}</td><td>{date(x.latest)}</td><td>{x.status.replaceAll('_',' ')}<br/><small>{x.sources.join(', ')||'No stored source evidence'}</small></td></tr>)}</tbody></table></div>
-   {!coverage.length&&<p>No registered sports or observed sources match this search.</p>}
-  </>}
  </section>;
 }
