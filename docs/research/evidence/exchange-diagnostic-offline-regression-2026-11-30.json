@@ -1,0 +1,29 @@
+{
+  "schema": "EDGEFORCE_OFFLINE_EXCHANGE_DIAGNOSTIC_RECEIPT_V1",
+  "testedCommit": "a56e22d4cd3659965fc84c9530cab58aabfc455f",
+  "runtime": "Node.js v22.16.0",
+  "command": "node --test tests/marketflow-exchange-diagnostic.test.mjs",
+  "sourceBlobs": {
+    "worker/marketflow-exchange-diagnostic.mjs": "8d06cde3adf7868cdaef1a24ed35f1bb9986aec4",
+    "tests/marketflow-exchange-diagnostic.test.mjs": "77e16aa76f7627b49ab42bb05a3800e5dfa68b1c"
+  },
+  "verification": "Local copies checked against GitHub blob SHAs using git hash-object before execution.",
+  "tests": 8,
+  "pass": 8,
+  "fail": 0,
+  "skipped": 0,
+  "cancelled": 0,
+  "durationMs": 356.341281,
+  "syntheticCredentials": true,
+  "mockedResponses": true,
+  "cloudflareRequests": 0,
+  "exchangeRequests": 0,
+  "productionChanges": false,
+  "liveAuthenticationVerified": false,
+  "githubHostedRunVerified": false,
+  "limitations": [
+    "GitHub commit status and pull-request workflow query returned no entries; push-triggered workflow result not established.",
+    "Synthetic signature and schema tests do not certify current provider endpoints, actual keys, or live account connectivity.",
+    "Cooldown applies to one runtime instance, not a distributed rate limiter."
+  ]
+}
