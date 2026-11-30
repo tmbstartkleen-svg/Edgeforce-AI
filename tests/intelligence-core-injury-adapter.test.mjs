@@ -6,7 +6,8 @@ const source=readFileSync(new URL('../src/lib/liveInjuryTracking.ts',import.meta
 test('injury collector only stores source-dated observations',()=>{
  assert.match(code,/reportedAt/);
  assert.match(code,/NO_SOURCE_DATED_REPORTS/);
- assert.match(code,/timestamp>now/);
+ assert.match(code,/normalizeScopedInjuryReports/);
+ assert.doesNotMatch(code,/athlete:\$\{/);
 });
 test('existing snapshots remain independent of opt-in mirror',()=>{
  assert.match(source,/mirrorInjuryReports/);

@@ -1,3 +1,4 @@
+import {normalizeScopedInjuryReports,resolveUniquePlayer,injuryForMarket,type ScopedInjury} from './intelligence-core/scoped-player-injury.mjs';
 import {db} from './db';
 import type {ContextProvenance,Market} from './types';
 import {normalizePlayerName} from './playerWarehouse';
@@ -5,7 +6,7 @@ import {indexParticipation,participationEvidence,type Participation} from './int
 
 type AnyRow=Record<string,unknown>;
 type GameRow={athleteId:string;sport:string;team:string;eventId:string;minutes?:number;usage?:number;stats:AnyRow;participation?:Participation};
-type InjuryRow={name:string;team?:string;availability:number;status?:string};
+type InjuryRow=ScopedInjury;
 
 const obj=(v:unknown):AnyRow=>v&&typeof v==='object'&&!Array.isArray(v)?v as AnyRow:{};
 const num=(v:unknown)=>{if(typeof v!=='number'&&(typeof v!=='string'||!v.trim()))return undefined;const n=Number(v);return Number.isFinite(n)?n:undefined;};
@@ -39,28 +40,6 @@ function statValue(row:GameRow,statKey:string){
  if(direct!==undefined)return direct;
  for(const [k,v] of Object.entries(stats))if(key(k)===statKey){const n=num(v);if(n!==undefined)return n;}
  return undefined;
-}
-
-function statusAvailability(status:string){
- const s=status.toLowerCase();
- if(/out|inactive|ir|injured reserve|suspended/.test(s))return 0;
- if(/doubtful/.test(s))return .25;
- if(/questionable|game[- ]?time/.test(s))return .55;
- if(/probable/.test(s))return .85;
- if(/active|available|healthy/.test(s))return 1;
- return .7;
-}
-
-function normalizeInjuries(payload:unknown):InjuryRow[]{
- return arr(payload).map(v=>{
-  const r=obj(v);
-  const nested=obj(r.player||r.athlete);
-  const name=String(r.playerName||r.player_name||r.athleteName||r.athlete_name||nested.name||'').trim();
-  const team=String(r.team||r.teamName||r.team_name||nested.team||'').trim()||undefined;
-  const status=String(r.status||r.injuryStatus||r.injury_status||'').trim()||undefined;
-  const raw=num(r.availability??r.availabilityProbability??r.availability_probability);
-  return {name,team,status,availability:clamp(raw??statusAvailability(status||''),0,1)};
- }).filter(x=>x.name&&x.availability<.95);
 }
 
 export function deriveRedistributionProfiles(rows:GameRow[]){
@@ -152,8 +131,9 @@ export async function rebuildLineupRedistributionProfiles(){
 
 async function latestInjuries(){
  const sql=db(); if(!sql)return [] as InjuryRow[];
- const rows=await sql`select payload from injury_context_snapshots where expires_at>now() order by observed_at desc limit 1`;
- return normalizeInjuries((rows as any[])[0]?.payload);
+ const rows=await sql`select payload,provider_id as "providerId" from injury_context_snapshots where expires_at>now() order by observed_at desc limit 1`;
+ const row=(rows as any[])[0];
+ return normalizeScopedInjuryReports(row?.payload,row?.providerId);
 }
 
 export async function enrichMarketsWithLineupRedistribution(markets:Market[]){
@@ -164,14 +144,12 @@ export async function enrichMarketsWithLineupRedistribution(markets:Market[]){
  if(!injuries.length)return {markets,matched:0,profiles:0,activeAbsences:0};
  const names=[...new Set(candidates.map(x=>normalizePlayerName(x.playerContext!.name)).filter(Boolean))];
  const athletes=await sql`select id,normalized_name as "normalizedName",team,sport from athletes where normalized_name in ${sql(names)}`;
- const byName=new Map((athletes as any[]).map(x=>[String(x.normalizedName),x]));
+ const targetAthletes=athletes as any[];
  const injuredNames=[...new Set(injuries.map(x=>normalizePlayerName(x.name)).filter(Boolean))];
- const injuredAthletes=injuredNames.length?await sql`select id,normalized_name as "normalizedName",team,sport from athletes where normalized_name in ${sql(injuredNames)}`:[];
- const injuryByAthlete=new Map<string,InjuryRow>();
- const injuredByName=new Map(injuries.map(x=>[normalizePlayerName(x.name),x]));
- for(const a of injuredAthletes as any[]){const injury=injuredByName.get(String(a.normalizedName));if(injury)injuryByAthlete.set(String(a.id),injury);}
+ const injuredAthletes=injuredNames.length?await sql`select id,source_id as "sourceId",metadata->>'sourceProviderId' as "sourceProviderId",metadata->>'sourceTeamId' as "sourceTeamId",normalized_name as "normalizedName",team,sport from athletes where normalized_name in ${sql(injuredNames)}`:[];
+ const injuredById=new Map((injuredAthletes as any[]).map(a=>[String(a.id),a]));
  const targetIds=[...new Set((athletes as any[]).map(x=>String(x.id)))];
- const absentIds=[...injuryByAthlete.keys()];
+ const absentIds=[...injuredById.keys()];
  if(!targetIds.length||!absentIds.length)return {markets,matched:0,profiles:0,activeAbsences:injuries.length};
  const profiles=await sql`
   select athlete_id as "athleteId",absent_athlete_id as "absentAthleteId",sport,team_key as "teamKey",stat_key as "statKey",
@@ -186,17 +164,17 @@ export async function enrichMarketsWithLineupRedistribution(markets:Market[]){
  let matched=0;
  const enriched=markets.map(m=>{
   const player=m.playerContext; if(!player?.name)return m;
-  const athlete=byName.get(normalizePlayerName(player.name)); if(!athlete)return m;
+  const athlete=resolveUniquePlayer(targetAthletes,{name:player.name,sport:m.sport,team:player.team}); if(!athlete)return m;
   const statKey=statFor(m); if(!statKey)return m;
   const options=(map.get([String(athlete.id),m.sport,statKey].join('|'))||[]).filter(p=>{
-   const injury=injuryByAthlete.get(String(p.absentAthleteId));
+   const injury=injuryForMarket(injuries,injuredById.get(String(p.absentAthleteId)),m);
    return injury&&teamKey(String(athlete.team||player.team||''))===String(p.teamKey)&&injury.availability<.95;
   });
   if(!options.length)return m;
   let stat=0,minutes=0,usage=0,weight=0,absenceSeverity=0;
   const details:any[]=[];
   for(const p of options){
-   const injury=injuryByAthlete.get(String(p.absentAthleteId))!;
+   const injury=injuryForMarket(injuries,injuredById.get(String(p.absentAthleteId)),m); if(!injury)continue;
    const severity=1-injury.availability;
    const w=Number(p.confidence||0)*severity;
    if(w<=0)continue;
