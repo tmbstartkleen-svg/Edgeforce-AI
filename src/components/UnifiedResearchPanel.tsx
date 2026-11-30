@@ -5,14 +5,14 @@ import {researchSnapshot as s,summarizeReferenceWindows,type OutcomeFilter,type 
 const fmt=(n:number)=>n.toLocaleString('en-US');
 export default function UnifiedResearchPanel({onNavigate,operatorToken}:{onNavigate:(view:'markets'|'gambly-evidence'|'prediction-arbs')=>void;operatorToken:string}){
  const [outcome,setOutcome]=useState<OutcomeFilter>('ALL'),[seconds,setSeconds]=useState<Horizon>(60);
- const [warehouse,setWarehouse]=useState<{recordCount:number;verifiedAt:string;counts:Record<string,number>}|null>(null);
+ const [warehouse,setWarehouse]=useState<{recordCount:number;pendingRecordCount:number;verifiedAt:string;counts:Record<string,number>;batches:{label:string;artifact:number;recordCount:number;status:'CERTIFIED'|'MARKER_PENDING';verifiedAt:string|null}[]}|null>(null);
  const [warehouseStatus,setWarehouseStatus]=useState('Not connected');
  useEffect(()=>{
   let active=true;setWarehouse(null);setWarehouseStatus(operatorToken?'Checking warehouse…':'Operator authentication required');
   if(!operatorToken)return;
   const controller=new AbortController();
   fetch('/api/operations/research-warehouse',{headers:{Authorization:'Bearer '+operatorToken},cache:'no-store',signal:controller.signal})
-   .then(async res=>{const j=await res.json();if(!res.ok||j.ok!==true||j.countsReconciled!==true||j.importCertificatePresent!==true||j.calibrationEligible!==false||j.executionEligible!==false||!Number.isSafeInteger(j.recordCount)||!j.counts)throw Error('Warehouse not available');if(active){setWarehouse(j);setWarehouseStatus('Database verified');}})
+   .then(async res=>{const j=await res.json();if(!res.ok||j.ok!==true||j.countsReconciled!==true||j.importCertificatePresent!==true||j.calibrationEligible!==false||j.executionEligible!==false||!Number.isSafeInteger(j.recordCount)||!Number.isSafeInteger(j.pendingRecordCount)||j.pendingRecordCount<0||!j.counts||!Array.isArray(j.batches))throw Error('Warehouse not available');if(active){setWarehouse(j);setWarehouseStatus(j.pendingRecordCount>0?'Certified scope + pending records':'Database verified');}})
    .catch(()=>{if(active){setWarehouse(null);setWarehouseStatus('Warehouse connection unavailable');}});
   return()=>{active=false;controller.abort();};
  },[operatorToken]);
@@ -20,7 +20,7 @@ export default function UnifiedResearchPanel({onNavigate,operatorToken}:{onNavig
  const stats=[['Historical action records',fmt(s.actions),'Four basketball fixtures'],['Observed minute buckets',fmt(s.minuteBuckets),'Not verified minute-close states'],['Historical price samples',fmt(s.priceSamples),'One independent game'],['Matched action-price pairs',fmt(s.matchedActionPricePairs),'Retrospective only']];
  return <section aria-label="Unified EdgeForce research">
   <div className="efops-panel"><div className="efops-panel-head"><h2>Persistent research warehouse</h2><span className="efops-pill">{warehouseStatus}</span></div>
-   {warehouse?<><p>Verified {warehouse.verifiedAt} · {fmt(warehouse.recordCount)} retrospective records. Not a live feed or calibrated model.</p><div className="efops-grid">{Object.entries(warehouse.counts).map(([kind,count])=><div className="efops-stat" key={kind}><span>{kind.replaceAll('_',' ')}</span><strong>{fmt(count)}</strong></div>)}</div></>:<p>Remote readback is unavailable; the dated evidence below is not a substitute for a current database connection.</p>}
+   {warehouse?<><p>Latest persistent certificate {warehouse.verifiedAt}. Counts are restricted to reviewed artifacts and are not live feeds or calibrated model results.</p><div className="efops-grid"><div className="efops-stat"><span>Persistently certified records</span><strong>{fmt(warehouse.recordCount)}</strong></div><div className="efops-stat"><span>Records awaiting certification marker</span><strong>{fmt(warehouse.pendingRecordCount)}</strong><small>Excluded from certified totals</small></div></div><div className="efops-grid">{Object.entries(warehouse.counts).map(([kind,count])=><div className="efops-stat" key={kind}><span>{kind.replaceAll('_',' ')}</span><strong>{fmt(count)}</strong></div>)}</div><div className="efops-tablebox"><table><thead><tr><th>Reviewed batch</th><th>Records</th><th>Certification</th><th>Artifact</th></tr></thead><tbody>{warehouse.batches.map(b=><tr key={b.artifact}><td>{b.label}</td><td>{fmt(b.recordCount)}</td><td>{b.status==='CERTIFIED'?'Certified':'Marker pending'}</td><td>{b.artifact}</td></tr>)}</tbody></table></div></>:<p>Remote readback is unavailable; the dated evidence below is not a substitute for a current database connection.</p>}
   </div>
   <div className="efops-panel"><div className="efops-panel-head"><h2>Unified research evidence</h2><span className="efops-pill">DATED SNAPSHOT</span></div>
    <p>Reviewed {r.asOf} · {r.scope}. Dated reference data, not a live market feed.</p>
