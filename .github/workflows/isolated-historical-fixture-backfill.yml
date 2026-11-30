@@ -1,0 +1,43 @@
+name: EdgeForce V279 isolated historical fixture discovery
+on:
+  pull_request:
+    paths:
+      - 'src/lib/intelligence-core/historical-fixture-backfill.mjs'
+      - 'scripts/historical-fixture-backfill.mjs'
+      - 'tests/historical-fixture-backfill.test.mjs'
+      - '.github/workflows/isolated-historical-fixture-backfill.yml'
+permissions:
+  contents: read
+concurrency:
+  group: edgeforce-v279-isolated-historical-discovery
+  cancel-in-progress: true
+jobs:
+  bounded-discovery:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/v279-historical-fixture-backfill'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/historical-fixture-backfill.test.mjs
+      - name: First eight historical source partitions
+        shell: bash
+        run: |
+          set +e
+          node scripts/historical-fixture-backfill.mjs v1 0 > historical-fixture-batch.json
+          code=$?
+          set -e
+          node --input-type=module -e "import fs from 'node:fs';const r=JSON.parse(fs.readFileSync('historical-fixture-batch.json'));console.log(JSON.stringify({through:r.through,totalPartitions:r.totalPartitions,cursor:r.cursor,nextCursor:r.nextCursor,externalRequests:r.externalRequests,discoveredFixtures:r.discoveredFixtures,stopReason:r.stopReason,partitions:r.captures.map(c=>({sport:c.sport,date:c.date,ok:c.ok,reason:c.reason,returnedEvents:c.returnedEvents,discovered:c.fixtures.length,rejected:c.rejected})),playByPlayCaptured:r.playByPlayCaptured,marketHistoryCaptured:r.marketHistoryCaptured,databaseWrites:r.databaseWrites,completeCoverageVerified:r.completeCoverageVerified}));"
+          exit "$code"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v279-historical-fixture-discovery-${{ github.event.pull_request.head.sha }}
+          path: historical-fixture-batch.json
+          if-no-files-found: warn
+          retention-days: 7
