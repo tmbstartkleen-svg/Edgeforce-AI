@@ -112,6 +112,8 @@ export async function runAutomaticSettlement(){
   predictionRunsMatched:feedback.matchedRuns,
   playerPropMatches:playerProps.matched,
   playerPropsSettled:playerProps.settled,
+  playerPropResultsWithheld:playerProps.withheld,
+  playerPropSettlementStatus:playerProps.status,
   externalMlMatched:externalMl.matched,
   externalMlSettled:externalMl.settled,
   shadowMlMatched:shadowMl.matched,

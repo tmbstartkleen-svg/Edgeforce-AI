@@ -1,13 +1,15 @@
+import {normalizeScopedInjuryReports,resolveUniquePlayer,injuryForMarket,type ScopedInjury} from './intelligence-core/scoped-player-injury.mjs';
 import {db} from './db';
 import type {ContextProvenance,Market} from './types';
 import {normalizePlayerName} from './playerWarehouse';
+import {indexParticipation,participationEvidence,type Participation} from './intelligence-core/player-participation-evidence.mjs';
 
 type AnyRow=Record<string,unknown>;
-type GameRow={athleteId:string;sport:string;team:string;eventId:string;minutes?:number;usage?:number;stats:AnyRow};
-type InjuryRow={name:string;team?:string;availability:number;status?:string};
+type GameRow={athleteId:string;sport:string;team:string;eventId:string;minutes?:number;usage?:number;stats:AnyRow;participation?:Participation};
+type InjuryRow=ScopedInjury;
 
 const obj=(v:unknown):AnyRow=>v&&typeof v==='object'&&!Array.isArray(v)?v as AnyRow:{};
-const num=(v:unknown)=>{const n=typeof v==='number'?v:Number(v);return Number.isFinite(n)?n:undefined;};
+const num=(v:unknown)=>{if(typeof v!=='number'&&(typeof v!=='string'||!v.trim()))return undefined;const n=Number(v);return Number.isFinite(n)?n:undefined;};
 const key=(v:string)=>v.toLowerCase().replace(/[^a-z0-9]+/g,'');
 const teamKey=(v:string)=>normalizePlayerName(v);
 const mean=(xs:number[])=>xs.length?xs.reduce((s,x)=>s+x,0)/xs.length:0;
@@ -40,41 +42,19 @@ function statValue(row:GameRow,statKey:string){
  return undefined;
 }
 
-function statusAvailability(status:string){
- const s=status.toLowerCase();
- if(/out|inactive|ir|injured reserve|suspended/.test(s))return 0;
- if(/doubtful/.test(s))return .25;
- if(/questionable|game[- ]?time/.test(s))return .55;
- if(/probable/.test(s))return .85;
- if(/active|available|healthy/.test(s))return 1;
- return .7;
-}
-
-function normalizeInjuries(payload:unknown):InjuryRow[]{
- return arr(payload).map(v=>{
-  const r=obj(v);
-  const nested=obj(r.player||r.athlete);
-  const name=String(r.playerName||r.player_name||r.athleteName||r.athlete_name||nested.name||'').trim();
-  const team=String(r.team||r.teamName||r.team_name||nested.team||'').trim()||undefined;
-  const status=String(r.status||r.injuryStatus||r.injury_status||'').trim()||undefined;
-  const raw=num(r.availability??r.availabilityProbability??r.availability_probability);
-  return {name,team,status,availability:clamp(raw??statusAvailability(status||''),0,1)};
- }).filter(x=>x.name&&x.availability<.95);
-}
-
 export function deriveRedistributionProfiles(rows:GameRow[]){
- const byTeamEvent=new Map<string,GameRow[]>();
- for(const row of rows){
-  if(!row.team||!row.eventId)continue;
-  const k=[row.sport,teamKey(row.team),row.eventId].join('|');
-  const list=byTeamEvent.get(k)||[];list.push(row);byTeamEvent.set(k,list);
- }
+ const participation=indexParticipation(rows.map(row=>({...row,team:teamKey(row.team||'')})));
  const byAthlete=new Map<string,GameRow[]>();
  const athletes=new Map<string,{sport:string;team:string;avgMinutes:number;avgUsage:number}>();
  for(const row of rows){
-  const list=byAthlete.get(row.athleteId)||[];list.push(row);byAthlete.set(row.athleteId,list);
+  if(row.participation!=='PLAYED'||!row.athleteId||!row.sport||!row.team||!row.eventId)continue;
+  if(participation(row.sport,teamKey(row.team),row.eventId,row.athleteId)!=='PLAYED')continue;
+  const list=byAthlete.get(row.athleteId)||[];
+  if(list.some(g=>g.sport===row.sport&&teamKey(g.team)===teamKey(row.team)&&g.eventId===row.eventId))continue;
+  list.push(row);byAthlete.set(row.athleteId,list);
  }
  for(const [athleteId,games] of byAthlete){
+  if(games.some(g=>g.sport!==games[0].sport||teamKey(g.team)!==teamKey(games[0].team)))continue;
   athletes.set(athleteId,{
    sport:games[0]?.sport||'',team:teamKey(games[0]?.team||''),
    avgMinutes:mean(games.map(x=>x.minutes).filter((x):x is number=>x!==undefined)),
@@ -87,14 +67,10 @@ export function deriveRedistributionProfiles(rows:GameRow[]){
   const meta=athletes.get(athleteId); if(!meta)continue;
   const statKeys=[...new Set(games.flatMap(g=>Object.keys(obj(g.stats)).map(key)))];
   const teammateIds=rolePlayers.filter(([id,x])=>id!==athleteId&&x.sport===meta.sport&&x.team===meta.team).map(([id])=>id);
-  const eventPresence=new Map(games.map(g=>{
-   const roster=byTeamEvent.get([g.sport,teamKey(g.team),g.eventId].join('|'))||[];
-   return [g.eventId,new Set(roster.map(x=>x.athleteId))] as const;
-  }));
   for(const absentAthleteId of teammateIds){
    for(const statKey of statKeys){
-    const withRows=games.filter(g=>eventPresence.get(g.eventId)?.has(absentAthleteId)&&statValue(g,statKey)!==undefined);
-    const withoutRows=games.filter(g=>!eventPresence.get(g.eventId)?.has(absentAthleteId)&&statValue(g,statKey)!==undefined);
+    const withRows=games.filter(g=>participation(g.sport,teamKey(g.team),g.eventId,absentAthleteId)==='PLAYED'&&statValue(g,statKey)!==undefined);
+    const withoutRows=games.filter(g=>participation(g.sport,teamKey(g.team),g.eventId,absentAthleteId)==='DNP'&&statValue(g,statKey)!==undefined);
     if(withRows.length<4||withoutRows.length<2)continue;
     const baselineMean=mean(withRows.map(g=>statValue(g,statKey)!).filter(Number.isFinite));
     const absentMean=mean(withoutRows.map(g=>statValue(g,statKey)!).filter(Number.isFinite));
@@ -120,12 +96,12 @@ export async function rebuildLineupRedistributionProfiles(){
  const runId=Number((run as any[])[0]?.id||0);
  const rows=await sql`
   select pgs.athlete_id as "athleteId",a.sport,coalesce(pgs.team,a.team) as team,pgs.event_id as "eventId",
-         pgs.minutes::float as minutes,pgs.usage_rate::float as usage,pgs.stats
+         pgs.minutes::float as minutes,pgs.usage_rate::float as usage,pgs.stats,pgs.raw
   from player_game_stats pgs join athletes a on a.id=pgs.athlete_id
   where pgs.stat_date>now()-interval '730 days' and coalesce(pgs.team,a.team) is not null
   order by pgs.stat_date desc limit 35000
  `;
- const source=(rows as any[]).map(r=>({athleteId:String(r.athleteId),sport:String(r.sport),team:String(r.team),eventId:String(r.eventId),minutes:num(r.minutes),usage:num(r.usage),stats:obj(r.stats)}));
+ const source=(rows as any[]).map(r=>({athleteId:String(r.athleteId),sport:String(r.sport),team:String(r.team),eventId:String(r.eventId),minutes:num(r.minutes),usage:num(r.usage),stats:obj(r.stats),participation:participationEvidence(r.raw,num(r.minutes))}));
  const profiles=deriveRedistributionProfiles(source);
  let written=0,qualified=0;
  for(const p of profiles as any[]){
@@ -136,7 +112,7 @@ export async function rebuildLineupRedistributionProfiles(){
    ) values(
     ${p.athleteId},${p.absentAthleteId},${p.sport},${p.teamKey},${p.statKey},${p.withGames},${p.withoutGames},
     ${p.baselineMean},${p.absentMean},${p.statLift},${p.minutesLift},${p.usageLift},${p.confidence},now(),
-    ${sql.json({lookbackDays:730,minWith:4,minWithout:2})}
+    ${sql.json({lookbackDays:730,minWith:4,minWithout:2,participationEvidenceVersion:'EXPLICIT_V1'})}
    )
    on conflict (athlete_id,absent_athlete_id,sport,stat_key) do update set
     team_key=excluded.team_key,with_games=excluded.with_games,without_games=excluded.without_games,
@@ -155,8 +131,9 @@ export async function rebuildLineupRedistributionProfiles(){
 
 async function latestInjuries(){
  const sql=db(); if(!sql)return [] as InjuryRow[];
- const rows=await sql`select payload from injury_context_snapshots where expires_at>now() order by observed_at desc limit 1`;
- return normalizeInjuries((rows as any[])[0]?.payload);
+ const rows=await sql`select payload,provider_id as "providerId" from injury_context_snapshots where expires_at>now() order by observed_at desc limit 1`;
+ const row=(rows as any[])[0];
+ return normalizeScopedInjuryReports(row?.payload,row?.providerId);
 }
 
 export async function enrichMarketsWithLineupRedistribution(markets:Market[]){
@@ -167,14 +144,12 @@ export async function enrichMarketsWithLineupRedistribution(markets:Market[]){
  if(!injuries.length)return {markets,matched:0,profiles:0,activeAbsences:0};
  const names=[...new Set(candidates.map(x=>normalizePlayerName(x.playerContext!.name)).filter(Boolean))];
  const athletes=await sql`select id,normalized_name as "normalizedName",team,sport from athletes where normalized_name in ${sql(names)}`;
- const byName=new Map((athletes as any[]).map(x=>[String(x.normalizedName),x]));
+ const targetAthletes=athletes as any[];
  const injuredNames=[...new Set(injuries.map(x=>normalizePlayerName(x.name)).filter(Boolean))];
- const injuredAthletes=injuredNames.length?await sql`select id,normalized_name as "normalizedName",team,sport from athletes where normalized_name in ${sql(injuredNames)}`:[];
- const injuryByAthlete=new Map<string,InjuryRow>();
- const injuredByName=new Map(injuries.map(x=>[normalizePlayerName(x.name),x]));
- for(const a of injuredAthletes as any[]){const injury=injuredByName.get(String(a.normalizedName));if(injury)injuryByAthlete.set(String(a.id),injury);}
+ const injuredAthletes=injuredNames.length?await sql`select id,source_id as "sourceId",metadata->>'sourceProviderId' as "sourceProviderId",metadata->>'sourceTeamId' as "sourceTeamId",normalized_name as "normalizedName",team,sport from athletes where normalized_name in ${sql(injuredNames)}`:[];
+ const injuredById=new Map((injuredAthletes as any[]).map(a=>[String(a.id),a]));
  const targetIds=[...new Set((athletes as any[]).map(x=>String(x.id)))];
- const absentIds=[...injuryByAthlete.keys()];
+ const absentIds=[...injuredById.keys()];
  if(!targetIds.length||!absentIds.length)return {markets,matched:0,profiles:0,activeAbsences:injuries.length};
  const profiles=await sql`
   select athlete_id as "athleteId",absent_athlete_id as "absentAthleteId",sport,team_key as "teamKey",stat_key as "statKey",
@@ -182,23 +157,24 @@ export async function enrichMarketsWithLineupRedistribution(markets:Market[]){
          minutes_lift::float as "minutesLift",usage_lift::float as "usageLift",confidence::float as confidence
   from lineup_redistribution_profiles
   where athlete_id in ${sql(targetIds)} and absent_athlete_id in ${sql(absentIds)}
+   and metadata->>'participationEvidenceVersion'='EXPLICIT_V1'
  `;
  const map=new Map<string,any[]>();
  for(const p of profiles as any[]){const k=[p.athleteId,p.sport,p.statKey].join('|');const list=map.get(k)||[];list.push(p);map.set(k,list);}
  let matched=0;
  const enriched=markets.map(m=>{
   const player=m.playerContext; if(!player?.name)return m;
-  const athlete=byName.get(normalizePlayerName(player.name)); if(!athlete)return m;
+  const athlete=resolveUniquePlayer(targetAthletes,{name:player.name,sport:m.sport,team:player.team}); if(!athlete)return m;
   const statKey=statFor(m); if(!statKey)return m;
   const options=(map.get([String(athlete.id),m.sport,statKey].join('|'))||[]).filter(p=>{
-   const injury=injuryByAthlete.get(String(p.absentAthleteId));
+   const injury=injuryForMarket(injuries,injuredById.get(String(p.absentAthleteId)),m);
    return injury&&teamKey(String(athlete.team||player.team||''))===String(p.teamKey)&&injury.availability<.95;
   });
   if(!options.length)return m;
   let stat=0,minutes=0,usage=0,weight=0,absenceSeverity=0;
   const details:any[]=[];
   for(const p of options){
-   const injury=injuryByAthlete.get(String(p.absentAthleteId))!;
+   const injury=injuryForMarket(injuries,injuredById.get(String(p.absentAthleteId)),m); if(!injury)continue;
    const severity=1-injury.availability;
    const w=Number(p.confidence||0)*severity;
    if(w<=0)continue;
@@ -220,12 +196,12 @@ export async function loadLineupRedistributionSummary(){
  const sql=db();
  if(!sql)return {configured:false,totalProfiles:0,qualifiedProfiles:0,pairs:0,top:[]};
  const [counts,top]=await Promise.all([
-  sql`select count(*)::int as "totalProfiles",count(*) filter(where confidence>=.30)::int as "qualifiedProfiles",count(distinct athlete_id||'|'||absent_athlete_id)::int as pairs from lineup_redistribution_profiles`,
+  sql`select count(*)::int as "totalProfiles",count(*) filter(where confidence>=.30)::int as "qualifiedProfiles",count(distinct athlete_id||'|'||absent_athlete_id)::int as pairs from lineup_redistribution_profiles where metadata->>'participationEvidenceVersion'='EXPLICIT_V1'`,
   sql`
    select a.name as "playerName",b.name as "absentPlayer",p.sport,p.stat_key as "statKey",p.with_games as "withGames",p.without_games as "withoutGames",
           p.stat_lift::float as "statLift",p.minutes_lift::float as "minutesLift",p.usage_lift::float as "usageLift",p.confidence::float as confidence
    from lineup_redistribution_profiles p join athletes a on a.id=p.athlete_id join athletes b on b.id=p.absent_athlete_id
-   where p.confidence>=.30 order by abs(p.stat_lift)*p.confidence desc limit 30
+   where p.confidence>=.30 and p.metadata->>'participationEvidenceVersion'='EXPLICIT_V1' order by abs(p.stat_lift)*p.confidence desc limit 30
   `
  ]);
  const c=(counts as any[])[0]||{};

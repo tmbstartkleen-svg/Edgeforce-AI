@@ -1,0 +1,1 @@
+export function reviewPlayerPropSettlement(forecast:unknown,settlement:unknown,options?:{now?:number}):{ok:boolean;reason:string;result:'win'|'loss'|'push'|null;actualValue?:number;illustrativeUnitPnl?:number;brier?:number|null;sourceAuthenticityCertified:false;calibrationEligible:false;executionEligible:false};

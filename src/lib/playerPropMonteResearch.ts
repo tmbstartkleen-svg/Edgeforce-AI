@@ -1,3 +1,4 @@
+import {playerStatValue} from './intelligence-core/combined-player-stats.mjs';
 import type {StatGame} from './playerStatQuestions';
 import {researchPlayerProp} from './playerPropResearch';
 
@@ -24,12 +25,9 @@ export function simulatePlayerPropResearch(games:StatGame[],stat:string,line:num
  const window=options.window??20;
  const research=researchPlayerProp(games,stat,line,options.expectedMinutes,window);
  if(research.status!=='ok'||research.observedMean===null||research.projectedMean===null)return empty('insufficient_data');
- const normalize=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]/g,'');
- const numeric=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)?v:typeof v==='string'&&v.trim()!==''&&Number.isFinite(Number(v))?Number(v):null;
  const values=games.slice(0,window).flatMap(g=>{
-  const found=Object.entries(g.stats||{}).find(([k])=>normalize(k)===normalize(stat));
-  const n=found?numeric(found[1]):null;
-  return n===null?[]:[n];
+  const n=playerStatValue(g.stats,stat);
+  return n===undefined?[]:[n];
  });
  if(values.length<5)return empty('insufficient_data');
  const scale=research.observedMean>0?research.projectedMean/research.observedMean:1;

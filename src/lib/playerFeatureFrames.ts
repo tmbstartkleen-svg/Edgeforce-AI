@@ -1,3 +1,7 @@
+import {playerStatValue,inferCombination} from './intelligence-core/combined-player-stats.mjs';
+import {describePlayerWorkload} from './intelligence-core/player-workload-research.mjs';
+import {finiteStat,rawHistoryEvidence,selectHistoricalGames} from './intelligence-core/recent-player-history.mjs';
+import {resolveUniquePlayer} from './intelligence-core/scoped-player-injury.mjs';
 import {db} from './db';
 import type {ContextProvenance,Market} from './types';
 import {normalizePlayerName} from './playerWarehouse';
@@ -5,6 +9,10 @@ import {normalizePlayerName} from './playerWarehouse';
 type AnyRow=Record<string,unknown>;
 
 export type PlayerFrameGame={
+ eventId:string;
+ source:string;
+ completed:boolean;
+ observedAt?:string;
  statDate:string;
  opponent?:string|null;
  homeAway?:string|null;
@@ -16,7 +24,9 @@ export type PlayerFrameGame={
 
 export type PlayerFrameSignals={
  sampleSize:number;
+ recent3Mean:number;
  recent5Mean:number;
+ recent10Mean:number;
  recent20Mean:number;
  playerForm:number;
  playerVolatility:number;
@@ -28,10 +38,7 @@ export type PlayerFrameSignals={
 };
 
 const obj=(v:unknown):AnyRow=>v&&typeof v==='object'&&!Array.isArray(v)?v as AnyRow:{};
-const num=(v:unknown)=>{
- const n=typeof v==='number'?v:Number(v);
- return Number.isFinite(n)?n:undefined;
-};
+const num=finiteStat;
 const clamp=(n:number,min=-1,max=1)=>Math.max(min,Math.min(max,n));
 const key=(v:string)=>v.toLowerCase().replace(/[^a-z0-9]+/g,'');
 const mean=(xs:number[])=>xs.length?xs.reduce((s,x)=>s+x,0)/xs.length:0;
@@ -44,6 +51,7 @@ const same=(a?:string|null,b?:string|null)=>Boolean(a&&b&&normalizePlayerName(a)
 
 function inferStatKey(m:Market){
  const text=(m.playerContext?.statKey||m.market+' '+m.selection).toLowerCase();
+ const combined=inferCombination(text);if(combined)return combined;
  const aliases:Array<[RegExp,string]>=[
   [/passing\s*yards?/,'passingyards'],[/passing\s*(tds?|touchdowns?)/,'passingtds'],
   [/rushing\s*yards?/,'rushingyards'],[/receiving\s*yards?/,'receivingyards'],
@@ -60,27 +68,23 @@ function inferStatKey(m:Market){
 }
 
 function statValue(game:PlayerFrameGame,statKey:string){
- const stats=obj(game.stats);
- const direct=num(stats[statKey]);
- if(direct!==undefined)return direct;
- for(const [k,v] of Object.entries(stats))if(key(k)===statKey){
-  const n=num(v);
-  if(n!==undefined)return n;
- }
- return undefined;
+ return playerStatValue(game.stats,statKey);
 }
 
 export function derivePlayerFeatureSignals(
  games:PlayerFrameGame[],
  statKey:string,
  currentHomeAway?:string,
- opponent?:string
+ opponent?:string,
+ asOf=Date.now()
 ):PlayerFrameSignals|null{
- const ordered=[...games].sort((a,b)=>new Date(b.statDate).getTime()-new Date(a.statDate).getTime());
+ const ordered=selectHistoricalGames(games,asOf).slice(0,20);
+ const values=(n:number)=>ordered.slice(0,n).map(g=>statValue(g,statKey)).filter((v):v is number=>v!==undefined);
+ const v3=values(3),v5=values(5),v10=values(10),v20=values(20);
+ if(v3.length!==3)return null;
  const usable=ordered.map(g=>({g,v:statValue(g,statKey)})).filter((x):x is {g:PlayerFrameGame;v:number}=>x.v!==undefined);
  if(usable.length<3)return null;
- const v20=usable.slice(0,20).map(x=>x.v);
- const v5=usable.slice(0,5).map(x=>x.v);
+
  const m20=mean(v20),m5=mean(v5),sd20=std(v20);
  const scale=Math.max(sd20,Math.abs(m20)*.12,1);
  const venue=currentHomeAway?usable.filter(x=>String(x.g.homeAway||'').toLowerCase().startsWith(currentHomeAway.toLowerCase().slice(0,1))).map(x=>x.v):[];
@@ -92,7 +96,9 @@ export function derivePlayerFeatureSignals(
  const continuity=recentTeams.length&&currentTeam?recentTeams.filter(x=>x===currentTeam).length/recentTeams.length:0;
  return {
   sampleSize:v20.length,
+  recent3Mean:mean(v3),
   recent5Mean:m5,
+  recent10Mean:mean(v10),
   recent20Mean:m20,
   playerForm:clamp((m5-m20)/scale),
   playerVolatility:clamp(sd20/Math.max(Math.abs(m20),1),0,1),
@@ -125,7 +131,7 @@ export async function enrichMarketsWithPlayerFeatureFrames(markets:Market[]){
 
  const ids=(athletes as any[]).map(x=>String(x.id));
  const rows=await sql`
-  select athlete_id as "athleteId",stat_date as "statDate",opponent,home_away as "homeAway",team,
+  select athlete_id as "athleteId",event_id as "eventId",source,raw,stat_date as "statDate",opponent,home_away as "homeAway",team,
          minutes,usage_rate as "usageRate",stats
   from player_game_stats
   where athlete_id in ${sql(ids)}
@@ -136,25 +142,29 @@ export async function enrichMarketsWithPlayerFeatureFrames(markets:Market[]){
  for(const row of rows as any[]){
   const list=byAthlete.get(String(row.athleteId))||[];
   list.push({
+   eventId:row.eventId,source:row.source,...rawHistoryEvidence(row.raw,row.eventId),
    statDate:new Date(row.statDate).toISOString(),opponent:row.opponent,homeAway:row.homeAway,team:row.team,
    minutes:num(row.minutes),usageRate:num(row.usageRate),stats:obj(row.stats)
   });
   byAthlete.set(String(row.athleteId),list);
  }
- const byName=new Map((athletes as any[]).map(x=>[String(x.normalizedName),x]));
+ const targetAthletes=athletes as any[];
  const frames:Array<Record<string,unknown>>=[];
  let matched=0;
 
  const enriched=markets.map(m=>{
   const player=m.playerContext;
   if(!player?.name)return m;
-  const athlete=byName.get(normalizePlayerName(player.name));
+  const athlete=resolveUniquePlayer(targetAthletes,{name:player.name,sport:m.sport,team:player.team});
   if(!athlete)return m;
   const statKey=inferStatKey(m);
   if(!statKey)return m;
   const games=byAthlete.get(String(athlete.id))||[];
   const matchup=currentMatchup(m,player.team||athlete.team);
-  const signals=derivePlayerFeatureSignals(games,statKey,matchup.homeAway,matchup.opponent);
+  const start=Date.parse(m.startTime);if(!Number.isFinite(start))return m;
+  const teamGames=games.filter(g=>same(g.team,player.team)),asOf=Math.min(Date.now(),start);
+  const signals=derivePlayerFeatureSignals(teamGames,statKey,matchup.homeAway,matchup.opponent,asOf);
+  const workload=describePlayerWorkload(teamGames,statKey,asOf);
   if(!signals)return m;
 
   const sportFeatures={...(m.sportFeatures||{}),...signals};
@@ -167,7 +177,7 @@ export async function enrichMarketsWithPlayerFeatureFrames(markets:Market[]){
     observedAt:new Date().toISOString(),
     confidence:.72+.24*signals.playerSampleConfidence,
     status:'CACHED',
-    detail:{athleteId:String(athlete.id),sampleSize:signals.sampleSize,opponent:matchup.opponent,homeAway:matchup.homeAway}
+    detail:{athleteId:String(athlete.id),sampleSize:signals.sampleSize,opponent:matchup.opponent,homeAway:matchup.homeAway,workload}
    }
   ];
   const frame={
@@ -185,7 +195,7 @@ export async function enrichMarketsWithPlayerFeatureFrames(markets:Market[]){
   };
  });
 
- return {markets:enriched,matched,players:byName.size,frames};
+ return {markets:enriched,matched,players:targetAthletes.length,frames};
 }
 
 export async function recordPlayerFeatureFrames(markets:Market[]){
