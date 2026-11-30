@@ -1,0 +1,100 @@
+name: EdgeForce operational action evidence expansion
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/operational-action-evidence-expansion.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-operational-action-expansion
+  cancel-in-progress: false
+jobs:
+  action-expansion:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'ops/2026-action-evidence-expansion'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/resumable-fixture-manifest.test.mjs tests/basketball-action-probe.test.mjs
+      - name: Verify exact prior fixture and action checkpoints
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for id in 15360889401 15359074886; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" > "$id.json"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$id.zip"
+          done
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          expected=[
+            (15360889401,46389143276,'495ca51300a2132d2b9679ca403a2e546892610a','7961586c84f4d41c3e8e2db3a0933c623939d07a7e79ada397c02177dd7f6ef0','fixture-checkpoint.json',{'fixture-checkpoint.json','fixture-summary.json'}),
+            (15359074886,46384549012,'fbf6041d0ff4382d9bdd5f59532010223feebd3c','1120b81818e31cdfd707e75b9676ada3c9d6e15c63158e229a7f81cca6ee59c8','basketball-action-evidence.json',{'basketball-action-evidence.json'})]
+          for ident,run,head,digest,name,members in expected:
+              m=json.loads(pathlib.Path(f'{ident}.json').read_text())
+              p=pathlib.Path(f'{ident}.zip')
+              assert m['id']==ident and m['workflow_run']['id']==run and m['workflow_run']['head_sha']==head and not m['expired']
+              assert p.stat().st_size<2*1024*1024 and m['digest']=='sha256:'+digest and hashlib.sha256(p.read_bytes()).hexdigest()==digest
+              with zipfile.ZipFile(p) as z:
+                  assert set(z.namelist())==members and len(z.namelist())==len(members) and z.getinfo(name).file_size<=8*1024*1024
+                  pathlib.Path(name).write_bytes(z.read(name))
+          PY
+      - name: Collect up to eight additional completed basketball fixtures
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {createHash} from 'node:crypto';
+          import {validateManifest,summarizeManifest} from './src/lib/intelligence-core/resumable-fixture-manifest.mjs';
+          import {captureBasketballActions} from './src/lib/intelligence-core/basketball-action-probe.mjs';
+          const read=p=>JSON.parse(fs.readFileSync(p));
+          const manifest=read('fixture-checkpoint.json'), prior=read('basketball-action-evidence.json');
+          const profile=summarizeManifest(manifest), latest=validateManifest(manifest);
+          if(profile.distinctFixtureReferences!==428||profile.attemptedPartitions!==112||profile.identityConflictCount!==0)throw Error('Unexpected fixture checkpoint');
+          if(prior.schema!=='V280_BASKETBALL_ACTION_PROBE_V1'||prior.results.length!==4||prior.successfulFixtures!==4||prior.observedActions!==1820||prior.executionEligible!==false)throw Error('Unexpected action checkpoint');
+          const seen=new Set(prior.results.map(g=>g.sport+':'+g.eventId)),candidates=[];
+          const pools={nba:[],ncaab:[],wnba:[]};
+          for(const a of latest.values())for(const f of a.capture.fixtures){
+            const k=f.sport+':'+f.providerEventId;
+            if(!Object.hasOwn(pools,f.sport)||seen.has(k)||f.providerReportsCompleted!==true||f.providerStatus!=='STATUS_FINAL')continue;
+            seen.add(k);pools[f.sport].push(f);
+          }
+          for(const pool of Object.values(pools))pool.sort((a,b)=>a.startAt.localeCompare(b.startAt)||a.providerEventId.localeCompare(b.providerEventId));
+          for(let i=0;i<4;i++)for(const sport of ['nba','ncaab'])if(pools[sport][i])candidates.push(pools[sport][i]);
+          for(const f of pools.wnba)if(candidates.length<8)candidates.push(f);
+          const attempts=[],results=[...prior.results];
+          let requests=0,stopReason=null;
+          function checkpoint(){
+            const summary={schema:'EDGEFORCE_OPERATIONAL_ACTION_EXPANSION_V1',fixtureReferences:profile.distinctFixtureReferences,selectedNewGames:candidates.length,attemptedNewGames:attempts.length,successfulNewGames:attempts.filter(g=>g.ok&&g.finalScoreReconciles).length,independentActionFixtures:results.length,observedActions:results.reduce((n,g)=>n+g.actions.length,0),observedMinuteBuckets:results.reduce((n,g)=>n+g.observedMinuteBuckets,0),playerReferenceActions:results.reduce((n,g)=>n+g.playerReferenceActions,0),wallClockActions:results.reduce((n,g)=>n+g.wallClockActions,0),playerStatDeltas:0,marketHistoryCaptured:0,requests,stopReason,completeCoverageVerified:false,calibrationEligible:false,executionEligible:false,paidOddsApiRequests:0,databaseWrites:0};
+            const payload=JSON.stringify({schema:'EDGEFORCE_CUMULATIVE_ACTION_REFERENCE_V1',summary,results,attempts},null,2);
+            fs.writeFileSync('action-checkpoint.tmp',payload);fs.renameSync('action-checkpoint.tmp','action-checkpoint.json');
+            fs.writeFileSync('action-summary.json',JSON.stringify({...summary,checkpointSha256:createHash('sha256').update(payload).digest('hex')},null,2));
+            return summary;
+          }
+          checkpoint();
+          for(const f of candidates){
+            const g=await captureBasketballActions({fixture:f});
+            requests+=g.externalRequests??0;
+            attempts.push({sport:f.sport,eventId:f.providerEventId,ok:g.ok,reason:g.reason,finalScoreReconciles:g.finalScoreReconciles===true,observedActions:g.actions.length,rawResponseSha256:g.rawResponseSha256??null});
+            if(g.ok&&g.finalScoreReconciles===true)results.push(g);
+            if(['HTTP_429','HTTP_401','HTTP_403','CAPTURE_FAILED'].includes(g.reason))stopReason=g.reason;
+            checkpoint();
+            if(stopReason)break;
+          }
+          console.log(JSON.stringify(checkpoint()));
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: edgeforce-operational-action-checkpoint-${{ github.event.pull_request.head.sha }}
+          path: |
+            action-checkpoint.json
+            action-summary.json
+          if-no-files-found: warn
+          retention-days: 30
