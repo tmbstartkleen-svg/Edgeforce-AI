@@ -67,7 +67,7 @@
     "test:market-identity": "node --test tests/market-identity-and-movement.test.mjs tests/soccer-market-identity-join.test.mjs",
     "test:d1-opportunities": "node --test tests/d1-sportsbook-opportunities.test.mjs",
     "test:prediction-arbs": "node --test tests/prediction-arbitrage-calculator.test.mjs",
-    "test:prediction-discovery": "node --test tests/prediction-public-catalog.test.mjs",
+    "test:prediction-discovery": "node --test tests/prediction-public-catalog.test.mjs tests/prediction-observation-evidence.test.mjs",
     "test:prediction-orderbooks": "node --test tests/prediction-orderbook-review.test.mjs",
     "test:prediction-watch-ledger": "node --test tests/prediction-watch-ledger.test.mjs",
     "test:prediction-release": "node --test tests/prediction-watch-production-release.test.mjs",

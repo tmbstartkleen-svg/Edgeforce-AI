@@ -1,0 +1,33 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';
+import {observedProbability,observedIdentity,observedTimestamp,referenceBook,explicitBinaryPrices} from '../src/lib/intelligence-core/prediction-observation-evidence.mjs';
+test('rejects missing, coerced and out-of-range price observations',()=>{
+ for(const x of [null,undefined,'',false,true,NaN,Infinity,-.1,1.1,50,'50','not a price'])assert.equal(observedProbability(x),undefined);
+ assert.equal(observedProbability('0.45'),.45);assert.equal(observedProbability(0),0);assert.equal(observedProbability(1),1);
+});
+test('requires real source identity and timezone-bearing timestamps',()=>{
+ for(const x of [null,undefined,' ',12])assert.equal(observedIdentity(x),undefined);
+ assert.equal(observedIdentity('abc-123'),'abc-123');
+ assert.equal(observedTimestamp('2026-11-29T12:00:00'),undefined);
+ assert.equal(observedTimestamp('2026-11-29T12:00:00Z'),'2026-11-29T12:00:00Z');
+});
+test('binary outcome labels determine price ordering, with no invented complement',()=>{
+ assert.deepEqual(explicitBinaryPrices('["No","Yes"]','["0.43","0.54"]'),{yes:.54,no:.43});
+ for(const [outcomes,prices] of [[['Home','Away'],[.4,.6]],[['Yes','No','Draw'],[.4,.4,.2]],[['Yes','No'],[.4]],[['Yes','No'],[.4,null]],[['Yes','Yes'],[.4,.6]]])assert.equal(explicitBinaryPrices(outcomes,prices),null);
+});
+test('crossed or missing books cannot become synthetic executable quotes',()=>{
+ assert.deepEqual(referenceBook(.7,.3),{bid:undefined,ask:undefined});
+ assert.deepEqual(referenceBook(undefined,.5),{bid:undefined,ask:.5});
+ assert.deepEqual(referenceBook(.4,.5),{bid:.4,ask:.5});
+});
+test('provider adapters consume strict evidence; title matching stays heuristic',()=>{
+ const read=p=>readFileSync(new URL('../'+p,import.meta.url),'utf8');
+ const config=read('src/lib/predictionMarkets.ts'),poly=read('src/lib/providers/polymarket.ts'),kalshi=read('src/lib/providers/kalshi.ts'),flow=read('src/lib/predictionFlow.ts');
+ assert.match(config,/if\(!id\|\|!title\|\|yes===undefined\|\|no===undefined\)return \[\]/);
+ assert.match(config,/sourceObservedAt:observedTimestamp\(/);
+ assert.match(poly,/explicitBinaryPrices\(row.outcomes,row.outcomePrices\)/);
+ assert.doesNotMatch(poly,/polymarket-\$\{index\}/);
+ assert.match(kalshi,/noProbabilityKind:'IMPLIED_COMPLEMENT'/);
+ assert.doesNotMatch(kalshi,/kalshi-\$\{index\}/);
+ assert.match(flow,/matchQuality:'HEURISTIC'/);
+ assert.doesNotMatch(flow,/matchQuality:bestSim/);
+});
