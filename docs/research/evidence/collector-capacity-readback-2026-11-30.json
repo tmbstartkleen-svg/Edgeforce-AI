@@ -1,0 +1,44 @@
+{
+  "schema": "EDGEFORCE_COLLECTOR_CAPACITY_READBACK_V1",
+  "utcDay": "2026-11-30",
+  "collector": "marketflow-history-collector",
+  "source": "deployed V37 collector and direct read-only D1 aggregate of v37_run_meter",
+  "counts": {
+    "collectedRuns": 43,
+    "noValidQuotesRuns": 1,
+    "successfulQuoteRows": 258,
+    "otherQuoteRows": 3,
+    "partialMeteredRowsRead": 4235,
+    "maxMeteredRowsPerRun": 97,
+    "unmeasuredFirstCallsRecorded": 0,
+    "lastSuccessfulFinishUtc": "2026-11-30T10:45:29.142Z"
+  },
+  "auditQuery": {
+    "rowsRead": 88,
+    "rowsWritten": 0,
+    "changedDb": false
+  },
+  "configuration": {
+    "pilotCronVerified": "*/30 * * * *",
+    "collectorCron": "*/5 * * * *",
+    "collectorNonmatchIntervalMinutes": 15,
+    "softPartialDailyReadBudget": 1200000,
+    "perRunReadTripwire": 15000
+  },
+  "accountBillingUsage": {
+    "verified": false,
+    "httpStatus": 403,
+    "requiredScope": "billing:read"
+  },
+  "limitations": [
+    "Meter covers only selected collector database calls, not account-level reads or Workers request counts.",
+    "Quote rows are not independent observations, fills, calibrated forecasts or independently verified exchange quotes.",
+    "No live authenticated exchange test performed.",
+    "No current quota balance verified."
+  ],
+  "changes": {
+    "production": false,
+    "collectorSchedule": false,
+    "databaseWrites": 0
+  }
+}
