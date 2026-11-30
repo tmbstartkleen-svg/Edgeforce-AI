@@ -54,7 +54,7 @@ test('college football, college basketball and WNBA are independently scoped and
   const x=sportCase(sport),r=run(x);
   assert.equal(r.status,'SCORE_HISTORY_RESEARCH_ONLY',sport);
   assert.equal(r.frequencies.draw.hits,0);
-  assert.equal(r.modelId,'weighted-observed-score-pairs-v2');
+  assert.equal(r.modelId,'weighted-observed-score-pairs-v3');
   assert.equal(r.calibrated,false);
   assert.equal(run({...x,history:x.history.map(h=>({...h,awayScore:h.homeScore}))}).reason,'INSUFFICIENT_SCORE_HISTORY');
  }
@@ -68,4 +68,46 @@ test('intact observed football score pairs cannot generate unsupported totals or
  assert.equal(r.frequencies.totalPush.hits,0);
  assert.ok(r.projectedHomeScore>=24&&r.projectedHomeScore<=27);
  assert.ok(r.coverage.effectiveScorePairs>=10);
+});
+
+function scopedCase(sport,leagueId,scope,extra={},scores=[[4,2],[3,1]]){
+ const target={...fixture,sport,leagueId,scope,...extra};
+ const rows=history.map((r,i)=>({...r,sport,leagueId,scope,...extra,homeScore:scores[i%2][0],awayScore:scores[i%2][1]}));
+ return {...input,fixture:target,history:rows,totalLine:4.5,homeSpread:-1.5};
+}
+test('MLB requires explicit nine-inning scope and excludes shortened or wrong-phase history',()=>{
+ const x=scopedCase('mlb','mlb','FULL_GAME_INCLUDING_EXTRA_INNINGS',{seasonType:'REGULAR',scheduledInnings:9,shortened:false});
+ const r=run(x);
+ assert.equal(r.status,'SCORE_HISTORY_RESEARCH_ONLY');assert.equal(r.frequencies.draw.hits,0);assert.equal(r.scheduledInnings,9);
+ assert.equal(run({...x,fixture:{...x.fixture,scheduledInnings:7}}).reason,'NINE_INNING_FIXTURE_REQUIRED');
+ assert.equal(run({...x,history:x.history.map(h=>({...h,shortened:true}))}).reason,'INSUFFICIENT_SCORE_HISTORY');
+ assert.equal(run({...x,history:x.history.map(h=>({...h,shortened:undefined}))}).reason,'INSUFFICIENT_SCORE_HISTORY');
+ assert.equal(run({...x,history:x.history.map(h=>({...h,seasonType:'POSTSEASON'}))}).reason,'INSUFFICIENT_SCORE_HISTORY');
+ assert.equal(r.venueSettlementVerified,false);
+});
+test('NHL regulation and final scoreboard score distributions cannot mix',()=>{
+ const regulation=scopedCase('nhl','nhl','REGULATION_60_MINUTES',{seasonType:'REGULAR'},[[2,2],[1,1]]);
+ const r=run(regulation);assert.equal(r.status,'SCORE_HISTORY_RESEARCH_ONLY');assert.equal(r.frequencies.draw.hits,10000);assert.equal(r.tieMeaning,'REGULATION_HOCKEY_DRAW');
+ const final=scopedCase('nhl','nhl','FINAL_SCORE_INCLUDING_OVERTIME_AND_SHOOTOUT_AWARD',{seasonType:'REGULAR'},[[3,2],[1,2]]);
+ assert.equal(run(final).frequencies.draw.hits,0);
+ assert.equal(run({...final,history:regulation.history}).reason,'INSUFFICIENT_SCORE_HISTORY');
+ assert.equal(run({...final,fixture:{...final.fixture,scope:'FULL_GAME_INCLUDING_OVERTIME'}}).status,'BLOCKED');
+ const postReg={...regulation,fixture:{...regulation.fixture,seasonType:'POSTSEASON'},history:regulation.history.map(r=>({...r,seasonType:'POSTSEASON'}))};
+ assert.equal(run(postReg).frequencies.draw.hits,10000);
+});
+test('five additional soccer league lanes require their own league history',()=>{
+ const lanes=[['soccer-laliga','esp.1'],['soccer-bundesliga','ger.1'],['soccer-serie-a','ita.1'],['soccer-ligue-1','fra.1'],['soccer-mls','usa.1']];
+ for(const [sport,leagueId] of lanes){
+  const x=scopedCase(sport,leagueId,'REGULATION_INCLUDING_STOPPAGE',{},[[1,1],[2,0]]);
+  const r=run(x);assert.equal(r.status,'SCORE_HISTORY_RESEARCH_ONLY',sport);
+  assert.equal(r.frequencies.homeWin.hits+r.frequencies.draw.hits+r.frequencies.awayWin.hits,10000);
+  assert.equal(run({...x,fixture:{...x.fixture,leagueId:'wrong'}}).reason,'LEAGUE_ID_MISMATCH');
+  assert.equal(run({...x,history:x.history.map(r=>({...r,leagueId:'eng.1'}))}).reason,'INSUFFICIENT_SCORE_HISTORY');
+ }
+});
+test('quarter lines are not silently treated as binary whole/half lines',()=>{
+ const x=scopedCase('soccer-laliga','esp.1','REGULATION_INCLUDING_STOPPAGE',{},[[1,1],[2,0]]);
+ assert.equal(run({...x,totalLine:2.25}).reason,'UNSUPPORTED_SPLIT_LINE');
+ assert.equal(run({...x,homeSpread:-0.75}).reason,'UNSUPPORTED_SPLIT_LINE');
+ assert.equal(run({...x,totalLine:2,homeSpread:0}).status,'SCORE_HISTORY_RESEARCH_ONLY');
 });
