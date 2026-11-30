@@ -1,21 +1,37 @@
 /** Score-only research baseline. No odds, market probabilities or market movement inputs. */
 import {observedTimestamp} from './prediction-observation-evidence.mjs';
 const FULL='FULL_GAME_INCLUDING_OVERTIME';
+const SOCCER=Object.freeze({scope:'REGULATION_INCLUDING_STOPPAGE',maxScore:25,totalScale:1.8,marginScale:1.8,ties:true});
+const NHL_FINAL='FINAL_SCORE_INCLUDING_OVERTIME_AND_SHOOTOUT_AWARD';
+const NHL_REG='REGULATION_60_MINUTES';
 const SPORT=Object.freeze({
  nba:{scope:FULL,maxScore:250,totalScale:20,marginScale:15,ties:false},
  ncaab:{scope:FULL,maxScore:200,totalScale:16,marginScale:14,ties:false},
  wnba:{scope:FULL,maxScore:200,totalScale:16,marginScale:13,ties:false},
  nfl:{scope:FULL,maxScore:100,totalScale:14,marginScale:13,ties:true,seasonTypeRequired:true},
  ncaaf:{scope:FULL,maxScore:150,totalScale:18,marginScale:17,ties:false},
- 'soccer-epl':{scope:'REGULATION_INCLUDING_STOPPAGE',maxScore:25,totalScale:1.8,marginScale:1.8,ties:true}
+ mlb:{scope:'FULL_GAME_INCLUDING_EXTRA_INNINGS',maxScore:50,totalScale:4,marginScale:4,ties:false,nineInningsRequired:true,seasonTypeRequired:true},
+ nhl:{scope:NHL_FINAL,maxScore:25,totalScale:2.5,marginScale:2.3,ties:false,seasonTypeRequired:true},
+ 'soccer-epl':{...SOCCER},
+ 'soccer-laliga':{...SOCCER,leagueId:'esp.1'},
+ 'soccer-bundesliga':{...SOCCER,leagueId:'ger.1'},
+ 'soccer-serie-a':{...SOCCER,leagueId:'ita.1'},
+ 'soccer-ligue-1':{...SOCCER,leagueId:'fra.1'},
+ 'soccer-mls':{...SOCCER,leagueId:'usa.1'}
 });
-const allowsTie=(spec,fixture)=>spec.ties&&(!spec.seasonTypeRequired||fixture.seasonType==='REGULAR');
+function sportSpec(fixture){
+ if(!fixture||!Object.hasOwn(SPORT,fixture.sport))return null;
+ const spec=SPORT[fixture.sport];
+ if(fixture.sport==='nhl'&&fixture.scope===NHL_REG)return {...spec,scope:NHL_REG,ties:true};
+ return spec;
+}
+const allowsTie=(spec,fixture)=>spec.ties&&(fixture.sport!=='nfl'||fixture.seasonType==='REGULAR');
 const id=x=>typeof x==='string'&&x.trim()===x&&x.length>0;
 const time=x=>observedTimestamp(x)?Date.parse(x):NaN;
 const hash=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const mean=xs=>xs.reduce((a,b)=>a+b,0)/xs.length;
 const score=(v,max)=>Number.isSafeInteger(v)&&v>=0&&v<=max;
-const key=r=>JSON.stringify([r.startAt,r.completedAt,r.homeId,r.awayId,r.homeScore,r.awayScore,r.scope,r.neutralSite,r.seasonType??null,r.evidenceSha256]);
+const key=r=>JSON.stringify([r.startAt,r.completedAt,r.homeId,r.awayId,r.homeScore,r.awayScore,r.scope,r.neutralSite,r.seasonType??null,r.scheduledInnings??null,r.shortened??null,r.evidenceSha256]);
 function random(seed){
  let state=seed>>>0;
  return ()=>{state^=state<<13;state^=state>>>17;state^=state<<5;return (state>>>0)/4294967296;};
@@ -26,16 +42,20 @@ function interval(hits,n){
 }
 export function runIndependentScoreResearch({fixture,history,asOf,seed=1,trials=10000,totalLine,homeSpread}={}){
  const blocked=(reason,detail={})=>({status:'BLOCKED',reason,...detail,modelProbability:null,calibrated:false,sourceAuthenticityCertified:false,approvedForBetting:false});
- const spec=Object.hasOwn(SPORT,fixture?.sport)?SPORT[fixture.sport]:null,cutoff=time(asOf),start=time(fixture?.startAt);
+ const spec=sportSpec(fixture),cutoff=time(asOf),start=time(fixture?.startAt);
  if(!spec||!fixture||![fixture.providerId,fixture.leagueId,fixture.eventId,fixture.homeId,fixture.awayId].every(id)||fixture.homeId===fixture.awayId||fixture.neutralSite!==false||fixture.scope!==spec.scope||!Number.isFinite(cutoff)||!Number.isFinite(start)||cutoff>=start)return blocked('INVALID_FIXTURE_OR_CUTOFF');
- if(spec.seasonTypeRequired&&!['REGULAR','POSTSEASON'].includes(fixture.seasonType))return blocked('NFL_SEASON_TYPE_REQUIRED');
+ if(spec.leagueId&&fixture.leagueId!==spec.leagueId)return blocked('LEAGUE_ID_MISMATCH');
+ if(spec.seasonTypeRequired&&!['REGULAR','POSTSEASON'].includes(fixture.seasonType))return blocked(fixture.sport==='nfl'?'NFL_SEASON_TYPE_REQUIRED':'SEASON_TYPE_REQUIRED');
+ if(spec.nineInningsRequired&&fixture.scheduledInnings!==9)return blocked('NINE_INNING_FIXTURE_REQUIRED');
  if(!Number.isSafeInteger(seed)||seed<1||seed>4294967295||![1000,10000,100000].includes(trials)||!Array.isArray(history)||history.length>10000)return blocked('INVALID_RESEARCH_CONFIGURATION');
  if(totalLine!==undefined&&(!Number.isFinite(totalLine)||totalLine<0||totalLine>spec.maxScore*2))return blocked('INVALID_TOTAL_LINE');
  if(homeSpread!==undefined&&(!Number.isFinite(homeSpread)||Math.abs(homeSpread)>spec.maxScore))return blocked('INVALID_SPREAD_LINE');
+ // Quarter-goal/Asian split lines require a separate partial win/loss payout engine.
+ if([totalLine,homeSpread].some(line=>line!==undefined&&!Number.isInteger(line*2)))return blocked('UNSUPPORTED_SPLIT_LINE');
  const valid=new Map(),conflict=new Set();let rejected=0,duplicates=0;
  for(const r of history){
   const s=time(r?.startAt),c=time(r?.completedAt),o=time(r?.observedAt);
-  if(!r||r.providerId!==fixture.providerId||r.sport!==fixture.sport||r.leagueId!==fixture.leagueId||r.scope!==spec.scope||!id(r.eventId)||r.eventId===fixture.eventId||!id(r.homeId)||!id(r.awayId)||r.homeId===r.awayId||r.neutralSite!==false||r.completed!==true||!hash(r.evidenceSha256)||![s,c,o].every(Number.isFinite)||!(s<c&&c<=o&&o<=cutoff)||!score(r.homeScore,spec.maxScore)||!score(r.awayScore,spec.maxScore)||(spec.seasonTypeRequired&&r.seasonType!==fixture.seasonType)||(!allowsTie(spec,fixture)&&r.homeScore===r.awayScore)){rejected++;continue;}
+  if(!r||r.providerId!==fixture.providerId||r.sport!==fixture.sport||r.leagueId!==fixture.leagueId||r.scope!==spec.scope||!id(r.eventId)||r.eventId===fixture.eventId||!id(r.homeId)||!id(r.awayId)||r.homeId===r.awayId||r.neutralSite!==false||r.completed!==true||!hash(r.evidenceSha256)||![s,c,o].every(Number.isFinite)||!(s<c&&c<=o&&o<=cutoff)||!score(r.homeScore,spec.maxScore)||!score(r.awayScore,spec.maxScore)||(spec.seasonTypeRequired&&r.seasonType!==fixture.seasonType)||(spec.nineInningsRequired&&(r.scheduledInnings!==9||r.shortened!==false))||(!allowsTie(spec,fixture)&&r.homeScore===r.awayScore)){rejected++;continue;}
   const previous=valid.get(r.eventId);
   if(previous){duplicates++;if(key(previous)!==key(r))conflict.add(r.eventId);continue;}
   valid.set(r.eventId,r);
@@ -75,5 +95,5 @@ export function runIndependentScoreResearch({fixture,history,asOf,seed=1,trials=
   if(homeSpread!==undefined)counts[h-a+homeSpread>0?'homeCover':h-a+homeSpread<0?'awayCover':'spreadPush']++;
  }
  const frequencies=Object.fromEntries(Object.entries(counts).filter(([k])=>!(['over','under','totalPush'].includes(k)&&totalLine===undefined)&&!(['homeCover','awayCover','spreadPush'].includes(k)&&homeSpread===undefined)).map(([k,v])=>[k,{hits:v,...interval(v,trials)}]));
- return {status:'SCORE_HISTORY_RESEARCH_ONLY',modelId:'weighted-observed-score-pairs-v2',sport:fixture.sport,eventId:fixture.eventId,scope:spec.scope,seasonType:spec.seasonTypeRequired?fixture.seasonType:null,asOf,seed,completedTrials:trials,coverage:{...coverage,effectiveScorePairs},targetScoreMeans:{home:homeMean,away:awayMean},kernelScales:{total:spec.totalScale,margin:spec.marginScale},trainingEventIds:games.map(r=>r.eventId),projectedHomeScore:sumHome/trials,projectedAwayScore:sumAway/trials,projectedTotal:(sumHome+sumAway)/trials,projectedHomeMargin:(sumHome-sumAway)/trials,totalLine:totalLine??null,homeSpread:homeSpread??null,frequencies,tieMeaning:!allowsTie(spec,fixture)?'FINAL_TIE_NOT_PERMITTED':fixture.sport==='nfl'?'REGULAR_SEASON_TIE_SETTLEMENT_RULE_REQUIRED':'REGULATION_DRAW',marketPricesUsed:false,modelProbability:null,calibrated:false,sourceAuthenticityCertified:false,approvedForBetting:false};
+ return {status:'SCORE_HISTORY_RESEARCH_ONLY',modelId:'weighted-observed-score-pairs-v3',sport:fixture.sport,eventId:fixture.eventId,scope:spec.scope,seasonType:spec.seasonTypeRequired?fixture.seasonType:null,scheduledInnings:spec.nineInningsRequired?fixture.scheduledInnings:null,venueSettlementVerified:false,asOf,seed,completedTrials:trials,coverage:{...coverage,effectiveScorePairs},targetScoreMeans:{home:homeMean,away:awayMean},kernelScales:{total:spec.totalScale,margin:spec.marginScale},trainingEventIds:games.map(r=>r.eventId),projectedHomeScore:sumHome/trials,projectedAwayScore:sumAway/trials,projectedTotal:(sumHome+sumAway)/trials,projectedHomeMargin:(sumHome-sumAway)/trials,totalLine:totalLine??null,homeSpread:homeSpread??null,frequencies,tieMeaning:!allowsTie(spec,fixture)?'FINAL_TIE_NOT_PERMITTED':fixture.sport==='nfl'?'REGULAR_SEASON_TIE_SETTLEMENT_RULE_REQUIRED':fixture.sport==='nhl'?'REGULATION_HOCKEY_DRAW':'REGULATION_DRAW',marketPricesUsed:false,modelProbability:null,calibrated:false,sourceAuthenticityCertified:false,approvedForBetting:false};
 }
