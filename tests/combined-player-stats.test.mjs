@@ -34,3 +34,14 @@ test('research, empirical bootstrap and hit rate share the same resolver',()=>{
  assert.match(read('playerFeatureFrames.ts'),/inferCombination\(text\)/);
  assert.match(read('playerWarehouse.ts'),/addDerivedCombinations\(row.stats\)/);
 });
+
+test('combination parser accepts all six PRA orders and Oxford comma without matching unrelated words',()=>{
+ for(const q of ['points + rebounds + assists','points and assists and rebounds','rebounds / points / assists','rebounds & assists & points','assists, points, and rebounds','assists, rebounds, points']){
+  assert.equal(inferCombination('Average '+q+' last 10 games?'),'pra',q);
+ }
+ assert.equal(inferCombination('Average points last 10 games against the rebounds leader?'),undefined);
+ assert.equal(inferCombination('blocks + steals over 2.5'),'stealsblocks');
+ assert.equal(playerStatValue({points:20},'constructor'),undefined);
+ assert.equal(playerStatValue({points:20},''),undefined);
+ assert.equal(playerStatValue('invalid','points'),undefined);
+});

@@ -15,14 +15,16 @@ export function inferCombination(text){
  const explicit=canonicalCombination(s);if(explicit)return explicit;
  if(/\bpra\b/.test(s))return 'pra';
  // Match contiguous component expressions, not unrelated words elsewhere in a question.
- const sep=String.raw'\s*(?:\+|&|\/|,|\band\b)\s*';
- const p=String.raw'\b(?:points|pts)\b',r=String.raw'\b(?:rebounds|reb)\b',a=String.raw'\b(?:assists|ast)\b',st=String.raw'\b(?:steals|stl)\b',b=String.raw'\b(?:blocks|blk)\b';
- if(new RegExp(p+sep+r+sep+a).test(s)||new RegExp(p+sep+a+sep+r).test(s))return 'pra';
+ const sep=/\s*(?:,\s*(?:and\b)?|\+|&|\/|\band\b)\s*/.source;
+ const p=/\b(?:points|pts)\b/.source,r=/\b(?:rebounds|reb)\b/.source,a=/\b(?:assists|ast)\b/.source,st=/\b(?:steals|stl)\b/.source,b=/\b(?:blocks|blk)\b/.source;
+ const triple=[[p,r,a],[p,a,r],[r,p,a],[r,a,p],[a,p,r],[a,r,p]];
+ if(triple.some(parts=>new RegExp(parts.join(sep)).test(s)))return 'pra';
  for(const [name,x,y] of [['pointsrebounds',p,r],['pointsassists',p,a],['reboundsassists',r,a],['stealsblocks',st,b]])if(new RegExp(x+sep+y+'|'+y+sep+x).test(s))return name;
  return undefined;
 }
 function valueFor(stats,names){
- const found=Object.entries(stats??{}).filter(([k])=>names.includes(norm(k))).map(([,v])=>finiteStat(v));
+ if(!stats||typeof stats!=='object'||Array.isArray(stats))return undefined;
+ const found=Object.entries(stats).filter(([k])=>names.includes(norm(k))).map(([,v])=>finiteStat(v));
  if(!found.length||found.some(v=>v===undefined)||new Set(found).size!==1)return undefined;
  return found[0];
 }
@@ -41,7 +43,7 @@ export function playerStatValue(stats,stat){
  const combination=canonicalCombination(stat);
  if(combination)return combinedStatValue(stats,combination);
  const key=norm(stat);
- return valueFor(stats,fields[key]??[key]);
+ return key?valueFor(stats,Object.hasOwn(fields,key)?fields[key]:[key]):undefined;
 }
 export function addDerivedCombinations(stats){
  const result={...(stats??{})};
