@@ -46,3 +46,37 @@ test('MLB requires scheduled nine innings and explicit non-shortened history',()
  assert.equal(run({...x,fixture:{...target,scheduledInnings:7}}).reason,'NINE_INNING_FIXTURE_REQUIRED');
  assert.equal(run({...x,history:rows.map(r=>({...r,shortened:true}))}).reason,'INSUFFICIENT_COMPLETE_RECENT_HISTORY');
 });
+
+const workloadRows=history.map((r,i)=>({...r,minutes:i%2?20:34,usageRate:i%2?.18:.3,opponentId:i%2?'other-o':'o'}));
+test('explicit NBA workload scenario selects intact paired records, not independently scaled stats',()=>{
+ const base=run({...input,history:workloadRows});
+ const high=run({...input,history:workloadRows,scenario:{minutes:34,usageRate:.3}});
+ const low=run({...input,history:workloadRows,scenario:{minutes:20,usageRate:.18}});
+ assert.equal(high.status,'HYPOTHETICAL_PLAYER_SCENARIO_ONLY');
+ assert.equal(low.status,'HYPOTHETICAL_PLAYER_SCENARIO_ONLY');
+ assert.equal(base.status,'PLAYER_HISTORY_RESEARCH_ONLY');
+ assert.equal(high.projectedMeans.points,30);assert.equal(low.projectedMeans.points,20);
+ assert.equal(high.projectedMeans.pra,50);assert.equal(low.projectedMeans.pra,30);
+ assert.equal(high.scenario.coverage.matchedGames,10);
+ assert.equal(high.scenario.currentMinutesVerified,false);assert.equal(high.availabilityApplied,false);
+ assert.equal(high.modelProbability,null);
+});
+test('same opponent scenario requires exact opponent identity and adequate complete recent support',()=>{
+ const r=run({...input,history:workloadRows,scenario:{sameOpponentOnly:true}});
+ assert.equal(r.status,'HYPOTHETICAL_PLAYER_SCENARIO_ONLY');
+ assert.equal(r.scenario.coverage.sameOpponentGames,10);assert.equal(r.projectedMeans.points,30);
+ assert.equal(r.opponentAdjustmentApplied,false);
+ assert.equal(run({...input,history:workloadRows.map(x=>({...x,opponentId:'other'})),scenario:{sameOpponentOnly:true}}).reason,'INSUFFICIENT_MATCHED_SCENARIO_HISTORY');
+});
+test('unobserved workload and unsupported assumptions fail closed',()=>{
+ assert.equal(run({...input,scenario:{minutes:34}}).reason,'INSUFFICIENT_MATCHED_SCENARIO_HISTORY');
+ for(const scenario of [{minutes:0},{minutes:49},{usageRate:30},{minutes:'34'},{pace:100},{sameOpponentOnly:'yes'},{}])
+  assert.equal(run({...input,history:workloadRows,scenario}).reason,'INVALID_WORKLOAD_SCENARIO');
+ const nfl={...fixture,sport:'nfl',leagueId:'nfl'};
+ assert.equal(run({...input,fixture:nfl,scenario:{minutes:30}}).reason,'INVALID_WORKLOAD_SCENARIO');
+});
+test('conflicting observed workload duplicates are not arbitrarily selected',()=>{
+ const r=run({...input,history:[...workloadRows,{...workloadRows[0],minutes:20}],scenario:{minutes:34}});
+ assert.equal(r.reason,'INSUFFICIENT_MATCHED_SCENARIO_HISTORY');
+ assert.equal(r.coverage.conflictingEvents,1);
+});

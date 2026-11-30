@@ -34,13 +34,31 @@ function interval(hits,n){
  const p=hits/n,z=1.959963984540054,d=1+z*z/n,c=(p+z*z/(2*n))/d,r=z*Math.sqrt(p*(1-p)/n+z*z/(4*n*n))/d;
  return {hits,frequency:p,monteCarloStandardError:Math.sqrt(p*(1-p)/n),samplingInterval95:[hits===0?0:Math.max(0,c-r),hits===n?1:Math.min(1,c+r)]};
 }
-export function runIndependentPlayerResearch({fixture,history,markets,asOf,seed=1,trials=10000}={}){
+function workloadScenario(scenario,sport){
+ if(scenario===undefined)return {ok:true,config:null};
+ if(!scenario||typeof scenario!=='object'||Array.isArray(scenario)||Object.keys(scenario).some(k=>!['minutes','usageRate','sameOpponentOnly'].includes(k)))return {ok:false};
+ const {minutes,usageRate,sameOpponentOnly=false}=scenario;
+ if(typeof sameOpponentOnly!=='boolean'||(minutes===undefined&&usageRate===undefined&&!sameOpponentOnly))return {ok:false};
+ // Usage convention is a fraction, not a percentage. Only NBA has this workload schema.
+ if((minutes!==undefined||usageRate!==undefined)&&sport!=='nba')return {ok:false};
+ if(minutes!==undefined&&(!Number.isFinite(minutes)||minutes<=0||minutes>48))return {ok:false};
+ if(usageRate!==undefined&&(!Number.isFinite(usageRate)||usageRate<0||usageRate>1))return {ok:false};
+ return {ok:true,config:{minutes:minutes??null,usageRate:usageRate??null,sameOpponentOnly}};
+}
+function observedWorkload(row){
+ const minutes=finiteStat(row.minutes),usageRate=finiteStat(row.usageRate);
+ return {minutes:minutes!==undefined&&minutes>0&&minutes<=65?minutes:null,usageRate:usageRate!==undefined&&usageRate>=0&&usageRate<=1?usageRate:null};
+}
+export function runIndependentPlayerResearch({fixture,history,markets,asOf,seed=1,trials=10000,scenario}={}){
  const blocked=(reason,coverage)=>({status:'BLOCKED',reason,...(coverage?{coverage}:{}),modelProbability:null,calibrated:false,approvedForBetting:false});
  const catalog=fixture&&Object.hasOwn(CATALOG,fixture.sport)?CATALOG[fixture.sport]:null;
  const cutoff=time(asOf),start=time(fixture?.startAt);
  const scope=fixture?.sport==='mlb'?'FULL_GAME_INCLUDING_EXTRA_INNINGS':'FULL_GAME_INCLUDING_OVERTIME';
  if(!catalog||![fixture.providerId,fixture.leagueId,fixture.eventId,fixture.athleteId,fixture.teamId,fixture.opponentId].every(id)||fixture.teamId===fixture.opponentId||fixture.scope!==scope||!Number.isFinite(cutoff)||!Number.isFinite(start)||cutoff>=start)return blocked('INVALID_PLAYER_FIXTURE_OR_SCOPE');
  if(!Array.isArray(history)||history.length>5000||!Array.isArray(markets)||markets.length<1||markets.length>12||!Number.isInteger(seed)||seed<1||seed>4294967295||![1000,10000,100000].includes(trials))return blocked('INVALID_RESEARCH_CONFIGURATION');
+ const scenarioCheck=workloadScenario(scenario,fixture.sport);
+ if(!scenarioCheck.ok)return blocked('INVALID_WORKLOAD_SCENARIO');
+ const config=scenarioCheck.config;
  const ids=new Set(),terms=new Set();
  for(const m of markets){
   const term=JSON.stringify([m?.statKey,m?.line,m?.direction]);
@@ -56,16 +74,33 @@ export function runIndependentPlayerResearch({fixture,history,markets,asOf,seed=
   // Keep dated completed records even when DNP or missing; do not quietly backfill the recent window.
   const values=statKeys.map(k=>statValue(row.stats,k,fixture.sport));
   const complete=row.participation==='PLAYED'&&values.every((v,i)=>eligibleValue(v,statKeys[i],fixture.sport));
-  const signature=JSON.stringify([row.startAt,row.completedAt,row.opponentId,row.participation,values,row.evidenceSha256]);
+  const workload=observedWorkload(row);
+  const signature=JSON.stringify([row.startAt,row.completedAt,row.opponentId,row.participation,values,workload,row.evidenceSha256]);
   const previous=records.get(row.eventId);
   if(previous){duplicates++;if(previous.signature!==signature)conflicts.add(row.eventId);continue;}
-  records.set(row.eventId,{row,values,complete,signature});
+  records.set(row.eventId,{row,values,complete,signature,workload});
  }
  const ordered=[...records.values()].filter(x=>!conflicts.has(x.row.eventId)).sort((a,b)=>time(b.row.completedAt)-time(a.row.completedAt)||a.row.eventId.localeCompare(b.row.eventId));
- const recent=ordered.slice(0,20),sample=recent.filter(x=>x.complete);
- const coverage={eligibleCompletedGames:ordered.length,recentGames:recent.length,completePairedGames:sample.length,missingOrUnplayedGames:recent.length-sample.length,rejected,duplicates,conflictingEvents:conflicts.size};
- if(recent.length<10||sample.length<10||recent.slice(0,5).length!==5||recent.slice(0,5).some(x=>!x.complete))return blocked('INSUFFICIENT_COMPLETE_RECENT_HISTORY',coverage);
- const weights=sample.map(x=>historyWeight(x.row.completedAt,cutoff,fixture.sport));
+ const recent=ordered.slice(0,20),baselineSample=recent.filter(x=>x.complete);
+ const coverage={eligibleCompletedGames:ordered.length,recentGames:recent.length,completePairedGames:baselineSample.length,missingOrUnplayedGames:recent.length-baselineSample.length,rejected,duplicates,conflictingEvents:conflicts.size};
+ if(recent.length<10||baselineSample.length<10||recent.slice(0,5).length!==5||recent.slice(0,5).some(x=>!x.complete))return blocked('INSUFFICIENT_COMPLETE_RECENT_HISTORY',coverage);
+ // Keep exact observed stat vectors; filter and reweight rather than extrapolate a new stat line.
+ const sample=config?baselineSample.filter(x=>
+  (!config.sameOpponentOnly||x.row.opponentId===fixture.opponentId)&&
+  (config.minutes===null||(x.workload.minutes!==null&&Math.abs(x.workload.minutes-config.minutes)<=6))&&
+  (config.usageRate===null||(x.workload.usageRate!==null&&Math.abs(x.workload.usageRate-config.usageRate)<=.08))
+ ):baselineSample;
+ const scenarioCoverage={matchedGames:sample.length,baselineGames:baselineSample.length,
+  observedMinutesGames:baselineSample.filter(x=>x.workload.minutes!==null).length,
+  observedUsageGames:baselineSample.filter(x=>x.workload.usageRate!==null).length,
+  sameOpponentGames:baselineSample.filter(x=>x.row.opponentId===fixture.opponentId).length};
+ if(config&&sample.length<10)return blocked('INSUFFICIENT_MATCHED_SCENARIO_HISTORY',{...coverage,...scenarioCoverage});
+ const weights=sample.map(x=>{
+  let w=historyWeight(x.row.completedAt,cutoff,fixture.sport);
+  if(config?.minutes!==null&&config?.minutes!==undefined)w*=Math.exp(-.5*((x.workload.minutes-config.minutes)/6)**2);
+  if(config?.usageRate!==null&&config?.usageRate!==undefined)w*=Math.exp(-.5*((x.workload.usageRate-config.usageRate)/.08)**2);
+  return w;
+ });
  let totalWeight=0,squared=0;
  const cumulative=weights.map(w=>{totalWeight+=w;squared+=w*w;return totalWeight;});
  const effectiveSampleSize=totalWeight*totalWeight/squared;
@@ -91,5 +126,5 @@ export function runIndependentPlayerResearch({fixture,history,markets,asOf,seed=
   const games=ordered.slice(0,n),valid=games.filter(x=>x.complete);
   return [n,{games:games.length,completePairedGames:valid.length,complete:games.length===n&&valid.length===n,means:Object.fromEntries(statKeys.map((k,i)=>[k,valid.length?valid.reduce((s,x)=>s+x.values[i],0)/valid.length:null]))}];
  }));
- return {status:'PLAYER_HISTORY_RESEARCH_ONLY',modelId:'same-game-player-bootstrap-v1',sport:fixture.sport,eventId:fixture.eventId,athleteId:fixture.athleteId,scope,asOf,seed,completedTrials:trials,coverage:{...coverage,effectiveSampleSize},halfLifeDays:historyHalfLifeDays(fixture.sport),trainingEventIds:sample.map(x=>x.row.eventId),statKeys,projectedMeans:Object.fromEntries(statKeys.map((k,i)=>[k,means[i]])),covariance,windows,markets:markets.map((m,i)=>({id:m.id,statKey:m.statKey,line:m.line,direction:m.direction,win:interval(counts[i].win,trials),loss:interval(counts[i].loss,trials),push:interval(counts[i].push,trials)})),jointWinFrequencies:Object.fromEntries(Object.entries(pairs).map(([k,v])=>[k,interval(v,trials)])),conditionalOnHistoricalParticipation:true,currentRosterVerified:false,availabilityApplied:false,opponentAdjustmentApplied:false,marketPricesUsed:false,modelProbability:null,calibrated:false,sourceAuthenticityCertified:false,venueSettlementVerified:false,approvedForBetting:false};
+ return {status:config?'HYPOTHETICAL_PLAYER_SCENARIO_ONLY':'PLAYER_HISTORY_RESEARCH_ONLY',modelId:config?'conditional-player-bootstrap-v2':'same-game-player-bootstrap-v1',sport:fixture.sport,eventId:fixture.eventId,athleteId:fixture.athleteId,scope,asOf,seed,completedTrials:trials,coverage:{...coverage,effectiveSampleSize},scenario:config?{assumptions:config,coverage:scenarioCoverage,conditionalHistoricalSelection:true,workloadSourceVerified:false,currentMinutesVerified:false,currentUsageVerified:false,opponentStrengthAdjustmentApplied:false}:null,halfLifeDays:historyHalfLifeDays(fixture.sport),trainingEventIds:sample.map(x=>x.row.eventId),statKeys,projectedMeans:Object.fromEntries(statKeys.map((k,i)=>[k,means[i]])),covariance,windows,markets:markets.map((m,i)=>({id:m.id,statKey:m.statKey,line:m.line,direction:m.direction,win:interval(counts[i].win,trials),loss:interval(counts[i].loss,trials),push:interval(counts[i].push,trials)})),jointWinFrequencies:Object.fromEntries(Object.entries(pairs).map(([k,v])=>[k,interval(v,trials)])),conditionalOnHistoricalParticipation:true,currentRosterVerified:false,availabilityApplied:false,opponentAdjustmentApplied:false,marketPricesUsed:false,modelProbability:null,calibrated:false,sourceAuthenticityCertified:false,venueSettlementVerified:false,approvedForBetting:false};
 }
