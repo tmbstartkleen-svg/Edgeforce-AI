@@ -1,0 +1,102 @@
+{
+  "schema": "EDGEFORCE_HISTORICAL_CHECKPOINT_EVIDENCE_V1",
+  "source": {
+    "libraryId": "libfile_2ce6ef0de2388191914f000d5d2c5e6a",
+    "file": "MarketFlow_Dip_Data_2026-11-30.zip",
+    "sha256": "402da58731540c37ca0c5c2ef073ced2a4c7c8f1163c1b0f437f229971b0871b",
+    "sizeBytes": 52333647,
+    "latestCapture": "capture_20261130T223435330629Z"
+  },
+  "script": {
+    "commit": "792c649d79cc841d9af02779985c2f02d4d7fb7c",
+    "gitBlob": "f5f475b335ef2c0dfc88d54340dbbdc17fed6101",
+    "executed": true,
+    "readbackMatchesExecutedBlob": true
+  },
+  "checkpointSha256": "4b73938f330b91ca0d794bb0146cadcb2670dde30cd82930a2227d7f24a1d2e9",
+  "historical": {
+    "completedCaptures": 17,
+    "verifiedResponseHashes": 224,
+    "datePartitions": 168,
+    "nonemptyPartitions": 78,
+    "emptyUnverifiedPartitions": 90,
+    "uniqueFixtures": 570,
+    "providerCompletedFixtures": 569,
+    "summaryFixtures": 56,
+    "boxscoreFixtures": 56,
+    "fixturesWithNonemptyPlays": 48,
+    "rawPlayRows": 21279,
+    "forwardCursor": "2026-01-15",
+    "byLeague": {
+      "cfb": {
+        "fixtures": 9,
+        "summaries": 3
+      },
+      "epl": {
+        "fixtures": 24,
+        "summaries": 0
+      },
+      "laliga": {
+        "fixtures": 18,
+        "summaries": 0
+      },
+      "mens_cbb": {
+        "fixtures": 159,
+        "summaries": 13
+      },
+      "mlb": {
+        "fixtures": 0,
+        "summaries": 0
+      },
+      "mls": {
+        "fixtures": 0,
+        "summaries": 0
+      },
+      "nba": {
+        "fixtures": 107,
+        "summaries": 17
+      },
+      "nfl": {
+        "fixtures": 22,
+        "summaries": 5
+      },
+      "nhl": {
+        "fixtures": 107,
+        "summaries": 5
+      },
+      "ufc": {
+        "fixtures": 0,
+        "summaries": 0
+      },
+      "wnba": {
+        "fixtures": 0,
+        "summaries": 0
+      },
+      "womens_cbb": {
+        "fixtures": 124,
+        "summaries": 13
+      }
+    }
+  },
+  "polymarketUS": {
+    "latestPublicBboReceiptsVerified": 3,
+    "source": "gateway.polymarket.us",
+    "status": 200,
+    "identityAndBidAskRangeChecked": true,
+    "authenticatedConnectivityVerified": false,
+    "quoteFreshnessVerified": false,
+    "fixtureRuleMatchVerified": false
+  },
+  "databaseReads": 0,
+  "databaseWrites": 0,
+  "warehouseImported": false,
+  "calibrationEligible": false,
+  "executionEligible": false,
+  "limitations": [
+    "Archived source bytes validated; no independent provider re-fetch.",
+    "All 168 partitions retain retryRequired; pagination completeness is not established.",
+    "570 fixtures pending warehouse deduplication; not additive to previous counts.",
+    "Current script rejects repeat partitions and summaries for explicit review; retry merging is not yet implemented.",
+    "Raw plays are not validated minute states, features or independent training observations."
+  ]
+}
