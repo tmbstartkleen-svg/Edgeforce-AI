@@ -1,9 +1,9 @@
 'use client';
 import {useEffect,useRef,useState} from 'react';
 import {createOperationsRequestScope,readOperationsResponse} from '@/lib/operations-request.mjs';
-import type {SimulationEvidence,SportsCoverageRow} from '@/lib/intelligence-core/sports-evidence.mjs';
+import type {SimulationEvidence,SportsCoverageRow,IndependentResearchStatus} from '@/lib/intelligence-core/sports-evidence.mjs';
 type Quote={sport:string;league:string;event:string;market:string;selection:string;bookmaker:string;odds:number;sourceId:string;upstreamId:string;observedAt:string;payloadHash:string;monteCarlo:SimulationEvidence|null};
-type Evidence={ok:boolean;generatedAt:string;coverage:SportsCoverageRow[];rows:Quote[];approvedOddsSources:number;sampleLimited:boolean};
+type Evidence={ok:boolean;generatedAt:string;coverage:SportsCoverageRow[];rows:Quote[];approvedOddsSources:number;sampleLimited:boolean;researchStatus?:IndependentResearchStatus};
 const date=(s:string|null)=>s?new Date(s).toLocaleString():'No observation';
 export default function SportsEvidencePanel({token}:{token:string}){
  const [data,setData]=useState<Evidence|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[search,setSearch]=useState('');
@@ -35,6 +35,12 @@ export default function SportsEvidencePanel({token}:{token:string}){
     <td>{x.sourceId}<br/>{x.upstreamId}<br/>{date(x.observedAt)}</td>
    </tr>)}</tbody></table></div>
    {!quotes.length&&<p>No eligible stored odds match this view. Scores and market-derived estimates are not substituted for sportsbook prices or Monte Carlo results.</p>}
+   <h3>Independent simulations &amp; PlayerIQ</h3>
+   <p>Implemented research lanes are code capabilities, not live coverage or validated forecasts. Personnel counts are stored observation rows from enabled source identities in the last 24 hours, not distinct players or verified availability.</p>
+   {data.researchStatus?<><div className="efops-grid">
+    {data.researchStatus.personnel.map(x=><div className="efops-stat" key={x.kind}><span>{x.kind.replaceAll('-',' ')}</span><strong>{x.observations?.toLocaleString()??'Unavailable'}</strong><small>{date(x.latest)}</small></div>)}
+   </div><p role="status">Personnel evidence: {data.researchStatus.personnelStatus.replaceAll('_',' ').toLowerCase()} · {data.researchStatus.returnedQuoteRowsWithStoredTrials??'Unavailable'} returned quote rows with stored trial evidence. Not independent-model certification.</p>
+   <div className="efops-tablebox"><table><thead><tr><th>Research lane</th><th>Outcome engine</th><th>Player-stat research</th><th>Live validation</th></tr></thead><tbody>{data.researchStatus.lanes.filter(x=>!query||[x.id,x.label,x.engine].join(' ').toLowerCase().includes(query)).map(x=><tr key={x.id}><td>{x.label}</td><td>{x.engine.replaceAll('_',' ')}</td><td>{x.playerStats?'Implemented research':'Not implemented in PlayerIQ baseline'}</td><td>Not certified</td></tr>)}</tbody></table></div></>:<p>Independent research and personnel coverage unavailable from this endpoint.</p>}
    <h3>All registered sports and league feeds</h3>
    <div className="efops-tablebox"><table><thead><tr><th>Sport / League</th><th>Family</th><th>Score observations</th><th>Latest source time</th><th>Coverage status</th></tr></thead><tbody>{coverage.map(x=><tr key={x.id}><td>{x.label}</td><td>{x.family}</td><td>{x.observations.toLocaleString()}</td><td>{date(x.latest)}</td><td>{x.status.replaceAll('_',' ')}<br/><small>{x.sources.join(', ')||'No stored source evidence'}</small></td></tr>)}</tbody></table></div>
    {!coverage.length&&<p>No registered sports or observed sources match this search.</p>}

@@ -29,3 +29,26 @@ export function buildSportsCoverage(registry,sourceRows,now=Date.now()){
  }
  return rows;
 }
+
+/** Code capability inventory, separate from runtime readiness and actual observations. */
+const researchLanes=[
+ ['nfl','NFL','TEAM_SCORE',true],['ncaaf','NCAAF','TEAM_SCORE',true],['nba','NBA','TEAM_SCORE',true],['wnba','WNBA','TEAM_SCORE',true],['ncaab','NCAAB','TEAM_SCORE',true],['mlb','MLB','TEAM_SCORE',true],['nhl','NHL','TEAM_SCORE',true],
+ ['soccer-epl','EPL','TEAM_SCORE',false],['soccer-laliga','La Liga','TEAM_SCORE',false],['soccer-bundesliga','Bundesliga','TEAM_SCORE',false],['soccer-serie-a','Serie A','TEAM_SCORE',false],['soccer-ligue-1','Ligue 1','TEAM_SCORE',false],['soccer-mls','MLS','TEAM_SCORE',false],['tennis','Tennis','INDIVIDUAL',false],['table-tennis','Table tennis','INDIVIDUAL',false],['mma','MMA / UFC','INDIVIDUAL',false]
+];
+export function buildIndependentResearchStatus({personnelRows,quoteRows,now=Date.now()}={}){
+ const kinds=['player-stat','injury','lineup','roster'];
+ const validClock=Number.isFinite(now);
+ const byKind=new Map();let invalid=!Array.isArray(personnelRows)||!validClock;
+ if(!invalid){
+  for(const row of personnelRows){
+   const kind=row?.observation_kind,total=row?.total,t=Date.parse(row?.latest);
+   if(!kinds.includes(kind)||byKind.has(kind)||!Number.isSafeInteger(total)||total<=0||typeof row.latest!=='string'||!Number.isFinite(t)||t>now||t<now-86400000){invalid=true;break;}
+   byKind.set(kind,{observations:total,latest:new Date(t).toISOString()});
+  }
+ }
+ const personnel=kinds.map(kind=>({kind,observations:invalid?null:byKind.get(kind)?.observations??0,latest:invalid?null:byKind.get(kind)?.latest??null}));
+ return {lanes:researchLanes.map(([id,label,engine,playerStats])=>({id,label,engine,playerStats,liveResearchValidated:false})),
+  personnelStatus:invalid?'UNAVAILABLE_OR_INVALID':'BOUNDED_STORED_OBSERVATIONS',personnelWindowHours:24,personnel,
+  returnedQuoteRows:Array.isArray(quoteRows)?quoteRows.length:null,returnedQuoteRowsWithStoredTrials:Array.isArray(quoteRows)?quoteRows.filter(r=>r?.monteCarlo?.status==='STORED_MONTE_CARLO').length:null,
+  countsAreDistinctPlayers:false,rosterAvailabilityVerified:false,injuryStatusVerified:false,independentForecastsValidated:false,calibrationEligible:false,executionEligible:false};
+}

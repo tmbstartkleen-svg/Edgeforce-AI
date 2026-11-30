@@ -52,7 +52,7 @@ test('authentication precedes all reads from both stores',async()=>{
 test('empty stores expose the full registry with unavailable odds and no writes',async()=>{
  const queries=[];const db={prepare(sql){assert.match(sql,/^SELECT /);queries.push(sql);return {bind(){return {all:async()=>({results:[]})}}}}};
  const response=await d1SportsEvidence(new Request('https://example.test',{headers:{authorization:'Bearer '+token}}),{CRON_SECRET:token,INTELLIGENCE_DB:db,SPORTS_NETWORK_DB:db});
- const data=await response.json();assert.equal(response.status,200);assert.equal(data.coverage.length,registry.GLOBAL_SPORT_REGISTRY.length);assert.equal(data.rows.length,0);assert.equal(data.completeCoverageCertified,false);assert.equal(data.externalRequests,0);assert.equal(queries.length,4);
+ const data=await response.json();assert.equal(response.status,200);assert.equal(data.coverage.length,registry.GLOBAL_SPORT_REGISTRY.length);assert.equal(data.rows.length,0);assert.equal(data.completeCoverageCertified,false);assert.equal(data.externalRequests,0);assert.equal(queries.length,5);assert.equal(data.researchStatus.lanes.length,16);assert.equal(data.researchStatus.personnel[0].observations,0);
 });
 test('missing network binding fails explicitly rather than presenting zero coverage',async()=>{
  const response=await d1SportsEvidence(new Request('https://example.test',{headers:{authorization:'Bearer '+token}}),{CRON_SECRET:token,INTELLIGENCE_DB:{prepare(){}}});assert.equal(response.status,503);
@@ -69,4 +69,21 @@ test('real archive identity and checksum gate the odds beside simulation columns
  const data=await check({});assert.equal(data.rows.length,1);assert.equal(data.rows[0].odds,-110);assert.equal(data.rows[0].monteCarlo,null);
  assert.equal((await check({sport:'tennis'})).rows.length,0);
  assert.equal((await check({payload_sha256:'0'.repeat(64)})).rows.length,0);
+});
+
+test('independent research inventory and personnel observations remain separate from live validation',()=>{
+ const r=core.buildIndependentResearchStatus({personnelRows:[{observation_kind:'injury',total:3,latest:new Date(now-1000).toISOString()}],quoteRows:[{monteCarlo:{status:'STORED_MONTE_CARLO'}},{}],now});
+ assert.equal(r.lanes.length,16);assert.equal(r.lanes.filter(x=>x.playerStats).length,7);
+ assert.equal(r.personnel.find(x=>x.kind==='injury').observations,3);assert.equal(r.personnel.find(x=>x.kind==='roster').observations,0);
+ assert.equal(r.returnedQuoteRowsWithStoredTrials,1);assert.equal(r.rosterAvailabilityVerified,false);assert.equal(r.independentForecastsValidated,false);
+});
+test('unavailable, conflicting, stale or future personnel counts never appear as zero',()=>{
+ for(const personnelRows of [null,[{observation_kind:'injury',total:3,latest:new Date(now-90000000).toISOString()}],[{observation_kind:'injury',total:3,latest:new Date(now+1000).toISOString()}],[{observation_kind:'injury',total:'3',latest:new Date(now).toISOString()}]]){
+  const r=core.buildIndependentResearchStatus({personnelRows,quoteRows:[],now});assert.equal(r.personnelStatus,'UNAVAILABLE_OR_INVALID');assert.ok(r.personnel.every(x=>x.observations===null));
+ }
+});
+test('optional personnel query failure preserves existing coverage and shows unavailable',async()=>{
+ const db={prepare(sql){if(sql.includes('GROUP BY o.observation_kind'))throw Error('unavailable');return {bind(){return {all:async()=>({results:[]})}}}}};
+ const response=await d1SportsEvidence(new Request('https://example.test',{headers:{authorization:'Bearer '+token}}),{CRON_SECRET:token,INTELLIGENCE_DB:db,SPORTS_NETWORK_DB:db});
+ const data=await response.json();assert.equal(response.status,200);assert.equal(data.coverage.length,registry.GLOBAL_SPORT_REGISTRY.length);assert.equal(data.researchStatus.personnelStatus,'UNAVAILABLE_OR_INVALID');
 });

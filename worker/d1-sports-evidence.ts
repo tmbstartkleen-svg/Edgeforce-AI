@@ -2,7 +2,7 @@
 import {createHash} from 'node:crypto';
 import {GLOBAL_SPORT_REGISTRY} from '../src/lib/sportRegistry';
 import {normalizeD1OpportunityQuotes} from './d1-sportsbook-opportunity-review';
-import {buildSportsCoverage,monteCarloForQuote} from '../src/lib/intelligence-core/sports-evidence.mjs';
+import {buildSportsCoverage,monteCarloForQuote,buildIndependentResearchStatus} from '../src/lib/intelligence-core/sports-evidence.mjs';
 type Row=Record<string,unknown>;
 type DB={prepare(sql:string):{bind(...args:unknown[]):{all<T>():Promise<{results:T[]}>}}};
 type Env={CRON_SECRET?:unknown;INTELLIGENCE_DB?:unknown;SPORTS_NETWORK_DB?:unknown};
@@ -43,7 +43,17 @@ export async function d1SportsEvidence(request:Request,env:Env){
    odds:r.american_odds,sourceId:r.source_id,upstreamId:r.upstream_id,observedAt:r.source_observed_at,payloadHash:r.payload_sha256,
    monteCarlo:monteCarloForQuote(r,runs.results.slice(0,500),inputs.results.slice(0,500),now)
   }));
-  return json({ok:true,generatedAt:end,coverage:buildSportsCoverage(GLOBAL_SPORT_REGISTRY,scores.results.slice(0,200),now),rows,
+  // Separate optional metadata read; missing personnel table/columns must not hide score/odds evidence.
+  let personnelRows:Row[]|null=null;
+  try{
+   const personnel=await query(network,`SELECT o.observation_kind,COUNT(*) AS total,MAX(o.observed_at) AS latest
+    FROM intelligence_observations o WHERE o.observation_kind IN ('player-stat','injury','lineup','roster')
+    AND o.observed_at>=? AND o.observed_at<=?
+    AND EXISTS (SELECT 1 FROM intelligence_sources s WHERE s.enabled=1 AND s.source_id=o.source_id AND s.upstream_id=o.upstream_id)
+    GROUP BY o.observation_kind ORDER BY o.observation_kind LIMIT 5`,new Date(now-86400000).toISOString(),end);
+   personnelRows=personnel.results;
+  }catch{/* optional metadata read is unavailable */}
+  return json({ok:true,generatedAt:end,researchStatus:buildIndependentResearchStatus({personnelRows,quoteRows:rows,now}),coverage:buildSportsCoverage(GLOBAL_SPORT_REGISTRY,scores.results.slice(0,200),now),rows,
    approvedOddsSources:approved.length,sampleLimited:stored.results.length>500||scores.results.length>200||sources.results.length>200||runs.results.length>500||inputs.results.length>500,
    completeCoverageCertified:false,sourceOwnershipCertified:false,modelCalibrationCertified:false,
    readOnly:true,externalRequests:0,oddsApiCreditsSpent:0});
