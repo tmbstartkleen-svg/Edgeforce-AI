@@ -1,0 +1,89 @@
+name: EdgeForce multisport historical final stat evidence batch 2
+on:
+  push:
+    branches: ['ops/market-history-expansion']
+    paths:
+      - '.github/workflows/operational-multisport-stat-lines-batch2.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-multisport-stat-lines-batch2
+  cancel-in-progress: false
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/multisport-final-stat-lines.test.mjs
+      - name: Verify exact fixture checkpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15368529512" > metadata.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15368529512/zip" > source.zip
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          m=json.load(open('metadata.json'));p=pathlib.Path('source.zip')
+          digest='78dc1ff7240fc22a05a72b311a56dde4e7c99a6ba551397f1801042d0acd1335'
+          assert m['id']==15368529512 and m['workflow_run']['id']==46400812978 and m['workflow_run']['head_sha']=='d83062abe1ce1531162b3ea2cffc17ed2bb98ddc' and not m['expired']
+          assert p.stat().st_size<=2000000 and m['digest']=='sha256:'+digest and hashlib.sha256(p.read_bytes()).hexdigest()==digest
+          with zipfile.ZipFile(p) as z:
+              assert set(z.namelist())=={'fixture-checkpoint.json','fixture-summary.json'} and len(z.namelist())==2
+              assert z.getinfo('fixture-checkpoint.json').file_size<=8000000
+              b=z.read('fixture-checkpoint.json')
+              assert hashlib.sha256(b).hexdigest()=='ed6ed0bfcf490d14854afab6df1df7668beec3a187985161362c0a3d76bdf45b'
+              pathlib.Path('fixture-checkpoint.json').write_bytes(b)
+          PY
+      - name: Capture up to twelve completed NFL CFB NHL games
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {createHash} from 'node:crypto';
+          import {validateManifest,summarizeManifest} from './src/lib/intelligence-core/resumable-fixture-manifest.mjs';
+          import {captureMultisportStatLines} from './src/lib/intelligence-core/multisport-final-stat-lines.mjs';
+          const m=JSON.parse(fs.readFileSync('fixture-checkpoint.json'));
+          if(summarizeManifest(m).distinctFixtureReferences!==1219||summarizeManifest(m).attemptedPartitions!==368||summarizeManifest(m).identityConflictCount!==0)throw Error('Unexpected checkpoint');
+          const latest=validateManifest(m),pools={nfl:[],ncaaf:[],nhl:[]},seen=new Set(['ncaaf:401769071','ncaaf:401769072','ncaaf:401769073','ncaaf:401778332','nfl:401772961','nfl:401772962','nfl:401772963','nfl:401772969','nhl:401802983','nhl:401802984','nhl:401802985','nhl:401802986']);
+          for(const a of latest.values())for(const f of a.capture.fixtures){
+           const k=f.sport+':'+f.providerEventId;
+           if(Object.hasOwn(pools,f.sport)&&!seen.has(k)&&f.providerReportsCompleted===true&&f.providerStatus==='STATUS_FINAL'){pools[f.sport].push(f);seen.add(k);}
+          }
+          for(const p of Object.values(pools))p.sort((a,b)=>a.startAt.localeCompare(b.startAt)||a.providerEventId.localeCompare(b.providerEventId));
+          const candidates=[];for(let i=0;i<4;i++)for(const sport of ['nfl','ncaaf','nhl'])if(pools[sport][i])candidates.push(pools[sport][i]);
+          if(candidates.length!==12)throw Error('Expected 12 fixture candidates');
+          const results=[];let stopReason=null;
+          function save(){
+           const bySport=Object.fromEntries(Object.keys(pools).map(sport=>{
+             const a=results.filter(g=>g.sport===sport),ok=a.filter(g=>g.ok),rows=ok.flatMap(g=>g.rows);
+             return [sport,{attempted:a.length,identityVerifiedGames:ok.length,statLines:rows.length,distinctPlayers:new Set(rows.map(r=>r.playerId)).size,rejectedRows:ok.reduce((n,g)=>n+g.rejected,0),categories:[...new Set(rows.map(r=>r.category))].sort()}];
+           }));
+           const summary={schema:'EDGEFORCE_MULTISPORT_STAT_REFERENCE_V1',sourceFixtureArtifact:15368529512,selectedGames:12,attemptedGames:results.length,identityVerifiedGames:results.filter(g=>g.ok).length,statLines:results.reduce((n,g)=>n+g.rows.length,0),bySport,failedGames:results.filter(g=>!g.ok).map(g=>({sport:g.sport,eventId:g.eventId,reason:g.reason})),externalRequests:results.reduce((n,g)=>n+g.externalRequests,0),stopReason,classification:'RETROSPECTIVE_PROVIDER_STAT_LINE',completeStatsVerified:false,statTotalsReconciled:false,asOfFeaturesEligible:false,calibrationEligible:false,executionEligible:false,paidOddsApiRequests:0,databaseWrites:0};
+           const payload=JSON.stringify({schema:summary.schema,summary,results},null,2);
+           fs.writeFileSync('multisport-stat-evidence.json',payload);
+           fs.writeFileSync('multisport-stat-summary.json',JSON.stringify({...summary,archiveSha256:createHash('sha256').update(payload).digest('hex')},null,2));
+           return summary;
+          }
+          for(const f of candidates){
+           const g=await captureMultisportStatLines(f);results.push(g);
+           if(['HTTP_401','HTTP_403','HTTP_429','CAPTURE_FAILED'].includes(g.reason))stopReason=g.reason;
+           save();if(stopReason)break;
+          }
+          const report=save();console.log(JSON.stringify(report));if(report.externalRequests>12||!report.identityVerifiedGames)throw Error('No verified game identity');
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: edgeforce-multisport-stat-evidence-batch2-${{ github.sha }}
+          path: |
+            multisport-stat-evidence.json
+            multisport-stat-summary.json
+          if-no-files-found: warn
+          retention-days: 30
