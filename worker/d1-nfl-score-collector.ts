@@ -1,3 +1,4 @@
+import {buildFixtureIdentityEvidence} from '../src/lib/intelligence-core/archived-fixture-evidence.mjs';
 import {appendD1Observations,type D1Database,type D1Observation} from './d1-observations';
 
 type Env={CRON_SECRET?:string;INTELLIGENCE_DB?:D1Database;SPORTS_SCORE_COLLECT_ENABLED?:string};
@@ -33,7 +34,7 @@ export async function collectNflScores(request:Request,env:Env):Promise<Response
    if(competitors.length!==2||competitors.some(x=>typeof x.score!=='string'||!/^\d{1,3}$/.test(x.score))){skippedWithoutScore++;continue;}
    const players=competitors.map(x=>({team:x.team?.displayName||null,score:x.score}));
    observations.push({provider:sourceId,upstreamId,eventId:event.id,observedAt:now,kind:'score',
-    value:{sport:'NFL',eventId:event.id,eventDate:event.date||null,status:event.status?.type?.name||null,teams:players,
+    value:{sport:'NFL',eventId:event.id,eventDate:event.date||null,status:event.status?.type?.name||null,teams:players,fixtureIdentityEvidence:buildFixtureIdentityEvidence(event,'nfl'),
      source:'ESPN_PUBLIC_SCOREBOARD',observedAt:new Date(now).toISOString()}});
   }
   const report=await appendD1Observations(env.INTELLIGENCE_DB,observations,now);
