@@ -29,7 +29,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          node scripts/historical-fixture-backfill.mjs v2 0 > historical-fixture-batch.json
+          node scripts/historical-fixture-backfill.mjs v1 0 > historical-fixture-batch.json
           code=$?
           set -e
           node --input-type=module -e "import fs from 'node:fs';const r=JSON.parse(fs.readFileSync('historical-fixture-batch.json'));console.log(JSON.stringify({through:r.through,totalPartitions:r.totalPartitions,cursor:r.cursor,nextCursor:r.nextCursor,externalRequests:r.externalRequests,discoveredFixtures:r.discoveredFixtures,stopReason:r.stopReason,partitions:r.captures.map(c=>({sport:c.sport,date:c.date,ok:c.ok,reason:c.reason,returnedEvents:c.returnedEvents,discovered:c.fixtures.length,rejected:c.rejected})),playByPlayCaptured:r.playByPlayCaptured,marketHistoryCaptured:r.marketHistoryCaptured,databaseWrites:r.databaseWrites,completeCoverageVerified:r.completeCoverageVerified}));"
