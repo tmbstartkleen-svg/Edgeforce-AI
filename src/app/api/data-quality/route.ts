@@ -1,3 +1,4 @@
+import {demoFallbackAllowed} from '@/lib/intelligence-core/live-source-policy.mjs';
 import {demoMarkets} from '@/lib/demo';
 import {scanMarkets} from '@/lib/scanner';
 import {applyQualityGate} from '@/lib/qualityGate';
@@ -19,9 +20,8 @@ export async function GET(){
 export async function POST(req:Request){
  const body=await req.json().catch(()=>({}));
  const provided=Array.isArray(body?.markets)&&body.markets.length?body.markets:null;
- const production=(process.env.DEPLOYMENT_ENV||process.env.VERCEL_ENV)==='production';
- if(!provided&&production&&process.env.ALLOW_DEMO_DATA!=='true'){
-  return Response.json({ok:false,error:'Explicit market rows are required; production demo fallback is disabled'},{status:400,headers:{'Cache-Control':'no-store'}});
+ if(!provided&&!demoFallbackAllowed(process.env)){
+  return Response.json({ok:false,error:'Explicit market rows are required; demo fallback is disabled'},{status:400,headers:{'Cache-Control':'no-store'}});
  }
  const markets=provided||demoMarkets;
  const rows=scanMarkets(markets,body?.risk||'Moderate');
