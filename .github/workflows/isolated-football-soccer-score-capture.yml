@@ -1,0 +1,43 @@
+name: EdgeForce isolated college football and EPL evidence
+on:
+  pull_request:
+    paths:
+      - 'src/lib/intelligence-core/multisport-score-capture.mjs'
+      - 'scripts/football-soccer-score-capture.mjs'
+      - 'tests/football-soccer-score-capture.test.mjs'
+      - '.github/workflows/isolated-football-soccer-score-capture.yml'
+permissions:
+  contents: read
+concurrency:
+  group: edgeforce-isolated-football-soccer-score-capture
+  cancel-in-progress: true
+jobs:
+  capture:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/v275-football-soccer-capture'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/multisport-score-capture.test.mjs tests/football-soccer-score-capture.test.mjs
+      - name: Collect bounded public score references
+        shell: bash
+        run: |
+          set +e
+          node scripts/football-soccer-score-capture.mjs > football-soccer-score-evidence.json
+          code=$?
+          set -e
+          node --input-type=module -e "import fs from 'node:fs';const r=JSON.parse(fs.readFileSync('football-soccer-score-evidence.json'));console.log(JSON.stringify({status:r.status,externalRequestAttempts:r.externalRequestAttempts,stoppedReason:r.stoppedReason,lanes:r.lanes.map(x=>({sport:x.sport,requestedHistoricalDays:x.requestedHistoricalDays,responseByteLimit:x.responseByteLimit,attemptedDates:x.captures.length,reasons:x.captures.map(c=>c.reason),distinctFinalEvents:x.distinctFinalEvents,targets:x.targets.length,successfulResearchRuns:x.successfulResearchRuns,simulations:x.simulations})),databaseWrites:r.databaseWrites}));"
+          exit "$code"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: football-soccer-score-evidence-${{ github.event.pull_request.head.sha }}
+          path: football-soccer-score-evidence.json
+          if-no-files-found: warn
+          retention-days: 2
