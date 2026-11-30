@@ -19,13 +19,13 @@ async function bounded(response){
  return Buffer.concat(parts);
 }
 export function completedEasternDates(now,count=14){
- if(!Number.isSafeInteger(count)||count<1||count>14)throw Error('INVALID_BACKFILL_LIMIT');
+ if(!Number.isSafeInteger(count)||count<1||count>28)throw Error('INVALID_BACKFILL_LIMIT');
  const today=easternDate(now),midnight=Date.parse(today.slice(0,4)+'-'+today.slice(4,6)+'-'+today.slice(6,8)+'T00:00:00Z');
  return Array.from({length:count},(_,i)=>new Date(midnight-(i+1)*86400000).toISOString().slice(0,10).replaceAll('-',''));
 }
 export async function probeBasketballSource({fetchImpl=fetch,clock=Date.now,requestedDate}={}){
  const started=clock(),today=easternDate(started),date=requestedDate??today;
- if(date!==today&&!completedEasternDates(started).includes(date))return {ok:false,reason:'DATE_OUTSIDE_BOUNDED_WINDOW',externalRequestAttempts:0,databaseWrites:0,rows:[]};
+ if(date!==today&&!completedEasternDates(started,28).includes(date))return {ok:false,reason:'DATE_OUTSIDE_BOUNDED_WINDOW',externalRequestAttempts:0,databaseWrites:0,rows:[]};
  const sourceUrl=source.endpoint+'?dates='+date;
  const base={schema:'NBA_PUBLIC_SCOREBOARD_PROBE_V1',sourceUrl,requestedEasternDate:date,externalRequestAttempts:1,automaticRetries:0,paidOddsApiRequests:0,databaseWrites:0,sourceAuthenticityCertified:false,sourceUsageRightsCertified:false,calibrationEligible:false,executionEligible:false};
  const fail=reason=>({...base,ok:false,reason,rows:[]});
