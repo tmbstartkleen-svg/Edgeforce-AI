@@ -1,0 +1,73 @@
+name: EdgeForce V292 research release evidence
+on:
+  pull_request:
+    paths:
+      - 'src/lib/intelligence-core/dashboard-release-evidence*'
+      - 'src/components/UnifiedResearchPanel.tsx'
+      - 'tests/dashboard-release-evidence.test.mjs'
+      - '.github/workflows/isolated-dashboard-release-evidence.yml'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  release-evidence:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/v292-dashboard-release-evidence'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Re-run complete offline research regression suite
+        run: node --test tests/historical-fixture-backfill.test.mjs tests/basketball-action-probe.test.mjs tests/historical-market-alignment.test.mjs tests/market-path-research.test.mjs tests/scalp-paper-accounting.test.mjs tests/historical-replay-ledger.test.mjs tests/unified-research-snapshot.test.mjs tests/unified-readiness.test.mjs tests/resumable-fixture-manifest.test.mjs tests/readonly-stream-recorder.test.mjs tests/unified-evidence-identity.test.mjs tests/chronological-calibration-evidence.test.mjs tests/prospective-forecast-journal.test.mjs tests/dashboard-release-evidence.test.mjs
+      - name: Verify exact V290 archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15361806433" > metadata.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15361806433/zip" > evidence.zip
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          m=json.loads(pathlib.Path('metadata.json').read_text())
+          p=pathlib.Path('evidence.zip')
+          d='400e2ea438ab3e22712d533523a078efbc4d6fda067eacb611ace2c00d879808'
+          assert m['id']==15361806433 and m['workflow_run']['id']==46388338152 and m['workflow_run']['head_sha']=='39e899c0ec2807b710767c6f12821dbddf9f2099' and not m['expired']
+          assert p.stat().st_size<2*1024*1024 and m['digest']=='sha256:'+d and hashlib.sha256(p.read_bytes()).hexdigest()==d
+          with zipfile.ZipFile(p) as z:
+              assert set(z.namelist())=={'calibration-evidence.json','continued-fixture-manifest.json','continued-manifest-summary.json'} and len(z.namelist())==3
+              for name in ['calibration-evidence.json','continued-manifest-summary.json']:
+                  assert z.getinfo(name).file_size<=1024*1024
+                  pathlib.Path(name).write_bytes(z.read(name))
+          PY
+      - name: Reconcile dashboard coverage with actual manifest and preserve blocked readiness
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          import {releaseEvidence as r,releaseCoverage} from './src/lib/intelligence-core/dashboard-release-evidence.mjs';
+          const read=p=>JSON.parse(fs.readFileSync(p));
+          const a=read('continued-manifest-summary.json').after,c=read('calibration-evidence.json');
+          assert.equal(r.historical.fixtures,a.distinctFixtureReferences);
+          assert.equal(r.historical.attempted,a.attemptedPartitions);
+          assert.equal(r.historical.total,a.totalPartitions);
+          assert.equal(r.historical.nonempty,a.partitionStates.REFERENCE_CAPTURED);
+          assert.equal(r.historical.emptyUnverified,a.partitionStates.EMPTY_UNVERIFIED);
+          assert.equal(r.performance.training,c.verifiedTrainingGames);
+          assert.equal(r.performance.holdout,c.verifiedHoldoutGames);
+          assert.equal(r.productionPromotionEligible,false);
+          const report={schema:'EDGEFORCE_V292_RESEARCH_RELEASE_EVIDENCE_V1',evidence:r,coverage:releaseCoverage(),productionPromotionEligible:false,executionEligible:false,browserAcceptanceVerified:false,continuousRefreshCertified:false};
+          fs.writeFileSync('dashboard-release-evidence.json',JSON.stringify(report,null,2));
+          console.log(JSON.stringify(report));
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v292-dashboard-release-evidence-${{ github.event.pull_request.head.sha }}
+          path: dashboard-release-evidence.json
+          if-no-files-found: warn
+          retention-days: 7
