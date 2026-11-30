@@ -11,7 +11,7 @@ const sha=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
 const copy=x=>JSON.parse(JSON.stringify(x));
 const ZERO='0'.repeat(64);
 const FLAGS={executionEligible:false,calibrationEligible:false,prospectiveAvailabilityVerified:false,fillEvidence:false,productionPromotionEligible:false};
-const fail=reason=>({ok:false,reason,brier:null,logLoss:null,netRoi:null,...FLAGS});
+const fail=(reason,details={})=>({...details,ok:false,reason,brier:null,logLoss:null,netRoi:null,...FLAGS});
 const key=r=>JSON.stringify([r.sport,r.marketKey,r.eventId,r.selectionId,r.modelVersion]);
 const cohortKey=r=>JSON.stringify([r.sport,r.marketKey,r.eventId,r.modelVersion]);
 function validForecast(r){
