@@ -65,8 +65,7 @@ jobs:
           report=raw.decode('utf-8','replace')
           counts={}
           for k in ['tests','pass','fail','cancelled','skipped']:
-              m=re.findall(r'^# '+k+r' (\d+)\s*
-,report,re.M)
+              m=re.findall(r'^# '+k+r' (\d+)\s*$',report,re.M)
               counts[k]=int(m[0]) if len(m)==1 else None
           phases={k:os.environ[k.upper()+'_OUTCOME'] for k in ['install','syntax','regression']}
           ok=all(v=='success' for v in phases.values()) and counts=={'tests':8,'pass':8,'fail':0,'cancelled':0,'skipped':0}
