@@ -1,0 +1,147 @@
+name: EdgeForce EPL historical price staging import
+on:
+  push:
+    branches: ['ops/market-history-expansion']
+    paths: ['.github/workflows/operational-epl-price-import.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-epl-price-references-import
+  cancel-in-progress: false
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Retrieve exact source capture
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head=3251e0b8c2fad817b9f339700bf9080e1ae851d0
+          run=0
+          for attempt in $(seq 1 18); do
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/operational-epl-price-references.yml/runs?head_sha=$head&event=push&per_page=20" > runs.json
+            run=$(jq -er --arg head "$head" '[.workflow_runs[]|select(.head_sha==$head and .status=="completed" and .event=="push")]|if length==1 then .[0].id elif length==0 then 0 else error("ambiguous runs") end' runs.json)
+            if [ "$run" != 0 ]; then break; fi
+            sleep 10
+          done
+          test "$run" != 0
+          echo "$run" > run-id
+          jq -er --argjson run "$run" '.workflow_runs[]|select(.id==$run)|.conclusion' runs.json > conclusion
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" > artifacts.json
+          aid=$(jq -er '[.artifacts[]|select(.name=="edgeforce-epl-price-references-3251e0b8c2fad817b9f339700bf9080e1ae851d0" and .expired==false)]|if length==1 then .[0].id else error("source artifact unavailable") end' artifacts.json)
+          echo "$aid" > artifact-id
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid" > metadata.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid/zip" > source.zip
+      - name: Reconcile final scores and source clock diagnostics
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re,urllib.request,urllib.error,zipfile
+          P=pathlib.Path
+          def check(x,msg):
+              if not x:raise RuntimeError(msg)
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          js=lambda x:json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False)
+          run=int(P('run-id').read_text());aid=int(P('artifact-id').read_text());head='3251e0b8c2fad817b9f339700bf9080e1ae851d0'
+          m=json.load(open('metadata.json'));z=P('source.zip')
+          check(m['id']==aid and m['workflow_run']['id']==run and m['workflow_run']['head_sha']==head and not m['expired'],'source identity')
+          check(z.stat().st_size<2000000 and m['digest']=='sha256:'+sha(z.read_bytes()),'archive checksum')
+          with zipfile.ZipFile(z) as f:
+              check(set(f.namelist())=={'epl-price-reference.json','epl-price-summary.json'} and len(f.namelist())==2,'members')
+              check(all(i.file_size<8000000 for i in f.infolist()),'member size')
+              raw=f.read('epl-price-reference.json');a=json.loads(raw);s=json.loads(f.read('epl-price-summary.json'))
+          flags=['calibrationEligible','executionEligible','marketIdentityCertified','marketAvailabilityVerified','fillEvidence']
+          check(a['schema']=='EDGEFORCE_EPL_PRICE_REFERENCE_V1' and s['archiveSha256']==sha(raw) and all(s[k] is False for k in flags) and s['paidOddsApiRequests']==0,'source summary')
+          snap='2026-11-30-15362221701';account='de9b84b39940a0b5b622ae5d27b415dc';db='882a6b98-2577-48a4-b7cc-21e49c9cc649'
+          token=os.environ.get('CLOUDFLARE_D1_API_TOKEN');check(token and os.environ.get('CLOUDFLARE_ACCOUNT_ID')==account,'staging credentials absent')
+          base='https://api.cloudflare.com/client/v4/accounts/'+account+'/d1/database/'+db
+          def call(suffix,body=None):
+              req=urllib.request.Request(base+suffix,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'},method='POST' if body is not None else 'GET')
+              try:
+                  with urllib.request.urlopen(req,timeout=30) as resp:r=json.load(resp)
+              except urllib.error.HTTPError as e:raise RuntimeError('D1 HTTP '+str(e.code)) from None
+              check(r.get('success') is True,'D1 failed')
+              if body is not None:check(all(x.get('success') is True for x in r['result']),'statement failed')
+              return r['result']
+          def q(sql,params=()):
+              return call('/query',{'sql':sql,'params':list(params)})[0].get('results',[])
+          d=call('');check(d['uuid']==db and d['name']=='edgeforce-intelligence-staging','wrong database')
+          check(q('SELECT record_count,games,goals,record_set_sha256 FROM ef_ref_epl_key_import WHERE snapshot_id=? AND source_artifact=15369171245',[snap])==[{'record_count':132,'games':8,'goals':16,'record_set_sha256':'139f2d60333b706215c6d0a2dbbfea0e19a9c93a62aef5b057ec0df68859cfff'}],'EPL key-event certificate')
+          import datetime,bisect,math
+          check(q('SELECT record_count,record_set_sha256 FROM ef_ref_epl_market_metadata_import WHERE snapshot_id=? AND source_artifact=15369461685',[snap])==[{'record_count':8,'record_set_sha256':'2a0d33369c2cb882908145ac39a007fb2b1d4ed18f4183cd9b694bed2484ce1f'}],'metadata certificate')
+          check(s['venue']=='POLYMARKET_GLOBAL' and s['requests']<=20 and s['databaseWrites']==0 and s['attemptedGames']==len(a['results'])<=5,'capture limits')
+          q("""CREATE TABLE IF NOT EXISTS ef_ref_epl_price_capture (source_run INTEGER PRIMARY KEY,source_artifact INTEGER NOT NULL,summary_json TEXT NOT NULL CHECK(json_valid(summary_json)),verified_at TEXT NOT NULL)""")
+          diagnostics={'summary':s,'conclusion':P('conclusion').read_text().strip(),'games':[{'eventId':g['eventId'],'reason':g['reason'],'requests':[{k:r.get(k) for k in ('status','sha256')} for r in g['requests']],'series':len(g['observations'])} for g in a['results']]}
+          q("INSERT INTO ef_ref_epl_price_capture VALUES (?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now')) ON CONFLICT DO NOTHING",[run,aid,js(diagnostics)])
+          rows=[];seen=set();price_count=pair_count=complete=requests=0
+          roles={'HOME','DRAW','AWAY'}
+          epoch=lambda t:datetime.datetime.fromisoformat(t.replace('Z','+00:00')).timestamp()
+          hash_ok=lambda x:isinstance(x,str) and re.fullmatch('[a-f0-9]{64}',x) is not None
+          for g in a['results']:
+              event=g['eventId'];check(event not in seen and all(g[k] is False for k in flags),'event identity');seen.add(event)
+              requests+=len(g['requests']);check(len(g['requests'])<=4,'request cap')
+              p=q("SELECT payload_json FROM ef_ref_epl_market_metadata WHERE snapshot_id=? AND source_artifact=15369461685 AND event_id=?",[snap,event])
+              check(len(p)==1,'metadata missing');parent=json.loads(p[0]['payload_json']);check(parent['fixture']==g['fixture'],'fixture mismatch')
+              actions=[json.loads(x['payload_json']) for x in q("SELECT payload_json FROM ef_ref_epl_key_event WHERE snapshot_id=? AND source_artifact=15369171245 AND event_id=?",[snap,event])]
+              check(actions and len({x['playId'] for x in actions})==len(actions),'event parent missing')
+              by_id={x['playId']:x for x in actions}
+              if not g['observations']:continue
+              cands=g['candidates'];check(len(cands)==3 and {c['role'] for c in cands}==roles,'incomplete candidate roles')
+              check(len({c[k] for c in cands for k in ('yesToken','noToken')})==6,'duplicate tokens')
+              old=[c for r in parent['responses'] if r.get('status')==200 and r.get('eventSlugMatches') for c in r.get('candidates',[])]
+              for c in cands:
+                  matches=[o for o in old if o['id']==c['marketId'] and o['slug']==c['slug'] and o['rulesHash']==c['rulesHash']]
+                  check(len(matches)==1 and re.fullmatch('[0-9]{1,78}',c['yesToken']),'candidate lineage mismatch')
+              by_role={c['role']:c for c in cands};observed=set()
+              for o in g['observations']:
+                  role=o['role'];check(role in roles and role not in observed and o['contractId']==by_role[role]['yesToken'],'series identity')
+                  observed.add(role);points=o['points'];al=o['alignment'];check(al['ok'] and al['matchedActions']==len(al['rows']),'alignment summary')
+                  ts={};meta=g['requests'][0];check(meta['status']==200 and hash_ok(meta['sha256']),'metadata receipt')
+                  hist=[r for r in g['requests'] if r.get('status')==200 and ('market='+o['contractId']+'&') in r.get('url','')]
+                  check(len(hist)==1 and hash_ok(hist[0]['sha256']),'history receipt')
+                  for v in points:
+                      t=v['observedAtUnix'];p=v['price'];check(type(t) is int and 1767225600<=t<1798761600 and t not in ts and type(p) in (int,float) and math.isfinite(p) and 0<=p<=1,'price domain')
+                      check(v['eventId']==event and v['sport']=='soccer-epl' and v['venue']=='POLYMARKET_GLOBAL' and v['contractId']==o['contractId'] and v['outcomeId']==role and v['rulesHash']==by_role[role]['rulesHash'] and v['identityEvidenceHash']==meta['sha256'] and v['receiptSha256']==hist[0]['sha256'] and v['availableNotBeforeUnix']==t and v['executable'] is False and v['fillEvidence'] is False and v['bid'] is None and v['ask'] is None,'price lineage')
+                      ts[t]=p;payload=js(v);rows.append((snap,aid,event,'price',js([o['contractId'],t]),payload,sha(payload.encode())));price_count+=1
+                  sorted_t=sorted(ts);expected={}
+                  for k,action in by_id.items():
+                      at=epoch(action['wallClockAt']);i=bisect.bisect_left(sorted_t,at)-1
+                      if i>=0 and at-sorted_t[i]<=60:expected[k]=sorted_t[i]
+                  actual=set()
+                  for v in al['rows']:
+                      k=v['playId'];t=v['marketObservedAtUnix']
+                      check(k in expected and k not in actual and t==expected[k] and v['price']==ts[t] and v['eventId']==event and v['contractId']==o['contractId'] and v['venue']=='POLYMARKET_GLOBAL' and v['actionWallClockAt']==by_id[k]['wallClockAt'] and v['lagSeconds']==epoch(v['actionWallClockAt'])-t and v['liveAvailabilityVerified'] is False and v['fillEvidence'] is False and v['bid'] is None and v['ask'] is None,'pair mismatch')
+                      actual.add(k);payload=js(v);rows.append((snap,aid,event,'pair',js([o['contractId'],k]),payload,sha(payload.encode())));pair_count+=1
+                  check(actual==set(expected),'incomplete pair set')
+              complete+=int(observed==roles and all(o['points'] for o in g['observations']))
+          check((price_count,pair_count,complete,requests)==(s['priceSamples'],s['matchedActionPricePairs'],s['gamesWithCompleteThreeOutcomeHistory'],s['requests']),'summary mismatch')
+          check(P('conclusion').read_text().strip()=='success' and price_count>0,'capture has no usable price references')
+          q("""CREATE TABLE IF NOT EXISTS ef_ref_epl_price (snapshot_id TEXT NOT NULL REFERENCES ef_ref_snapshot(snapshot_id),source_artifact INTEGER NOT NULL,event_id TEXT NOT NULL,kind TEXT NOT NULL CHECK(kind IN ('price','pair')),row_key TEXT NOT NULL,payload_json TEXT NOT NULL CHECK(json_valid(payload_json)),row_sha256 TEXT NOT NULL,PRIMARY KEY(snapshot_id,source_artifact,event_id,kind,row_key))""")
+          q("""CREATE TABLE IF NOT EXISTS ef_ref_epl_price_import (snapshot_id TEXT NOT NULL REFERENCES ef_ref_snapshot(snapshot_id),source_artifact INTEGER NOT NULL,source_run INTEGER NOT NULL,record_count INTEGER NOT NULL,price_samples INTEGER NOT NULL,matched_pairs INTEGER NOT NULL,complete_games INTEGER NOT NULL,record_set_sha256 TEXT NOT NULL,verified_at TEXT NOT NULL,calibration_eligible INTEGER NOT NULL CHECK(calibration_eligible=0),execution_eligible INTEGER NOT NULL CHECK(execution_eligible=0),PRIMARY KEY(snapshot_id,source_artifact))""")
+          cols='snapshot_id,source_artifact,event_id,kind,row_key,payload_json,row_sha256';expected=sorted(rows,key=lambda r:r[2:5])
+          check(len({r[2:5] for r in rows})==len(rows),'duplicate row key')
+          for i in range(0,len(rows),10):
+              part=rows[i:i+10];q('INSERT INTO ef_ref_epl_price('+cols+') VALUES '+','.join(['(?,?,?,?,?,?,?)']*len(part))+' ON CONFLICT DO NOTHING',[v for r in part for v in r])
+          got=[]
+          for i in range(0,len(rows)+1,100):
+              got.extend(q('SELECT '+cols+' FROM ef_ref_epl_price WHERE snapshot_id=? AND source_artifact=? ORDER BY event_id,kind,row_key LIMIT 100 OFFSET ?',[snap,aid,i]))
+          check([tuple(x[k] for k in cols.split(',')) for x in got]==expected and q('PRAGMA foreign_key_check')==[],'readback failed')
+          digest=sha(js(expected).encode())
+          q("INSERT INTO ef_ref_epl_price_import VALUES (?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),0,0) ON CONFLICT DO NOTHING",[snap,aid,run,len(rows),price_count,pair_count,complete,digest])
+          check(q('SELECT record_count,record_set_sha256 FROM ef_ref_epl_price_import WHERE snapshot_id=? AND source_artifact=?',[snap,aid])==[{'record_count':len(rows),'record_set_sha256':digest}],'marker conflict')
+          report={'verified':True,'sourceRun':run,'sourceArtifact':aid,'recordCount':len(rows),'recordSetSha256':digest,'summary':s}
+          P('epl-price-import-verification.json').write_text(json.dumps(report,indent=2))
+          print(json.dumps(report))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: epl-price-import-verification
+          path: epl-price-import-verification.json
+          if-no-files-found: warn
+          retention-days: 30
