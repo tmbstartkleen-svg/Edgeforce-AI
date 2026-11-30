@@ -1,0 +1,61 @@
+name: EdgeForce V281 isolated historical market price probe
+on:
+  pull_request:
+    paths:
+      - 'scripts/isolated-historical-polymarket-probe.mjs'
+      - '.github/workflows/isolated-historical-market-probe.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-v281-public-market-history
+  cancel-in-progress: true
+jobs:
+  historical-price-probe:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/v281-market-history-alignment'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/historical-market-alignment.test.mjs
+      - name: Verify exact V280 basketball action artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15359074886" > metadata.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15359074886/zip" > actions.zip
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          m=json.loads(pathlib.Path('metadata.json').read_text())
+          expected='sha256:1120b81818e31cdfd707e75b9676ada3c9d6e15c63158e229a7f81cca6ee59c8'
+          p=pathlib.Path('actions.zip')
+          assert m['id']==15359074886 and m['workflow_run']['id']==46384549012 and m['workflow_run']['head_sha']=='fbf6041d0ff4382d9bdd5f59532010223feebd3c' and not m['expired']
+          assert p.stat().st_size<2*1024*1024 and m['digest']==expected and 'sha256:'+hashlib.sha256(p.read_bytes()).hexdigest()==expected
+          with zipfile.ZipFile(p) as z:
+              assert z.namelist()==['basketball-action-evidence.json']
+              assert z.getinfo('basketball-action-evidence.json').file_size<=8*1024*1024
+              pathlib.Path('basketball-action-evidence.json').write_bytes(z.read('basketball-action-evidence.json'))
+          PY
+      - name: Capture bounded historical price references
+        shell: bash
+        run: |
+          set +e
+          node scripts/isolated-historical-polymarket-probe.mjs basketball-action-evidence.json > historical-market-evidence.json
+          code=$?
+          set -e
+          node --input-type=module -e "import fs from 'node:fs';const r=JSON.parse(fs.readFileSync('historical-market-evidence.json'));console.log(JSON.stringify({reason:r.reason,eventId:r.eventId,requests:r.requests.map(x=>({status:x.status,bytes:x.bytes})),candidateCount:r.marketCandidates.length,series:r.observations.map(x=>({outcome:x.outcome,points:x.points.length,matchedActions:x.alignment.matchedActions,stale:x.alignment.staleMarketObservation,missing:x.alignment.missingActionClock,unmatched:x.alignment.noEarlierObservation})),executionEligible:r.executionEligible,calibrationEligible:r.calibrationEligible,databaseWrites:r.databaseWrites}));"
+          exit "$code"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v281-historical-market-evidence-${{ github.event.pull_request.head.sha }}
+          path: historical-market-evidence.json
+          if-no-files-found: warn
+          retention-days: 7
