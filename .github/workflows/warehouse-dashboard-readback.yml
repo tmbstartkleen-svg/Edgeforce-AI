@@ -1,7 +1,7 @@
 name: EdgeForce warehouse dashboard readback
 on:
   push:
-    branches: ['ops/warehouse-dashboard-readback']
+    branches: ['ops/warehouse-dashboard-readback','ops/market-history-expansion']
     paths:
       - 'worker/d1-research-warehouse.ts'
       - 'worker/index.ts'
