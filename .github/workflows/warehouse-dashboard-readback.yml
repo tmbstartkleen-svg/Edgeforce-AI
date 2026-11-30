@@ -22,5 +22,66 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22
-      - run: npm ci --ignore-scripts
-      - run: node --test tests/d1-research-warehouse.test.mjs
+      - name: Install dependencies
+        id: install
+        run: npm ci --ignore-scripts
+      - name: Check test syntax
+        id: syntax
+        run: node --check tests/d1-research-warehouse.test.mjs
+      - name: Verify warehouse readback
+        id: regression
+        run: |
+          set -o pipefail
+          node --test --test-reporter=tap tests/d1-research-warehouse.test.mjs | tee warehouse-test.tap
+      - name: Persist bounded verification receipt in isolated staging
+        if: always() && github.ref_name == 'ops/market-history-expansion'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+          INSTALL_OUTCOME: ${{ steps.install.outcome }}
+          SYNTAX_OUTCOME: ${{ steps.syntax.outcome }}
+          REGRESSION_OUTCOME: ${{ steps.regression.outcome }}
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re,urllib.request
+          account='de9b84b39940a0b5b622ae5d27b415dc';db='882a6b98-2577-48a4-b7cc-21e49c9cc649'
+          token=os.environ.get('CLOUDFLARE_D1_API_TOKEN')
+          if not token or os.environ.get('CLOUDFLARE_ACCOUNT_ID')!=account:raise RuntimeError('staging credentials unavailable')
+          base='https://api.cloudflare.com/client/v4/accounts/'+account+'/d1/database/'+db
+          def call(suffix,body=None):
+              req=urllib.request.Request(base+suffix,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'},method='POST' if body is not None else 'GET')
+              with urllib.request.urlopen(req,timeout=30) as r:x=json.load(r)
+              if x.get('success') is not True:raise RuntimeError('D1 receipt request failed')
+              if body is not None and not all(y.get('success') is True for y in x['result']):raise RuntimeError('D1 receipt statement failed')
+              return x['result']
+          d=call('')
+          if d['uuid']!=db or d['name']!='edgeforce-intelligence-staging':raise RuntimeError('wrong staging database')
+          def q(sql,params=()):
+              return call('/query',{'sql':sql,'params':list(params)})[0].get('results',[])
+          head=os.environ['GITHUB_SHA'];run=os.environ['GITHUB_RUN_ID'];attempt=int(os.environ['GITHUB_RUN_ATTEMPT'])
+          if not re.fullmatch('[a-f0-9]{40}',head) or not run.isdigit() or attempt<1:raise RuntimeError('invalid CI identity')
+          p=pathlib.Path('warehouse-test.tap');raw=p.read_bytes() if p.exists() else b''
+          if len(raw)>1000000:raise RuntimeError('test report too large')
+          report=raw.decode('utf-8','replace')
+          counts={}
+          for k in ['tests','pass','fail','cancelled','skipped']:
+              m=re.findall(r'^# '+k+r' (\d+)\s*
+,report,re.M)
+              counts[k]=int(m[0]) if len(m)==1 else None
+          phases={k:os.environ[k.upper()+'_OUTCOME'] for k in ['install','syntax','regression']}
+          ok=all(v=='success' for v in phases.values()) and counts=={'tests':8,'pass':8,'fail':0,'cancelled':0,'skipped':0}
+          receipt=json.dumps({'phases':phases,'counts':counts,'reportSha256':hashlib.sha256(raw).hexdigest() if raw else None,'passed':ok,'productionAuthorized':False},sort_keys=True,separators=(',',':'))
+          q("CREATE TABLE IF NOT EXISTS ef_ref_dashboard_ci_receipt (head_sha TEXT NOT NULL,run_id TEXT NOT NULL,attempt INTEGER NOT NULL,receipt_json TEXT NOT NULL CHECK(json_valid(receipt_json)),verified_at TEXT NOT NULL,PRIMARY KEY(head_sha,run_id,attempt))")
+          q("INSERT INTO ef_ref_dashboard_ci_receipt VALUES (?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now')) ON CONFLICT DO NOTHING",[head,run,attempt,receipt])
+          if q("SELECT receipt_json FROM ef_ref_dashboard_ci_receipt WHERE head_sha=? AND run_id=? AND attempt=?",[head,run,attempt])!=[{'receipt_json':receipt}]:raise RuntimeError('receipt readback mismatch')
+          print(json.dumps({'head':head,'run':run,'attempt':attempt,'passed':ok,'counts':counts}))
+          if not ok:raise RuntimeError('regression verification not passed')
+          PY
+      - name: Preserve test report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: warehouse-readback-test-${{ github.sha }}
+          path: warehouse-test.tap
+          if-no-files-found: warn
+          retention-days: 30
