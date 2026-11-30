@@ -19,13 +19,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          head=ea20d9c2b8cd7144265a826cc7883c4f864718c4
+          head=2566b55a7673043463ee5921baeb0d3b6c83ff18
           gh api "repos/$GITHUB_REPOSITORY/actions/workflows/operational-market-history-expansion.yml/runs?head_sha=$head&event=push&per_page=20" > runs.json
-          run=$(jq -er '[.workflow_runs[]|select(.head_sha=="ea20d9c2b8cd7144265a826cc7883c4f864718c4" and .event=="push" and .status=="completed")]|if length==1 then .[0].id else error("exact completed run unavailable") end' runs.json)
+          run=$(jq -er '[.workflow_runs[]|select(.head_sha=="2566b55a7673043463ee5921baeb0d3b6c83ff18" and .event=="push" and .status=="completed")]|if length==1 then .[0].id else error("exact completed run unavailable") end' runs.json)
           echo "$run" > run-id
           jq -er --argjson run "$run" '.workflow_runs[]|select(.id==$run)|.conclusion' runs.json > conclusion
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" > artifacts.json
-          aid=$(jq -r '[.artifacts[]|select(.name=="edgeforce-market-history-expansion-ea20d9c2b8cd7144265a826cc7883c4f864718c4" and .expired==false)]|if length==1 then .[0].id else 0 end' artifacts.json)
+          aid=$(jq -r '[.artifacts[]|select(.name=="edgeforce-market-history-expansion-2566b55a7673043463ee5921baeb0d3b6c83ff18" and .expired==false)]|if length==1 then .[0].id else 0 end' artifacts.json)
           echo "$aid" > artifact-id
           if [ "$aid" != 0 ]; then
             gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid" > metadata.json
@@ -44,7 +44,7 @@ jobs:
           sha=lambda b:hashlib.sha256(b).hexdigest()
           js=lambda x:json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False)
           hx=lambda x:isinstance(x,str) and re.fullmatch('[a-f0-9]{64}',x)
-          head='ea20d9c2b8cd7144265a826cc7883c4f864718c4';run=int(P('run-id').read_text());aid=int(P('artifact-id').read_text());conclusion=P('conclusion').read_text().strip()
+          head='2566b55a7673043463ee5921baeb0d3b6c83ff18';run=int(P('run-id').read_text());aid=int(P('artifact-id').read_text());conclusion=P('conclusion').read_text().strip()
           snap='2026-11-30-15362221701';account='de9b84b39940a0b5b622ae5d27b415dc';db='882a6b98-2577-48a4-b7cc-21e49c9cc649'
           token=os.environ.get('CLOUDFLARE_D1_API_TOKEN');check(token and os.environ.get('CLOUDFLARE_ACCOUNT_ID')==account,'staging credentials absent')
           base='https://api.cloudflare.com/client/v4/accounts/'+account+'/d1/database/'+db
