@@ -1,0 +1,47 @@
+name: EdgeForce isolated staging warehouse import
+on:
+  push:
+    branches:
+      - 'ops/staging-reference-warehouse'
+    paths:
+      - 'scripts/import-staging-reference-warehouse.py'
+      - '.github/workflows/operational-staging-reference-import.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-isolated-staging-reference-import
+  cancel-in-progress: false
+jobs:
+  staging-import:
+    if: github.repository == 'tmbstartkleen-svg/Edgeforce-AI' && github.ref == 'refs/heads/ops/staging-reference-warehouse'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Acquire exact source archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for id in 15360889401 15362221701 15360501698; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" > "$id.json"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$id.zip"
+          done
+      - name: Reconstruct and validate isolated local relational warehouse
+        run: python3 scripts/import-staging-reference-warehouse.py
+      - name: Import only into the existing isolated staging database and verify exact readback
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+        run: python3 scripts/import-staging-reference-warehouse.py --remote
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: staging-reference-import-verification-${{ github.sha }}
+          path: staging-import-verification.json
+          if-no-files-found: warn
+          retention-days: 30
