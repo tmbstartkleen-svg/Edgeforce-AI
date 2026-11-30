@@ -1,0 +1,74 @@
+name: EdgeForce V284 isolated historical replay ledger
+on:
+  pull_request:
+    paths:
+      - 'src/lib/intelligence-core/historical-replay-ledger.mjs'
+      - 'tests/historical-replay-ledger.test.mjs'
+      - '.github/workflows/isolated-historical-replay-ledger.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-v284-replay-ledger
+  cancel-in-progress: true
+jobs:
+  replay-ledger:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/v284-replay-ledger'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/historical-replay-ledger.test.mjs
+      - name: Verify exact V281 and V283 artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for id in 15360501698 15361125552; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" > "$id.json"
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$id.zip"
+          done
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          expected=[
+            (15360501698,46384993246,'9c74aa0034c08a9f3fc845bddf11c86485c20710','b46be828da47b7bec81ba8c80be66d938557b58eb6495d905e0d02ab4a4b6901','historical-market-evidence.json'),
+            (15361125552,46385792760,'0400fc698b66469ca824f875f841d6402a8e15d9','bdc3dcacb399fbce3e66b0a1c768e5736d1782b66a97be6d18cf822357023b6d','scalp-accounting-evidence.json')]
+          for ident,run,head,digest,name in expected:
+              m=json.loads(pathlib.Path(f'{ident}.json').read_text())
+              p=pathlib.Path(f'{ident}.zip')
+              assert m['id']==ident and m['workflow_run']['id']==run and m['workflow_run']['head_sha']==head and not m['expired']
+              assert p.stat().st_size<1024*1024 and m['digest']=='sha256:'+digest and hashlib.sha256(p.read_bytes()).hexdigest()==digest
+              with zipfile.ZipFile(p) as z:
+                  assert z.namelist()==[name] and z.getinfo(name).file_size<=8*1024*1024
+                  pathlib.Path(name).write_bytes(z.read(name))
+          PY
+      - name: Separate historical evidence from synthetic ledger replay
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {classifyHistoricalReplayEvidence,replaySyntheticLedger} from './src/lib/intelligence-core/historical-replay-ledger.mjs';
+          const read=p=>JSON.parse(fs.readFileSync(p));
+          const historical=classifyHistoricalReplayEvidence({marketArchive:read('historical-market-evidence.json'),accountingReport:read('scalp-accounting-evidence.json')});
+          if(historical.reason!=='HISTORICAL_BOOK_AND_FILL_EVIDENCE_MISSING'||historical.priceSamples!==286||historical.matchedActionPricePairs!==941)throw Error('Historical reference gate mismatch');
+          const e=(at)=>({kind:'ENTRY_INTENT',at,quantity:100,limitMicros:510000,ttlSeconds:20});
+          const x=(at,limitMicros=0)=>({kind:'EXIT_INTENT',at,limitMicros,ttlSeconds:20});
+          const b=(at,bidMicros=490000,askMicros=500000)=>({kind:'BOOK',at,bidMicros,askMicros,bidDepth:100,askDepth:100});
+          const synthetic=replaySyntheticLedger({fixtureKind:'SYNTHETIC_FIXED_TEST_V1',initialCapitalMicros:100000000,feeMicros:100000,slippageMicros:1000,events:[e(1),b(2),x(3),b(4,530000,540000),e(5),b(6),x(7),b(8,450000,460000),e(9),b(10),x(11,600000),b(12,530000,540000)]});
+          if(!synthetic.ok||!synthetic.capitalReconciles||synthetic.entries!==3||synthetic.exits!==2||synthetic.unresolvedPositionCount!==1)throw Error('Synthetic reconciliation failure');
+          const report={schema:'V284_REPLAY_LEDGER_EVIDENCE_V1',project:'EdgeForce',historical,synthetic,paidOddsApiRequests:0,databaseWrites:0,executionEligible:false,calibrationEligible:false};
+          fs.writeFileSync('replay-ledger-evidence.json',JSON.stringify(report,null,2));
+          console.log(JSON.stringify({historical,synthetic:{entries:synthetic.entries,exits:synthetic.exits,winningRoundTrips:synthetic.winningRoundTrips,losingRoundTrips:synthetic.losingRoundTrips,exitUnfilled:synthetic.exitUnfilled,cashMicros:synthetic.cashMicros,unresolvedCostMicros:synthetic.unresolvedCostMicros,capitalReconciles:synthetic.capitalReconciles,classification:synthetic.classification}}));
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v284-replay-ledger-evidence-${{ github.event.pull_request.head.sha }}
+          path: replay-ledger-evidence.json
+          if-no-files-found: warn
+          retention-days: 7
