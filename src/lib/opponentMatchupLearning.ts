@@ -1,3 +1,6 @@
+import {resolveUniquePlayer} from './intelligence-core/scoped-player-injury.mjs';
+import {playerPropDirection} from './intelligence-core/player-workload-research.mjs';
+import {finiteStat} from './intelligence-core/recent-player-history.mjs';
 import {db} from './db';
 import type {ContextProvenance,Market} from './types';
 import {normalizePlayerName} from './playerWarehouse';
@@ -18,13 +21,13 @@ export type PlayerOpponentMatchupProfile={
 };
 
 const obj=(v:unknown):AnyRow=>v&&typeof v==='object'&&!Array.isArray(v)?v as AnyRow:{};
-const num=(v:unknown)=>{const n=typeof v==='number'?v:Number(v);return Number.isFinite(n)?n:undefined;};
+const num=finiteStat;
 const clamp=(n:number,min=-1,max=1)=>Math.max(min,Math.min(max,n));
 const key=(v:string)=>v.toLowerCase().replace(/[^a-z0-9]+/g,'');
 const teamKey=(v:string)=>normalizePlayerName(v);
 const mean=(xs:number[])=>xs.length?xs.reduce((s,x)=>s+x,0)/xs.length:0;
 const std=(xs:number[])=>{if(xs.length<2)return 0;const m=mean(xs);return Math.sqrt(xs.reduce((s,x)=>s+(x-m)**2,0)/xs.length);};
-const direction=(m:Market)=>{const t=(m.market+' '+m.selection).toLowerCase();return t.includes('under')?-1:t.includes('over')?1:0;};
+const direction=playerPropDirection;
 const statFor=(m:Market)=>{
  if(m.playerContext?.statKey)return key(m.playerContext.statKey);
  const text=(m.market+' '+m.selection).toLowerCase();
@@ -241,9 +244,9 @@ export async function enrichMarketsWithOpponentMatchups(markets:Market[]){
   where normalized_name in ${sql(names)}
  `;
  if(!athletes.length)return {markets,matched:0,profiles:0,playerProfiles:0};
- const byName=new Map((athletes as any[]).map(x=>[String(x.normalizedName),x]));
+ const targetAthletes=athletes as any[];
  const opponentKeys=[...new Set(candidates.map(m=>{
-  const a=byName.get(normalizePlayerName(m.playerContext!.name));
+  const a=resolveUniquePlayer(targetAthletes,{name:m.playerContext!.name,sport:m.sport,team:m.playerContext?.team});
   return teamKey(opponentFor(m,m.playerContext?.team||a?.team));
  }).filter(Boolean))];
  const sports=[...new Set(candidates.map(x=>x.sport))];
@@ -276,7 +279,7 @@ export async function enrichMarketsWithOpponentMatchups(markets:Market[]){
  const enriched=markets.map(m=>{
   const player=m.playerContext;
   if(!player?.name)return m;
-  const athlete=byName.get(normalizePlayerName(player.name));
+  const athlete=resolveUniquePlayer(targetAthletes,{name:player.name,sport:m.sport,team:player.team});
   if(!athlete)return m;
   const opponent=opponentFor(m,player.team||athlete.team),opponentKey=teamKey(opponent),statKey=statFor(m);
   if(!opponentKey||!statKey)return m;

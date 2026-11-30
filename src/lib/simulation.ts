@@ -1,3 +1,4 @@
+import {playerPropDirection,signedPlayerStatAdjustment} from './intelligence-core/player-workload-research.mjs';
 import type {Market} from './types';
 
 export type SimulationTier=100|1000|10000|100000|500000|1000000;
@@ -19,25 +20,26 @@ const feat=(m:Market,k:string)=>Math.max(-1,Math.min(1,Number(m.sportFeatures?.[
 
 export function runGameStateSimulation(m:Market,runs:SimulationTier):SimulationResult{
  validatedSimulationRuns(runs);
+ const propDirection=playerPropDirection(m);
  const playerConfidence=Math.max(0,Math.min(1,Number(m.sportFeatures?.playerSampleConfidence||0)));
  const v64PlayerOpponentConfidence=Math.max(0,Math.min(1,Number(m.sportFeatures?.playerVsOpponentConfidence||0)));
  const opponentHistoryAdjustment=v64PlayerOpponentConfidence>=.15
   ? feat(m,'playerVsOpponentSignal')*.008*v64PlayerOpponentConfidence
-  : feat(m,'playerOpponent')*.008*playerConfidence;
- const playerAdjustment=(
+  : signedPlayerStatAdjustment(propDirection,feat(m,'playerOpponent')*.008*playerConfidence);
+ const playerAdjustment=signedPlayerStatAdjustment(propDirection,(
   feat(m,'playerForm')*.012+
   feat(m,'playerHomeAway')*.008+
   feat(m,'playerUsage')*.006+
   (feat(m,'playerRosterContinuity')-.5)*.004
- )*playerConfidence+opponentHistoryAdjustment;
+ )*playerConfidence)+ (propDirection?opponentHistoryAdjustment:0);
  const calibrationConfidence=Math.max(0,Math.min(1,Number(m.sportFeatures?.playerCalibrationConfidence||0)));
  const calibrationBias=Math.max(-.06,Math.min(.06,Number(m.sportFeatures?.playerCalibrationBias||0)))*calibrationConfidence;
  const matchupConfidence=Math.max(0,Math.min(1,Number(m.sportFeatures?.opponentMatchupConfidence||0)));
- const matchupAdjustment=feat(m,'opponentMatchupSignal')*.014*matchupConfidence;
+ const matchupAdjustment=propDirection?feat(m,'opponentMatchupSignal')*.014*matchupConfidence:0;
  const roleConfidence=Math.max(0,Math.min(1,Number(m.sportFeatures?.roleRedistributionConfidence||0)));
- const roleAdjustment=(feat(m,'roleStatLift')*.010+feat(m,'roleUsageLift')*.006+feat(m,'roleMinutesLift')*.004)*roleConfidence;
+ const roleAdjustment=signedPlayerStatAdjustment(propDirection,(feat(m,'roleStatLift')*.010+feat(m,'roleUsageLift')*.006+feat(m,'roleMinutesLift')*.004)*roleConfidence);
  const lineupConfidence=Math.max(0,Math.min(1,Number(m.sportFeatures?.lineupRoleConfidence||0)));
- const lineupAdjustment=(feat(m,'lineupStarterDelta')*.010+feat(m,'lineupPromotionScore')*.006)*lineupConfidence;
+ const lineupAdjustment=signedPlayerStatAdjustment(propDirection,(feat(m,'lineupStarterDelta')*.010+feat(m,'lineupPromotionScore')*.006)*lineupConfidence);
  const scheduleConfidence=Math.max(0,Math.min(1,Number(m.sportFeatures?.scheduleContextConfidence||0)));
  const playerTeam=String(m.playerContext?.team||'').toLowerCase();
  const home=String(m.home||'').toLowerCase(),away=String(m.away||'').toLowerCase(),selection=String(m.selection||'').toLowerCase();
@@ -55,7 +57,7 @@ export function runGameStateSimulation(m:Market,runs:SimulationTier):SimulationR
   ? (feat(m,'marketClosingLineSignal')*.010+feat(m,'marketSharpSignal')*.003)*movementConfidence
   : 0;
  const lineupProbabilityRaw=Number(m.sportFeatures?.lineupStarterProbability);
- const lineupUncertainty=Number.isFinite(lineupProbabilityRaw)?Math.abs(.5-Math.max(0,Math.min(1,lineupProbabilityRaw))):0;
+ const lineupUncertainty=Number.isFinite(lineupProbabilityRaw)?1-2*Math.abs(.5-Math.max(0,Math.min(1,lineupProbabilityRaw))):0;
  const base=clamp(m.modelProb+playerAdjustment+calibrationBias+matchupAdjustment+roleAdjustment+lineupAdjustment+scheduleAdjustment+venueAdjustment+movementAdjustment);
  const uncertainty=(1-Math.max(.2,Math.min(1,m.confidence)))*.10;
  const context=Math.min(.08,

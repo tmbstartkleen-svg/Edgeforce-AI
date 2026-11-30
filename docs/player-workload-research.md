@@ -1,0 +1,5 @@
+# V214 player workload and simulation direction
+
+Unsigned player form, role, lineup and fallback opponent effects are now signed by the explicit player prop direction. Already signed opponent profiles are not reversed a second time. A 50/50 starter probability is maximally uncertain rather than minimally uncertain. Opponent enrichment uses unique sport/team/player matching and strict numeric parsing.
+
+A descriptive workload report records minutes, usage and paired stat-per-minute exposure for the last 3/5/10/20 completed source-dated games. The optional NBA scenario uses a complete ten-game paired sample and explicitly supplied projected minutes and possessions-per-48 pace assumptions, with bounded inputs. It is hypothetical, not a calibrated projection, and does not alter live model probabilities. Usage is separately descriptive to avoid double counting. No real pace provider, verified current roster, independent opponent-strength model, live validation or production deployment is claimed. Existing opponent profile training and model weights still need evidence validation and calibration.

@@ -1,3 +1,4 @@
+import {describePlayerWorkload} from './intelligence-core/player-workload-research.mjs';
 import {finiteStat,rawHistoryEvidence,selectHistoricalGames} from './intelligence-core/recent-player-history.mjs';
 import {resolveUniquePlayer} from './intelligence-core/scoped-player-injury.mjs';
 import {db} from './db';
@@ -166,7 +167,9 @@ export async function enrichMarketsWithPlayerFeatureFrames(markets:Market[]){
   const games=byAthlete.get(String(athlete.id))||[];
   const matchup=currentMatchup(m,player.team||athlete.team);
   const start=Date.parse(m.startTime);if(!Number.isFinite(start))return m;
-  const signals=derivePlayerFeatureSignals(games.filter(g=>same(g.team,player.team)),statKey,matchup.homeAway,matchup.opponent,Math.min(Date.now(),start));
+  const teamGames=games.filter(g=>same(g.team,player.team)),asOf=Math.min(Date.now(),start);
+  const signals=derivePlayerFeatureSignals(teamGames,statKey,matchup.homeAway,matchup.opponent,asOf);
+  const workload=describePlayerWorkload(teamGames,statKey,asOf);
   if(!signals)return m;
 
   const sportFeatures={...(m.sportFeatures||{}),...signals};
@@ -179,7 +182,7 @@ export async function enrichMarketsWithPlayerFeatureFrames(markets:Market[]){
     observedAt:new Date().toISOString(),
     confidence:.72+.24*signals.playerSampleConfidence,
     status:'CACHED',
-    detail:{athleteId:String(athlete.id),sampleSize:signals.sampleSize,opponent:matchup.opponent,homeAway:matchup.homeAway}
+    detail:{athleteId:String(athlete.id),sampleSize:signals.sampleSize,opponent:matchup.opponent,homeAway:matchup.homeAway,workload}
    }
   ];
   const frame={
