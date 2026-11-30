@@ -1,0 +1,94 @@
+name: EdgeForce basketball evidence batch 2
+on:
+  push:
+    branches: ['ops/basketball-evidence-batch2']
+    paths: ['.github/workflows/operational-basketball-evidence-batch2.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-basketball-evidence-batch2
+  cancel-in-progress: false
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/final-basketball-boxscore.test.mjs
+      - name: Verify exact certified expanded fixture checkpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15365293959" > metadata.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15365293959/zip" > source.zip
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          m=json.load(open('metadata.json'));p=pathlib.Path('source.zip')
+          d='771db447f2e62313c00e872a4d25adb10764c83ce4bc5cd0108979f24ad7e4d3'
+          assert m['id']==15365293959 and m['workflow_run']['id']==46394902633 and m['workflow_run']['head_sha']=='a7c56c9d2a82e10f01622c066deba9e6897adcbb' and not m['expired']
+          assert p.stat().st_size<4000000 and m['digest']=='sha256:'+d and hashlib.sha256(p.read_bytes()).hexdigest()==d
+          with zipfile.ZipFile(p) as z:
+              assert set(z.namelist())=={'fixture-checkpoint.json','fixture-summary.json'} and len(z.namelist())==2
+              assert z.getinfo('fixture-checkpoint.json').file_size<=12000000
+              b=z.read('fixture-checkpoint.json')
+              assert hashlib.sha256(b).hexdigest()=='3b20987314aa0d39956c1d0dcac298237458b788e77743139b98e2e454a3608f'
+              pathlib.Path('fixture-checkpoint.json').write_bytes(b)
+          PY
+      - name: Collect action and final box-score evidence for twelve new fixtures
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {createHash} from 'node:crypto';
+          import {validateManifest,summarizeManifest} from './src/lib/intelligence-core/resumable-fixture-manifest.mjs';
+          import {captureBasketballActions} from './src/lib/intelligence-core/basketball-action-probe.mjs';
+          import {captureFinalBoxscore} from './src/lib/intelligence-core/final-basketball-boxscore.mjs';
+          const m=JSON.parse(fs.readFileSync('fixture-checkpoint.json')),s=summarizeManifest(m),latest=validateManifest(m);
+          if(s.distinctFixtureReferences!==704||s.attemptedPartitions!==176||s.identityConflictCount!==0)throw Error('Unexpected certified checkpoint');
+          const pools={nba:[],ncaab:[]},seen=new Set();
+          for(const a of latest.values())if(a.index<112)for(const f of a.capture.fixtures)seen.add(f.sport+':'+f.providerEventId);
+          for(const a of latest.values())if(a.index>=112)for(const f of a.capture.fixtures){
+           const k=f.sport+':'+f.providerEventId;
+           if(Object.hasOwn(pools,f.sport)&&!seen.has(k)&&f.providerReportsCompleted===true&&f.providerStatus==='STATUS_FINAL'){pools[f.sport].push(f);seen.add(k);}
+          }
+          for(const p of Object.values(pools))p.sort((a,b)=>a.startAt.localeCompare(b.startAt)||a.providerEventId.localeCompare(b.providerEventId));
+          const candidates=[];for(let i=0;i<6;i++)for(const sport of ['nba','ncaab'])if(pools[sport][i])candidates.push(pools[sport][i]);
+          if(candidates.length!==12)throw Error('Expected twelve new games');
+          const results=[];let requests=0,stopReason=null;
+          function save(){
+           const bySport=Object.fromEntries(['nba','ncaab'].map(sport=>{
+             const g=results.filter(x=>x.fixture.sport===sport),ac=g.filter(x=>x.action?.ok&&x.action.finalScoreReconciles),box=g.filter(x=>x.box?.ok&&x.box.pointsReconciled);
+             const rows=box.flatMap(x=>x.box.rows);
+             return [sport,{attempted:g.length,actionGames:ac.length,actions:ac.reduce((n,x)=>n+x.action.actions.length,0),observedMinuteBuckets:ac.reduce((n,x)=>n+x.action.observedMinuteBuckets,0),boxscoreGames:box.length,playerRows:rows.length,played:rows.filter(x=>x.status==='PLAYED').length,dnp:rows.filter(x=>x.status==='DNP').length,bothReconciled:g.filter(x=>x.action?.ok&&x.action.finalScoreReconciles&&x.box?.ok&&x.box.pointsReconciled).length}];
+           }));
+           const summary={schema:'EDGEFORCE_BASKETBALL_EVIDENCE_BATCH2_V1',sourceFixtureArtifact:15365293959,selectedGames:12,attemptedGames:results.length,bySport,requests,stopReason,classification:'RETROSPECTIVE_REFERENCE_ONLY',verifiedPlayerStatDeltas:0,completeCoverageVerified:false,calibrationEligible:false,asOfFeaturesEligible:false,executionEligible:false,paidOddsApiRequests:0,databaseWrites:0};
+           const payload=JSON.stringify({schema:summary.schema,summary,results},null,2);
+           fs.writeFileSync('basketball-evidence-batch2.json',payload);
+           fs.writeFileSync('basketball-evidence-summary.json',JSON.stringify({...summary,archiveSha256:createHash('sha256').update(payload).digest('hex')},null,2));return summary;
+          }
+          for(const fixture of candidates){
+           const action=await captureBasketballActions({fixture});requests+=action.externalRequests;
+           const entry={fixture,action,box:null};results.push(entry);
+           if(['HTTP_401','HTTP_403','HTTP_429','CAPTURE_FAILED'].includes(action.reason)){stopReason=action.reason;save();break;}
+           entry.box=await captureFinalBoxscore(fixture);requests+=entry.box.externalRequests;
+           if(['HTTP_401','HTTP_403','HTTP_429','CAPTURE_FAILED'].includes(entry.box.reason))stopReason=entry.box.reason;
+           save();if(stopReason)break;
+          }
+          const report=save();console.log(JSON.stringify(report));
+          if(requests>24||!Object.values(report.bySport).some(x=>x.bothReconciled>0))throw Error('No paired evidence or request budget exceeded');
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: edgeforce-basketball-evidence-batch2-${{ github.sha }}
+          path: |
+            basketball-evidence-batch2.json
+            basketball-evidence-summary.json
+          if-no-files-found: warn
+          retention-days: 30
