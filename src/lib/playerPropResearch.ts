@@ -1,3 +1,4 @@
+import {playerStatValue} from './intelligence-core/combined-player-stats.mjs';
 import type {StatGame} from './playerStatQuestions';
 
 export type PlayerPropResearch = {
@@ -22,9 +23,8 @@ export function researchPlayerProp(games:StatGame[],stat:string,line:number,expe
  const normalize=(s:string)=>s.toLowerCase().replace(/[^a-z0-9]/g,'');
  const number=(v:unknown)=>typeof v==='number'&&Number.isFinite(v)?v:typeof v==='string'&&v.trim()!==''&&Number.isFinite(Number(v))?Number(v):null;
  const samples=games.slice(0,limit).flatMap(g=>{
-  const match=Object.entries(g.stats||{}).find(([k])=>normalize(k)===normalize(stat));
-  const observed=match?number(match[1]):null;
-  if(observed===null)return [];
+  const observed=playerStatValue(g.stats,stat);
+  if(observed===undefined)return [];
   const minuteEntry=Object.entries(g.stats||{}).find(([k])=>normalize(k)==='minutes');
   return [{observed,minutes:minuteEntry?number(minuteEntry[1]):null}];
  });

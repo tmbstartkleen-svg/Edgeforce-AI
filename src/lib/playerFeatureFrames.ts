@@ -1,3 +1,4 @@
+import {playerStatValue,inferCombination} from './intelligence-core/combined-player-stats.mjs';
 import {describePlayerWorkload} from './intelligence-core/player-workload-research.mjs';
 import {finiteStat,rawHistoryEvidence,selectHistoricalGames} from './intelligence-core/recent-player-history.mjs';
 import {resolveUniquePlayer} from './intelligence-core/scoped-player-injury.mjs';
@@ -50,6 +51,7 @@ const same=(a?:string|null,b?:string|null)=>Boolean(a&&b&&normalizePlayerName(a)
 
 function inferStatKey(m:Market){
  const text=(m.playerContext?.statKey||m.market+' '+m.selection).toLowerCase();
+ const combined=inferCombination(text);if(combined)return combined;
  const aliases:Array<[RegExp,string]>=[
   [/passing\s*yards?/,'passingyards'],[/passing\s*(tds?|touchdowns?)/,'passingtds'],
   [/rushing\s*yards?/,'rushingyards'],[/receiving\s*yards?/,'receivingyards'],
@@ -66,14 +68,7 @@ function inferStatKey(m:Market){
 }
 
 function statValue(game:PlayerFrameGame,statKey:string){
- const stats=obj(game.stats);
- const direct=num(stats[statKey]);
- if(direct!==undefined)return direct;
- for(const [k,v] of Object.entries(stats))if(key(k)===statKey){
-  const n=num(v);
-  if(n!==undefined)return n;
- }
- return undefined;
+ return playerStatValue(game.stats,statKey);
 }
 
 export function derivePlayerFeatureSignals(
