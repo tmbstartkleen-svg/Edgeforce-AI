@@ -1,0 +1,11 @@
+# V237 historical evidence audit: 2026-11-29 evaluation archive
+
+Source: EdgeForce_Daily_Evaluation_2026-11-29.json, settlement.records, read from the user library during V237. The 12 records were extracted and their probability errors, log loss, distinct sport/event IDs and reference-price unit PnL were recomputed in the connector session. All 12 describe the original snapshot as conversation-reported with no verified machine-readable snapshot hash or exact timestamp. Source bytes and original issuance are not independently authenticated. The new offline adapter is committed for future explicit ingestion; it was not executed against the archive in this session.
+
+| Cohort | n | Wins | Mean p | Binary Brier | Log loss | Illustrative unit PnL | Illustrative ROI |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| All | 12 | 8 | 0.79365833 | 0.21618829 | 0.60389849 | -2.12585295 | -17.7154% |
+| CFB | 7 | 5 | 0.84867143 | 0.15601336 | 0.44634067 | -1.62193089 | -23.1704% |
+| NBA | 5 | 3 | 0.71664000 | 0.30043318 | 0.82447945 | -0.50392206 | -10.0784% |
+
+Archive's Nov 29 capture summary reports 11 runs, 1,034 successful requests and 1,034 raw hashes verified, 693 repeated scoreboard event observations, 16,906 Kalshi records and 65,924 Polymarket outcome records. These are reported observations, not independent settled forecasts. Archive declares forecast_count=0, simulation_ready=false, Gambly ledger=0, EXPORT_ONLY_NO_REMOTE_WRITER_CONFIGURED, remote forecast/action/card writes all zero. No new evaluation archive for Nov 30 was located in the searched results. No certified forecast rows are admitted to the new ledger. Do not use this legacy sample to fit or promote a model or claim realized returns. The new adapter keeps legacy results separate, uses strict completed scoreboard team/score consistency, and rejects repeated event groups. It deliberately supports only NBA and CFB legacy schema. Reference price results exclude fees and do not establish fills. Actual out-of-sample replay still requires sufficient dated history, exact archived pregame inputs, original forecast artifact and issuance evidence, independent settlement linkage, market benchmark and a held-out plan. Synthetic adapter tests only.
