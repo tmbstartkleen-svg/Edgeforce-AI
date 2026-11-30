@@ -1,0 +1,61 @@
+{
+  "schema": "EDGEFORCE_CBB_MARKET_DISCOVERY_V1",
+  "snapshotId": "2026-11-30-15362221701",
+  "sourceBasketballArtifact": 15366695144,
+  "classification": "MANUALLY_REVIEWED_MARKET_PAGE_CANDIDATES_ONLY",
+  "candidates": [
+    {
+      "eventId": "401814526",
+      "awayTeamId": "2649",
+      "homeTeamId": "2309",
+      "away": "Toledo",
+      "home": "Kent State",
+      "startAt": "2026-01-16T23:30:00.000Z",
+      "finalAway": 84,
+      "finalHome": 87,
+      "slug": "cbb-toledo-kentst-2026-01-16",
+      "marketPage": "https://polymarket.com/sports/cbb/cbb-toledo-kentst-2026-01-16",
+      "fixtureIdentity": "START_TIME_AND_FINAL_SCORE_CANDIDATE"
+    },
+    {
+      "eventId": "401822903",
+      "awayTeamId": "156",
+      "homeTeamId": "2507",
+      "away": "Creighton",
+      "home": "Providence",
+      "startAt": "2026-01-16T23:30:00.000Z",
+      "finalAway": 88,
+      "finalHome": 93,
+      "slug": "cbb-creigh-prov-2026-01-16",
+      "marketPage": "https://polymarket.com/tl/sports/cbb/cbb-creigh-prov-2026-01-16",
+      "fixtureIdentity": "START_TIME_AND_FINAL_SCORE_CANDIDATE"
+    },
+    {
+      "eventId": "401822902",
+      "awayTeamId": "269",
+      "homeTeamId": "305",
+      "away": "Marquette",
+      "home": "DePaul",
+      "startAt": "2026-01-17T01:30:00.000Z",
+      "finalAway": 75,
+      "finalHome": 80,
+      "slug": "cbb-marq-depaul-2026-01-16",
+      "marketPage": "https://polymarket.com/zh/event/cbb-marq-depaul-2026-01-16",
+      "fixturePage": "https://www.espn.com/mens-college-basketball/game/_/gameId/401822902",
+      "fixtureIdentity": "ESPN_EVENT_PAGE_AND_FINAL_SCORE_CONFIRMED"
+    }
+  ],
+  "crosscheck": "https://www.cbssports.com/college-basketball/schedule/ALL/20260116/",
+  "limitations": [
+    "First two ESPN event pages not independently accessible; matched by scheduled time and final score, not certified identity.",
+    "No Gamma market ID or CLOB token identity confirmed.",
+    "No historical prices retrieved; resolved outcome is not a pregame probability.",
+    "No fills or contemporaneous availability evidence."
+  ],
+  "marketIdentityCertified": false,
+  "calibrationEligible": false,
+  "executionEligible": false,
+  "priceSamples": 0,
+  "databaseWrites": 0,
+  "paidOddsApiRequests": 0
+}
