@@ -133,7 +133,7 @@ export default function RemoteOperationsDashboard(){
     </div>}
     {view==='prediction-arbs'&&<PredictionArbitrageStudio operatorToken={token}/>}
     {view==='gambly-evidence'&&<GamblyEvidencePanel token={token}/>}
-    {view==='unified-research'&&<UnifiedResearchPanel onNavigate={setView}/>}
+    {view==='unified-research'&&<UnifiedResearchPanel onNavigate={setView} operatorToken={token}/>}
     {view==='agents'&&<div className="efops-panel"><h2>Recorded specialist execution</h2><div className="efops-tablebox"><table><thead><tr><th>Specialist</th><th>Status</th><th>Executions</th><th>Last scheduled</th></tr></thead><tbody>{(snapshot.agentSummary||[]).map((x,i)=><tr key={i}><td>{x.agent_id}</td><td>{x.status}</td><td>{x.count}</td><td>{displayTime(x.most_recent_at)}</td></tr>)}</tbody></table>{!snapshot.agentSummary?.length&&<p>No recorded specialist tasks in this period. Registered roles are not proof of running agents.</p>}</div></div>}
     <p className="efops-disclosure">Read-only database snapshot · Zero live sportsbook polling from this dashboard · The presence of a stored quote does not certify an executable offer or positive expected value.</p>
    </>}
