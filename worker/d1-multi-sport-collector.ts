@@ -1,3 +1,4 @@
+import {buildFixtureIdentityEvidence} from '../src/lib/intelligence-core/archived-fixture-evidence.mjs';
 import {assessIngestEvidence} from './d1-ingest-quality-gate';
 import {appendD1Observations,type D1Database,type D1Observation} from './d1-observations';
 import {scoreboardSource} from '../src/lib/intelligence-core/score-source-catalog.mjs';
@@ -39,7 +40,7 @@ export async function collectMultiSportScores(request:Request,env:Env):Promise<R
    if(!quality.acceptedForPilot){qualityRejected++;continue;}
    observations.push({provider:source.sourceId,upstreamId:source.upstreamId,eventId:event.id,observedAt,
     kind:'score',value:{sport:source.sport,sourceEventId:event.id,eventDate:event.date||null,
-      status:event.status?.type?.name||null,recordType:hasScores?'SCORE':'SCHEDULE',teams:competitors.map(x=>({name:x.team?.displayName||null,score:hasScores?x.score:null})),
+      status:event.status?.type?.name||null,fixtureIdentityEvidence:buildFixtureIdentityEvidence(event,source.sport),recordType:hasScores?'SCORE':'SCHEDULE',teams:competitors.map(x=>({name:x.team?.displayName||null,score:hasScores?x.score:null})),
       observationTimeIsCollectionTime:true}});
   }
   const report=await appendD1Observations(env.INTELLIGENCE_DB,observations,observedAt);
