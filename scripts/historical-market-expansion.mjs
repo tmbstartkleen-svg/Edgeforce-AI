@@ -7,13 +7,20 @@ const arr=x=>{if(Array.isArray(x))return x;if(typeof x==='string'){try{const y=J
 const clean=x=>String(x??'').trim().toLowerCase();
 const escaped=x=>x.replace(/[.*+?^$\u007b\u007d()|[\]\\]/g,'\\$&');
 const word=(s,x)=>new RegExp('\\b'+escaped(x)+'\\b','i').test(s);
+// Both "7:00PM" and "7:00 PM" express the same scheduled Eastern time.
+function scheduledEasternTime(description,dateLabel,timeLabel){
+ const t=/^([1-9]|1[0-2]):([0-5]\d)\s*(AM|PM)$/i.exec(timeLabel);
+ if(!t)return false;
+ const exact=new RegExp('\\b'+escaped(dateLabel)+'(?:\\s+at\\s+|,\\s*)'+escaped(t[1])+':'+t[2]+'\\s*'+t[3]+'\\s+(?:ET|EST|EDT)\\b','i');
+ return exact.test(description);
+}
 const flags={marketIdentityCertified:false,marketAvailabilityVerified:false,calibrationEligible:false,executionEligible:false,fillEvidence:false};
 const alias={gs:'gsw',no:'nop',ny:'nyk',sa:'sas',utah:'uta',wsh:'was'};
 export function candidateDiagnostics(body,{slug,teams,dateLabel,timeLabel}){
  if(body?.slug!==slug||!Array.isArray(body.markets)||body.markets.length>300)return {eventSlugMatches:body?.slug===slug,marketCount:Array.isArray(body?.markets)?body.markets.length:null,checks:[]};
  const checks=body.markets.filter(m=>m.slug===slug).slice(0,12).map(m=>{
   const o=arr(m.outcomes),t=arr(m.clobTokenIds),d=String(m.description??'');
-  const predicates={closed:m.closed===true,binary:o.length===2,uniqueTokens:t.length===2&&new Set(t).size===2&&t.every(x=>typeof x==='string'&&/^\d{1,78}$/.test(x)),teamLabels:teams.every(x=>o.filter(y=>clean(y)===clean(x.name)).length===1),date:word(d,dateLabel),time:word(d,timeLabel),timezone:/\b(?:ET|EST|EDT)\b/i.test(d),overtime:/overtime/i.test(d),cancel:/cancel/i.test(d),postpone:/postpon/i.test(d),split:/50[\s-]*50/.test(d),winRules:teams.every(x=>new RegExp('\\b'+escaped(x.name)+'\\s+win','i').test(d))};
+  const predicates={closed:m.closed===true,binary:o.length===2,uniqueTokens:t.length===2&&new Set(t).size===2&&t.every(x=>typeof x==='string'&&/^\d{1,78}$/.test(x)),teamLabels:teams.every(x=>o.filter(y=>clean(y)===clean(x.name)).length===1),date:word(d,dateLabel),time:scheduledEasternTime(d,dateLabel,timeLabel),timezone:/\b(?:ET|EST|EDT)\b/i.test(d),overtime:/overtime/i.test(d),cancel:/cancel/i.test(d),postpone:/postpon/i.test(d),split:/50[\s-]*50/.test(d),winRules:teams.every(x=>new RegExp('\\b'+escaped(x.name)+'\\s+win','i').test(d))};
   return {marketId:String(m.id??'').slice(0,80),slug:String(m.slug??'').slice(0,120),outcomes:o.map(x=>String(x).slice(0,80)).slice(0,4),description:d.slice(0,1800),descriptionSha256:sha(d),predicates,failed:Object.keys(predicates).filter(k=>!predicates[k])};
  });
  return {eventSlugMatches:true,marketCount:body.markets.length,exactSlugCount:body.markets.filter(m=>m.slug===slug).length,checks};
