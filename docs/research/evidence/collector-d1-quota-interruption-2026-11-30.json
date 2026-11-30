@@ -1,0 +1,44 @@
+{
+  "schema": "EDGEFORCE_COLLECTOR_INTERRUPTION_READBACK_V1",
+  "utcDay": "2026-11-30",
+  "source": "Direct read-only Cloudflare D1 queries against existing MarketFlow history database",
+  "latestRecordedRun": {
+    "id": 236,
+    "collectorRunId": 298,
+    "startedUtc": "2026-11-30T10:45:27.233Z",
+    "finishedUtc": "2026-11-30T10:45:29.142Z",
+    "status": "COLLECTED",
+    "quoteRows": 6,
+    "fixtures": 2,
+    "partialMeteredRowsRead": 97,
+    "dbStatements": 20
+  },
+  "recentRuns": {
+    "count": 12,
+    "firstId": 225,
+    "lastId": 236,
+    "collected": 12,
+    "quoteRows": 72,
+    "fixturesPerRun": 2,
+    "partialReadsPerRun": 97,
+    "errorsReported": 0,
+    "intervalMinutes": 15
+  },
+  "quotaProbe": {
+    "query": "SELECT event_date,research_enabled,COUNT(*) AS fixtures FROM v16_watchlist WHERE event_date BETWEEN '2026-11-29' AND '2026-12-02' GROUP BY event_date,research_enabled",
+    "httpStatus": 400,
+    "cloudflareCode": 7500,
+    "message": "Your account has exceeded D1's free tier daily row read limit.",
+    "resetStatedByProvider": "midnight UTC",
+    "fixtureCoverageVerified": false
+  },
+  "interpretation": "A current account-wide D1 row-read quota rejection is confirmed. It is consistent with the missing recent collector receipts but does not independently establish the exact cause or time of every missed invocation. Selected collector read meter excludes unrelated account activity.",
+  "decisions": [
+    "Stop further database read probes for the current quota window.",
+    "Keep existing market collector and production schedules unchanged.",
+    "Do not delete resources, upgrade billing, or claim authenticated exchange connectivity."
+  ],
+  "databaseWrites": 0,
+  "productionChanges": false,
+  "liveAuthVerified": false
+}
