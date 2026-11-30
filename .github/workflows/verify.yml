@@ -53,6 +53,18 @@ jobs:
         run: npm run test:polymarket-us-readiness
       - name: Verify V196 D1 verified edge evidence join
         run: npm run test:d1-verified-edge-review
+      - name: Verify Gambly receipt migration and privileges against PostgreSQL
+        run: node --test tests/gambly-receipts.postgres.mjs
+        env:
+          GAMBLY_TEST_DATABASE_URL: postgres://fixture:fixture-local-only@127.0.0.1:5432/edgeforce_snapshot_test
+      - name: Verify consolidated evidence and research suite
+        run: npm run test:market-identity
+      - name: Verify bounded research capacity and reliability
+        timeout-minutes: 3
+        run: node --test --test-concurrency=1 tests/research-capacity.test.mjs
+      - name: Verify synthetic source-to-report lifecycle
+        timeout-minutes: 3
+        run: node --test --test-concurrency=1 tests/research-end-to-end.test.mjs
       - name: Verify prediction persistence against PostgreSQL
         run: node --test tests/prediction-persistence.postgres.mjs
         env:

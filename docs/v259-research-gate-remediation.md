@@ -1,0 +1,5 @@
+# V259 certification blocker remediation
+
+V257 Verify Edgeforce run 46372602498 and V258 run 46372792744 failed the newly mandatory consolidated research suite on the same single assertion. V258 actual isolated PostgreSQL migration and privileges step succeeded. Both Cloudflare verification and hosted preview succeeded on each revision.
+
+The partial allocation fixture charges $0.30 entry + $0.01 per contract + $1 flat per nonzero leg. If AWAY wins, HOME and DRAW each allocated 100 lose $32 each. Allocating exactly one AWAY contract costs $1.31 and pays $1, adding a $0.31 loss. Thus the worst normal AWAY scenario is -$64.31 at (100,100,1), not -$64 at (100,100,0). The production accounting function already includes this endpoint; no change to fee accounting or weakening of gates. Added independent exhaustive enumeration of small allocation ranges for all 22 normal/void/mixed scenarios. The fixed test remains synthetic. Full CI rerun required. Live source-to-simulation integration is deferred until the mandatory research gate is green; no new integration capability is claimed here. No production migration, deployment or execution.

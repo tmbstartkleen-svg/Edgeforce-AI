@@ -1,8 +1,12 @@
 import {db} from '@/lib/db';
 
-export async function GET(){
+import {operatorAccess,operatorJson} from '@/lib/operator-access.mjs';
+export const dynamic='force-dynamic';
+export async function GET(request:Request){
+ const denied=operatorAccess(request,process.env.CRON_SECRET);if(denied)return denied;
+ try{
  const sql=db();
- if(!sql)return Response.json({source:'none',points:[]});
+ if(!sql)return operatorJson({ok:false,error:'DATABASE_UNAVAILABLE'},503);
  const points=await sql`
   select ps.generated_at as "at",
    coalesce(ba.current_bankroll,ba.starting_bankroll) as bankroll,
@@ -14,5 +18,6 @@ export async function GET(){
   order by ps.generated_at asc
   limit 500
  `;
- return Response.json({source:'database',points});
+ return operatorJson({source:'database',points});
+ }catch{return operatorJson({ok:false,error:'OPERATOR_DATA_UNAVAILABLE'},503);}
 }
