@@ -4,10 +4,11 @@ import {scoreboardSource} from './score-source-catalog.mjs';
 import {easternDate,completedEasternDates} from './basketball-source-probe.mjs';
 import {buildFixtureIdentityEvidence,buildBasketballScoreEvidence,readArchivedFixtureEvidence,projectScoreboardFixture} from './archived-fixture-evidence.mjs';
 import {runIndependentScoreResearch} from './independent-score-research.mjs';
-const sports=['nfl','ncaab'],MAX_BYTES=250000,sha=x=>createHash('sha256').update(x).digest('hex');
+const sports=['nfl','ncaab'],sha=x=>createHash('sha256').update(x).digest('hex');
 const halt=new Set(['HTTP_429','HTTP_401','HTTP_403','CAPTURE_FAILED']);
 const iso=t=>new Date(t).toISOString();
 const spec=sport=>sports.includes(sport)?scoreboardSource(sport):null;
+const limits=Object.freeze({nfl:{days:28,bytes:250000},ncaab:{days:14,bytes:1000000}});
 function projection(event,sport){
  const fixture=buildFixtureIdentityEvidence(event,sport);
  if(!fixture)return null;
@@ -19,7 +20,7 @@ function projection(event,sport){
  if(status.completed&&seasonType==='POSTSEASON'&&Number(teams[0].score)===Number(teams[1].score))return null;
  return {schema:'ESPN_NFL_SCORE_V1',fixture,seasonType,status:{name:status.name,completed:status.completed},scores:status.completed?teams.map(t=>({homeAway:t.homeAway,teamId:t.team.id,score:t.score})):null};
 }
-async function bounded(response){
+async function bounded(response,MAX_BYTES){
  if(Number(response.headers.get('content-length')||0)>MAX_BYTES){await response.body?.cancel();throw Error('RESPONSE_TOO_LARGE');}
  if(!response.body)throw Error('EMPTY_RESPONSE');
  const r=response.body.getReader(),chunks=[];let n=0;
@@ -28,16 +29,16 @@ async function bounded(response){
 }
 export async function captureScoreDate({sport,date,clock=Date.now,fetchImpl=fetch}={}){
  const source=spec(sport),started=clock(),today=easternDate(started);
- if(!source||![today,...completedEasternDates(started,7)].includes(date))return {ok:false,reason:'INVALID_SCOPE',attempts:0,rows:[]};
+ if(!source||![today,...completedEasternDates(started,limits[sport].days)].includes(date))return {ok:false,reason:'INVALID_SCOPE',attempts:0,rows:[]};
  const sourceUrl=source.endpoint+'?dates='+date;
- const base={sport,date,sourceUrl,attempts:1,paidOddsApiRequests:0,databaseWrites:0,sourceAuthenticityCertified:false,sourceUsageRightsCertified:false};
+ const base={sport,date,sourceUrl,responseByteLimit:limits[sport].bytes,attempts:1,paidOddsApiRequests:0,databaseWrites:0,sourceAuthenticityCertified:false,sourceUsageRightsCertified:false};
  const fail=reason=>({...base,ok:false,reason,rows:[]});
  try{
   const response=await fetchImpl(sourceUrl,{method:'GET',redirect:'error',cache:'no-store',headers:{Accept:'application/json'},signal:AbortSignal.timeout(8000)});
   if(!response.ok){await response.body?.cancel();return fail('HTTP_'+response.status);}
   if(response.url&&response.url!==sourceUrl){await response.body?.cancel();return fail('UNEXPECTED_RESPONSE_URL');}
   if(!/^application\/(?:json|[^;]+\+json)(?:;|$)/i.test(response.headers.get('content-type')||'')){await response.body?.cancel();return fail('UNEXPECTED_CONTENT_TYPE');}
-  const raw=await bounded(response),received=clock();
+  const raw=await bounded(response,limits[sport].bytes),received=clock();
   if(!Number.isFinite(received)||received<started)return fail('INVALID_RECEIPT_CLOCK');
   let body;try{body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw));}catch{return fail('INVALID_JSON');}
   if(!Array.isArray(body?.events)||body.events.length>200)return fail('INVALID_EVENT_ARRAY');
@@ -68,8 +69,9 @@ function projectRow(row,sport,now){
  return {kind:'FINAL',fixture:{...fixture,completed:true,completedAt:row.observed_at,observedAt:row.observed_at,homeScore:Number(h[0].score),awayScore:Number(a[0].score),evidenceSha256:row.payload_hash}};
 }
 export async function captureMultiSportScores({clock=Date.now,fetchImpl=fetch}={}){
- const started=clock(),dates=completedEasternDates(started,7),today=easternDate(started),lanes=[];let stoppedReason=null,attempts=0;
+ const started=clock(),today=easternDate(started),lanes=[];let stoppedReason=null,attempts=0;
  for(const sport of sports){
+  const dates=completedEasternDates(started,limits[sport].days);
   const captures=[],byId=new Map(),conflicts=new Set(),targets=[];
   if(!stoppedReason)for(const date of [...dates,today]){
    const r=await captureScoreDate({sport,date,clock,fetchImpl});attempts+=r.attempts;
@@ -90,7 +92,7 @@ export async function captureMultiSportScores({clock=Date.now,fetchImpl=fetch}={
    const r=runIndependentScoreResearch({fixture:p.fixture,history,asOf,seed:23,trials:10000});
    return {eventId:row.event_id,status:r.status,reason:r.reason??null,coverage:r.coverage??(Number.isInteger(r.leagueGames)?{leagueGames:r.leagueGames,homeTeamHomeGames:r.homeTeamHomeGames,awayTeamAwayGames:r.awayTeamAwayGames}:null),completedTrials:r.completedTrials??0,calibrated:false,executionEligible:false};
   });
-  lanes.push({sport,captures,historyRows,targets,distinctFinalEvents:historyRows.length,conflictingEvents:conflicts.size,simulations,successfulResearchRuns:simulations.filter(x=>x.status==='SCORE_HISTORY_RESEARCH_ONLY').length,completeScheduleVerified:false});
+  lanes.push({sport,requestedHistoricalDays:limits[sport].days,responseByteLimit:limits[sport].bytes,captures,historyRows,targets,distinctFinalEvents:historyRows.length,conflictingEvents:conflicts.size,simulations,successfulResearchRuns:simulations.filter(x=>x.status==='SCORE_HISTORY_RESEARCH_ONLY').length,completeScheduleVerified:false});
  }
  return {schema:'MULTISPORT_SCORE_CAPTURE_V1',status:lanes.some(x=>x.historyRows.length||x.targets.length)?'SOURCE_RESEARCH_ONLY':'BLOCKED',externalRequestAttempts:attempts,stoppedReason,lanes,paidOddsApiRequests:0,databaseWrites:0,receiptTimeBasis:'ACTUAL_COLLECTION_TIME_NOT_HISTORICAL_AS_OF',historicalBacktestEligible:false,calibrationEligible:false,executionEligible:false};
 }

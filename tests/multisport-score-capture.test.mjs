@@ -7,19 +7,27 @@ test('NFL explicitly scopes season and source; unknown phase rejected',async()=>
  const r=await captureScoreDate({sport:'nfl',date:'20261129',clock,fetchImpl:async(url,o)=>{assert.match(url,/football\/nfl\/scoreboard\?dates=20261129$/);assert.equal(o.redirect,'error');return json({events:[event('20261129','good'),event('20261129','bad',true,1)]});}});
  assert.equal(r.final,1);assert.equal(r.rejected,1);assert.equal(JSON.parse(r.rows[0].payload).footballScoreEvidence.seasonType,'REGULAR');
 });
-test('two source lanes remain distinct, 16 requests max, no writes or inferred forecasts',async()=>{
+test('two source lanes remain distinct, 44 requests max, no writes or inferred forecasts',async()=>{
  let n=0;const r=await captureMultiSportScores({clock,fetchImpl:async url=>{n++;const date=new URL(url).searchParams.get('dates');return json({events:[event(date,date,date!=='20261130')]});}});
- assert.equal(n,16);assert.equal(r.externalRequestAttempts,16);assert.equal(r.lanes.length,2);
- for(const lane of r.lanes){assert.equal(lane.distinctFinalEvents,7);assert.equal(lane.simulations[0].reason,'INSUFFICIENT_SCORE_HISTORY');assert.equal(lane.simulations[0].coverage.leagueGames,7);assert.ok(lane.historyRows.every(x=>x.observed_at===new Date(now).toISOString()));}
+ assert.equal(n,44);assert.equal(r.externalRequestAttempts,44);assert.equal(r.lanes.length,2);
+ for(const lane of r.lanes){const expected=lane.sport==='nfl'?28:14;assert.equal(lane.distinctFinalEvents,expected);assert.equal(lane.simulations[0].reason,'INSUFFICIENT_SCORE_HISTORY');assert.equal(lane.simulations[0].coverage.leagueGames,expected);assert.ok(lane.historyRows.every(x=>x.observed_at===new Date(now).toISOString()));}
  assert.equal(r.databaseWrites,0);assert.equal(r.executionEligible,false);
 });
 test('upstream throttle stops all remaining lanes and oversized data fails closed',async()=>{
  let n=0;const r=await captureMultiSportScores({clock,fetchImpl:async()=>{n++;return new Response('',{status:429});}});
  assert.equal(n,1);assert.equal(r.stoppedReason,'HTTP_429');assert.equal(r.lanes[1].captures.length,0);
- const x=await captureScoreDate({sport:'ncaab',date:'20261129',clock,fetchImpl:async()=>new Response('x'.repeat(250001),{headers:{'content-type':'application/json'}})});
+ const x=await captureScoreDate({sport:'ncaab',date:'20261129',clock,fetchImpl:async()=>new Response('x'.repeat(1000001),{headers:{'content-type':'application/json'}})});
  assert.equal(x.reason,'RESPONSE_TOO_LARGE');assert.deepEqual(x.rows,[]);
 });
 test('unsupported sport, out-of-window date and duplicate identities fail closed',async()=>{
  for(const [sport,date] of [['nba','20261129'],['nfl','20261101']])assert.equal((await captureScoreDate({sport,date,clock,fetchImpl:async()=>{throw Error('unexpected');}})).attempts,0);
  const e=event('20261129','dup');assert.equal((await captureScoreDate({sport:'ncaab',date:'20261129',clock,fetchImpl:async()=>json({events:[e,e]})})).reason,'DUPLICATE_EVENT_ID');
+});
+
+test('college-only larger bounded response preserves valid records; NFL retains existing cap',async()=>{
+ const body={events:[event('20261129','valid')],padding:'x'.repeat(300000)};
+ const c=await captureScoreDate({sport:'ncaab',date:'20261129',clock,fetchImpl:async()=>json(body)});
+ assert.equal(c.ok,true);assert.equal(c.final,1);assert.equal(c.responseByteLimit,1000000);
+ const n=await captureScoreDate({sport:'nfl',date:'20261129',clock,fetchImpl:async()=>json(body)});
+ assert.equal(n.reason,'RESPONSE_TOO_LARGE');assert.equal(n.responseByteLimit,250000);
 });
