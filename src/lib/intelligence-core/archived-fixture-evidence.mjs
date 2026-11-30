@@ -42,3 +42,13 @@ export function buildFixtureIdentityEvidence(event,catalogSport){
  const c=event.competitions[0];
  return {schema:'ESPN_FIXTURE_PROJECTION_V1',catalogSport,event:{id:event.id,date:event.date,competitions:[{neutralSite:c.neutralSite,competitors:c.competitors.map(t=>({homeAway:t.homeAway,team:{id:t.team.id}}))}]}};
 }
+
+/** Preserve explicit source status and oriented scores for the basketball-only bridge. */
+export function buildBasketballScoreEvidence(event,sport){
+ if(!['nba','wnba','ncaab'].includes(sport))return null;
+ const fixture=buildFixtureIdentityEvidence(event,sport),status=event?.status?.type;
+ if(!fixture||!status||typeof status.completed!=='boolean'||!['STATUS_FINAL','STATUS_SCHEDULED'].includes(status.name)||status.completed!==(status.name==='STATUS_FINAL'))return null;
+ const competitors=event.competitions[0].competitors;
+ if(status.completed&&!competitors.every(t=>typeof t.score==='string'&&/^\d{1,3}$/.test(t.score)))return null;
+ return {schema:'ESPN_BASKETBALL_SCORE_V1',fixture,status:{name:status.name,completed:status.completed},scores:status.completed?competitors.map(t=>({homeAway:t.homeAway,teamId:t.team.id,score:t.score})):null};
+}
