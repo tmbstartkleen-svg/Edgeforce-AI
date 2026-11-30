@@ -1,0 +1,65 @@
+name: EdgeForce isolated NBA personnel evidence
+on:
+  pull_request:
+    paths:
+      - 'src/lib/intelligence-core/nba-personnel-source-probe.mjs'
+      - 'scripts/nba-personnel-source-probe.mjs'
+      - 'tests/nba-personnel-source-probe.test.mjs'
+      - '.github/workflows/isolated-nba-personnel-probe.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-isolated-nba-personnel-probe
+  cancel-in-progress: true
+jobs:
+  reconcile:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/v276-nba-personnel-probe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/nba-personnel-source-probe.test.mjs
+      - name: Read exact V270 evidence artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15355894657" > artifact-meta.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15355894657/zip" > artifact.zip
+          python3 - <<'PY'
+          import json,hashlib,zipfile,pathlib
+          meta=json.loads(pathlib.Path('artifact-meta.json').read_text())
+          assert meta['id']==15355894657 and meta['workflow_run']['id']==46376653566 and meta['workflow_run']['head_sha']=='00d2fce695c0f6361e3581a6a100ce57515aa09a' and not meta['expired']
+          p=pathlib.Path('artifact.zip')
+          assert p.stat().st_size<=1024*1024
+          assert 'sha256:'+hashlib.sha256(p.read_bytes()).hexdigest()==meta['digest']
+          with zipfile.ZipFile(p) as z:
+              assert z.namelist()==['nba-history-evidence.json']
+              info=z.getinfo('nba-history-evidence.json')
+              assert info.file_size<=4*1024*1024
+              pathlib.Path('nba-history-evidence.json').write_bytes(z.read(info))
+          PY
+      - name: Probe scoped roster, box score and injury sources
+        shell: bash
+        run: |
+          set +e
+          node scripts/nba-personnel-source-probe.mjs nba-history-evidence.json > nba-personnel-evidence.json
+          code=$?
+          set -e
+          node --input-type=module -e "import fs from 'node:fs';const r=JSON.parse(fs.readFileSync('nba-personnel-evidence.json'));console.log(JSON.stringify({status:r.status,reason:r.reason,externalRequestAttempts:r.externalRequestAttempts,rosterRecords:r.rosterRecords,playerGameRows:r.playerGameRows,injuryRecords:r.injuryRecords,rosters:r.rosters?.map(x=>({ok:x.ok,reason:x.reason,count:x.records.length})),boxScores:r.boxScores?.map(x=>({ok:x.ok,reason:x.reason,count:x.records?.length})),injuries:r.injuries?.map(x=>({ok:x.ok,reason:x.reason,count:x.records?.length})),databaseWrites:r.databaseWrites}));"
+          exit "$code"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: nba-personnel-evidence-${{ github.event.pull_request.head.sha }}
+          path: nba-personnel-evidence.json
+          if-no-files-found: warn
+          retention-days: 2
