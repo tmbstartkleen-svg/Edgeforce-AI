@@ -1,3 +1,4 @@
+import {observedProbability,observedIdentity,referenceBook} from '../intelligence-core/prediction-observation-evidence.mjs';
 import {kalshiReadOnlyHeaders} from './kalshi-readonly-auth';
 import {acquireKalshiSlot,blockKalshiUntil,kalshiRetryMs,type KalshiGateDb} from './kalshi-shared-gate';
 type KalshiMarket={
@@ -35,29 +36,27 @@ const retryDelay=(header:string|null,now:number)=>{
  const time=Number.isFinite(seconds)?now+seconds*1000:Date.parse(header);
  return Number.isFinite(time)?Math.max(1000,Math.min(300000,time-now)):60000;
 };
-const clamp=(n:number)=>Math.max(.001,Math.min(.999,n));
 const numberValue=(value:unknown)=>{
  const n=Number(value);
  return Number.isFinite(n)?n:undefined;
 };
 
 function marketProbability(row:KalshiMarket){
- const bid=numberValue(row.yes_bid_dollars);
- const ask=numberValue(row.yes_ask_dollars);
- const last=numberValue(row.last_price_dollars);
- if(bid!==undefined&&ask!==undefined&&bid>0&&ask>0)return clamp((bid+ask)/2);
- if(last!==undefined&&last>0)return clamp(last);
- if(bid!==undefined&&bid>0)return clamp(bid);
- if(ask!==undefined&&ask>0)return clamp(ask);
+ const {bid,ask}=referenceBook(row.yes_bid_dollars,row.yes_ask_dollars);
+ const last=observedProbability(row.last_price_dollars);
+ if(bid!==undefined&&ask!==undefined&&bid>0&&ask>0)return (bid+ask)/2;
+ if(last!==undefined&&last>0)return last;
+ if(bid!==undefined&&bid>0)return bid;
+ if(ask!==undefined&&ask>0)return ask;
  return undefined;
 }
 
-function contractTitle(row:KalshiMarket,index:number){
+function contractTitle(row:KalshiMarket){
  const parts=[row.title,row.subtitle,row.yes_sub_title]
   .map(x=>String(x||'').trim())
   .filter(Boolean);
  const unique=[...new Set(parts)];
- return unique.join(' — ')||`Kalshi ${index+1}`;
+ return unique.join(' — ');
 }
 
 async function getPage(cursor?:string){
@@ -141,25 +140,27 @@ export async function fetchPublicKalshi(){
   cursor=result.cursor;
  }
 
- const contracts=rows.map((row,index)=>{
+ const contracts=rows.map(row=>{
+  if(!row)return null;
+  const id=observedIdentity(row.ticker),title=contractTitle(row);
   const yes=marketProbability(row);
-  if(yes===undefined)return null;
-  const bid=numberValue(row.yes_bid_dollars);
-  const ask=numberValue(row.yes_ask_dollars);
+  if(!id||!title||yes===undefined)return null;
+  const {bid,ask}=referenceBook(row.yes_bid_dollars,row.yes_ask_dollars);
   const volume=numberValue(row.volume_fp)??numberValue(row.volume_24h_fp);
   const liquidity=numberValue(row.open_interest_fp);
   return {
-   id:String(row.ticker||`kalshi-${index}`),
-   title:contractTitle(row,index),
+   id,title,
    category:'Kalshi',
    yesProbability:yes,
    noProbability:1-yes,
+   noProbabilityKind:'IMPLIED_COMPLEMENT' as const,
    modelProbability:yes,
    probabilityDifference:0,
    volume,
    liquidity,
-   bidProbability:bid!==undefined?clamp(bid):undefined,
-   askProbability:ask!==undefined?clamp(ask):undefined,
+   bidProbability:bid,
+   askProbability:ask,
+   sourceEventId:observedIdentity(row.event_ticker),
    expiresAt:String(row.close_time||row.expected_expiration_time||'')||undefined,
    source:'Kalshi',
    venueType:'PREDICTION_EXCHANGE' as const

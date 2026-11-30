@@ -319,7 +319,8 @@ export function crossVenueGaps(contracts:PredictionContract[],limit=30):CrossVen
    higherVenue:gap<=0?'Polymarket':'Kalshi',
    lowerProbability:Math.min(k.yesProbability,best.yesProbability),
    higherProbability:Math.max(k.yesProbability,best.yesProbability),
-   matchQuality:bestSim>=.72?'STRONG':'HEURISTIC'
+   // Title overlap is discovery evidence only; exact fixture and settlement mapping is not established.
+   matchQuality:'HEURISTIC'
   });
  }
  const seen=new Set<string>();

@@ -4,7 +4,7 @@ import {readFileSync} from 'node:fs';
 const normalizer=readFileSync(new URL('../src/lib/predictionMarkets.ts',import.meta.url),'utf8');
 const cron=readFileSync(new URL('../src/app/api/cron/predictions/route.ts',import.meta.url),'utf8');
 test('contract normalization retains source timestamps without inventing them',()=>{
- assert.match(normalizer,/sourceObservedAt:str\(row\.observedAt/);
+ assert.match(normalizer,/sourceObservedAt:observedTimestamp\(row\.observedAt/);
  assert.match(normalizer,/sourceEventId:str\(row\.eventId/);
  assert.doesNotMatch(normalizer,/sourceObservedAt:new Date/);
 });
