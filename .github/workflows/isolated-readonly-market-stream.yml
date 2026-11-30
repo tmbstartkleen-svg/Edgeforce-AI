@@ -1,0 +1,43 @@
+name: EdgeForce V288 isolated market stream probe
+on:
+  pull_request:
+    paths:
+      - 'src/lib/intelligence-core/readonly-stream-recorder.mjs'
+      - 'tests/readonly-stream-recorder.test.mjs'
+      - 'scripts/isolated-public-market-stream-probe.mjs'
+      - '.github/workflows/isolated-readonly-market-stream.yml'
+permissions:
+  contents: read
+concurrency:
+  group: edgeforce-v288-stream-probe
+  cancel-in-progress: true
+jobs:
+  market-stream-probe:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/v288-readonly-market-stream'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/readonly-stream-recorder.test.mjs
+      - name: Bounded public market stream observation
+        shell: bash
+        run: |
+          set +e
+          node scripts/isolated-public-market-stream-probe.mjs > stream-reference-evidence.json
+          code=$?
+          set -e
+          node --input-type=module -e "import fs from 'node:fs';const r=JSON.parse(fs.readFileSync('stream-reference-evidence.json'));console.log(JSON.stringify({reason:r.reason,discoveryStatus:r.discoveryStatus,candidateCount:r.candidateCount,opened:r.opened,connections:r.websocketConnections,frames:r.session?.frameCount,accepted:r.session?.accepted,invalid:r.session?.invalid,gaps:r.session?.gaps,heartbeatCount:r.session?.heartbeatCount,continuousStreamingCertified:r.continuousStreamingCertified,executionEligible:r.executionEligible}));"
+          exit "$code"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v288-public-stream-reference-${{ github.event.pull_request.head.sha }}
+          path: stream-reference-evidence.json
+          if-no-files-found: warn
+          retention-days: 7
