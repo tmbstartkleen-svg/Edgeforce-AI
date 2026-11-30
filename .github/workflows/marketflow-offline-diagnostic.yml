@@ -1,0 +1,27 @@
+name: MarketFlow offline exchange diagnostic
+on:
+  push:
+    branches: [ops/market-history-expansion]
+    paths:
+      - 'worker/marketflow-exchange-diagnostic.mjs'
+      - 'tests/marketflow-exchange-diagnostic.test.mjs'
+      - '.github/workflows/marketflow-offline-diagnostic.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: marketflow-offline-diagnostic-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  synthetic-regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test generated synthetic keys and mocked responses only
+        run: node --test tests/marketflow-exchange-diagnostic.test.mjs
