@@ -1,3 +1,4 @@
+import {resolveUniquePlayer} from './intelligence-core/scoped-player-injury.mjs';
 import {mirrorCollectorPayload} from './intelligence-core/multisport-adapter';
 import {createHash} from 'node:crypto';
 import {db} from './db';
@@ -210,7 +211,8 @@ export async function ingestPlayerHistoryPayload(payload:unknown,source='stats-p
    on conflict (id) do update set
     source_id=coalesce(excluded.source_id,athletes.source_id),
     name=excluded.name,normalized_name=excluded.normalized_name,sport=excluded.sport,
-    team=coalesce(excluded.team,athletes.team),position=coalesce(excluded.position,athletes.position),
+    -- Game history is not a current roster feed. Preserve existing team/position metadata.
+    team=coalesce(athletes.team,excluded.team),position=coalesce(athletes.position,excluded.position),
     last_seen_at=now()
   `;
   await sql`
@@ -245,9 +247,10 @@ export async function ingestPlayerHistoryPayload(payload:unknown,source='stats-p
   try{
    await sql`
     insert into player_roster_snapshots(athlete_id,sport,team,position,roster_status,source,observed_hour,metadata)
-    values(${row.athleteId},${row.sport},${row.team??null},${row.position??null},'ACTIVE',${source},${observedHour},${sql.json({sourceId:row.sourceId||null,lastEventId:row.eventId,starter:row.starter??null})})
+    values(${row.athleteId},${row.sport},${row.team??null},${row.position??null},'HISTORICAL_APPEARANCE',${source},${observedHour},${sql.json({sourceId:row.sourceId||null,lastEventId:row.eventId,gameDate:row.statDate,starter:row.starter??null,currentRosterVerified:false})})
     on conflict (athlete_id,source,observed_hour) do update set
-     sport=excluded.sport,team=excluded.team,position=excluded.position,metadata=excluded.metadata
+     sport=excluded.sport,team=excluded.team,position=excluded.position,roster_status=excluded.roster_status,metadata=excluded.metadata
+    where player_roster_snapshots.roster_status='HISTORICAL_APPEARANCE'
    `;
   }catch{
    // Roster continuity is supplemental and must not block player-history ingestion during staged migrations.
@@ -319,7 +322,7 @@ export async function enrichMarketsWithPlayerWarehouse(markets:Market[]){
  if(!normalizedNames.length)return {markets,matched:0,players:0};
 
  const athletes=await sql`
-  select id,name,normalized_name as "normalizedName",sport
+  select id,name,normalized_name as "normalizedName",sport,team
   from athletes
   where normalized_name in ${sql(normalizedNames)}
  `;
@@ -333,17 +336,13 @@ export async function enrichMarketsWithPlayerWarehouse(markets:Market[]){
   where athlete_id in ${sql(ids)}
   order by athlete_id,source_window,as_of desc
  `;
- const byName=new Map<string,any>();
- for(const athlete of athletes as any[]){
-  const windows=(featureRows as any[]).filter(x=>String(x.athleteId)===String(athlete.id));
-  byName.set(String(athlete.normalizedName),{...athlete,windows});
- }
+ const profiles=(athletes as any[]).map(athlete=>({...athlete,windows:(featureRows as any[]).filter(x=>String(x.athleteId)===String(athlete.id))}));
 
  let matched=0;
  const enriched=markets.map(m=>{
   const player=m.playerContext;
   if(!player?.name)return m;
-  const profile=byName.get(normalizePlayerName(player.name));
+  const profile=resolveUniquePlayer(profiles,{name:player.name,sport:m.sport,team:player.team});
   if(!profile)return m;
   const statKey=normalizeKey(player.statKey||inferStatKey(m.market,m.selection));
   if(!statKey)return m;
@@ -397,7 +396,7 @@ export async function enrichMarketsWithPlayerWarehouse(markets:Market[]){
    playerContext:{...player,projection,stdDev,statKey:player.statKey||statKey}
   };
  });
- return {markets:enriched,matched,players:byName.size};
+ return {markets:enriched,matched,players:profiles.length};
 }
 
 function parseLine(m:Market){

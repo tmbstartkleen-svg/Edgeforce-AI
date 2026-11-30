@@ -1,3 +1,4 @@
+import {resolveUniquePlayer} from './intelligence-core/scoped-player-injury.mjs';
 import {db} from './db';
 import type {ContextProvenance,Market} from './types';
 import {normalizePlayerName} from './playerWarehouse';
@@ -141,14 +142,14 @@ export async function enrichMarketsWithPlayerFeatureFrames(markets:Market[]){
   });
   byAthlete.set(String(row.athleteId),list);
  }
- const byName=new Map((athletes as any[]).map(x=>[String(x.normalizedName),x]));
+ const targetAthletes=athletes as any[];
  const frames:Array<Record<string,unknown>>=[];
  let matched=0;
 
  const enriched=markets.map(m=>{
   const player=m.playerContext;
   if(!player?.name)return m;
-  const athlete=byName.get(normalizePlayerName(player.name));
+  const athlete=resolveUniquePlayer(targetAthletes,{name:player.name,sport:m.sport,team:player.team});
   if(!athlete)return m;
   const statKey=inferStatKey(m);
   if(!statKey)return m;
@@ -185,7 +186,7 @@ export async function enrichMarketsWithPlayerFeatureFrames(markets:Market[]){
   };
  });
 
- return {markets:enriched,matched,players:byName.size,frames};
+ return {markets:enriched,matched,players:targetAthletes.length,frames};
 }
 
 export async function recordPlayerFeatureFrames(markets:Market[]){
