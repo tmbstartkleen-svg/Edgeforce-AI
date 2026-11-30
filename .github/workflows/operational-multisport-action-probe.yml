@@ -1,0 +1,128 @@
+name: EdgeForce multisport action source discovery
+on:
+  push:
+    branches: ['ops/market-history-expansion']
+    paths:
+      - '.github/workflows/operational-multisport-action-probe.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-multisport-action-probe
+  cancel-in-progress: false
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/multisport-final-stat-lines.test.mjs
+      - name: Verify exact fixture checkpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15368529512" > metadata.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15368529512/zip" > source.zip
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          m=json.load(open('metadata.json'));p=pathlib.Path('source.zip')
+          digest='78dc1ff7240fc22a05a72b311a56dde4e7c99a6ba551397f1801042d0acd1335'
+          assert m['id']==15368529512 and m['workflow_run']['id']==46400812978 and m['workflow_run']['head_sha']=='d83062abe1ce1531162b3ea2cffc17ed2bb98ddc' and not m['expired']
+          assert p.stat().st_size<=2000000 and m['digest']=='sha256:'+digest and hashlib.sha256(p.read_bytes()).hexdigest()==digest
+          with zipfile.ZipFile(p) as z:
+              assert set(z.namelist())=={'fixture-checkpoint.json','fixture-summary.json'} and len(z.namelist())==2
+              assert z.getinfo('fixture-checkpoint.json').file_size<=8000000
+              b=z.read('fixture-checkpoint.json')
+              assert hashlib.sha256(b).hexdigest()=='ed6ed0bfcf490d14854afab6df1df7668beec3a187985161362c0a3d76bdf45b'
+              pathlib.Path('fixture-checkpoint.json').write_bytes(b)
+          PY
+      - name: Collect six completed game-action source diagnostics
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {createHash} from 'node:crypto';
+          import {validateManifest,summarizeManifest} from './src/lib/intelligence-core/resumable-fixture-manifest.mjs';
+          import {projectMultisportStatLines} from './src/lib/intelligence-core/multisport-final-stat-lines.mjs';
+          import {scoreboardSource} from './src/lib/intelligence-core/score-source-catalog.mjs';
+          const m=JSON.parse(fs.readFileSync('fixture-checkpoint.json')),s=summarizeManifest(m);
+          if(s.distinctFixtureReferences!==1219||s.attemptedPartitions!==368||s.identityConflictCount!==0)throw Error('Unexpected checkpoint');
+          const requested=['nfl:401772964','ncaaf:401769075','nhl:401802987','nfl:401772966','ncaaf:401778333','nhl:401802988'],fixtures=new Map();
+          for(const a of validateManifest(m).values())for(const f of a.capture.fixtures){
+           const k=f.sport+':'+f.providerEventId;
+           if(requested.includes(k)&&f.providerReportsCompleted===true&&f.providerStatus==='STATUS_FINAL'){
+            if(fixtures.has(k)&&JSON.stringify(fixtures.get(k))!==JSON.stringify(f))throw Error('Ambiguous fixture');
+            fixtures.set(k,f);
+           }
+          }
+          if(fixtures.size!==6)throw Error('Missing fixture');
+          const hash=x=>createHash('sha256').update(x).digest('hex');
+          const str=x=>typeof x==='string'&&x.length<=160?x:null;
+          const id=x=>typeof x==='string'&&/^\d{1,20}$/.test(x)?x:null;
+          const finite=x=>typeof x==='number'&&Number.isFinite(x)?x:null;
+          const score=x=>Number.isSafeInteger(x)&&x>=0&&x<=999?x:typeof x==='string'&&/^\d{1,3}$/.test(x)?Number(x):null;
+          const iso=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}T/.test(x)&&Number.isFinite(Date.parse(x))?x:null;
+          const flags={classification:'RETROSPECTIVE_ACTION_SOURCE_DIAGNOSTIC',coverageCertified:false,calibrationEligible:false,asOfFeaturesEligible:false,executionEligible:false,liveAvailabilityVerified:false};
+          const results=[];let requests=0,stopReason=null;
+          function save(){
+           const summary={schema:'EDGEFORCE_MULTISPORT_ACTION_PROBE_V1',sourceFixtureArtifact:15368529512,sourceStatArtifact:15370866247,requestedGames:6,attemptedGames:results.length,requests,stopReason,bySport:Object.fromEntries(['nfl','ncaaf','nhl'].map(sport=>{const g=results.filter(x=>x.fixture.sport===sport);return [sport,{attempted:g.length,identityVerified:g.filter(x=>x.identityVerified).length,sourceCandidates:g.reduce((n,x)=>n+x.candidates.length,0),explicitWallClockCandidates:g.reduce((n,x)=>n+x.candidates.filter(p=>p.providerWallClock!==null).length,0),duplicateIdsAcrossPaths:g.reduce((n,x)=>n+(x.duplicateIdsAcrossPaths??0),0)}]})),paidOddsApiRequests:0,databaseWrites:0,...flags};
+           const body=JSON.stringify({schema:summary.schema,summary,results},null,2);
+           fs.writeFileSync('multisport-action-probe.json',body);
+           fs.writeFileSync('multisport-action-summary.json',JSON.stringify({...summary,archiveSha256:hash(body)},null,2));return summary;
+          }
+          for(const key of requested){
+           const fixture=fixtures.get(key),entry={fixture,identityVerified:false,candidates:[],...flags};results.push(entry);
+           const url=scoreboardSource(fixture.sport).endpoint.replace(/\/scoreboard$/,'/summary')+'?event='+fixture.providerEventId;
+           try{
+            requests++;
+            const r=await fetch(url,{method:'GET',redirect:'error',signal:AbortSignal.timeout(10000),headers:{Accept:'application/json'}});
+            entry.status=r.status;entry.receivedAt=new Date().toISOString();
+            if(!r.ok){await r.body?.cancel();entry.reason='HTTP_'+r.status;if([401,403,429].includes(r.status))stopReason=entry.reason;}
+            else if(!r.body||(r.url&&r.url!==url)||!/^application\/(?:json|[^;]+\+json)(?:;|$)/i.test(r.headers.get('content-type')||'')){await r.body?.cancel();entry.reason='INVALID_RESPONSE';}
+            else{
+             const reader=r.body.getReader(),parts=[];let size=0;
+             try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>6000000){await reader.cancel();throw Error('RESPONSE_TOO_LARGE');}parts.push(Buffer.from(value));}}finally{reader.releaseLock();}
+             const raw=Buffer.concat(parts);entry.rawResponseSha256=hash(raw);entry.rawResponseBytes=size;
+             const body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(raw)),identity=projectMultisportStatLines(body,fixture,entry.receivedAt);
+             entry.identityVerified=identity.ok===true&&identity.finalIdentityVerified===true;
+             if(!entry.identityVerified){entry.reason=identity.reason;}
+             else{
+              entry.finalScore={home:identity.homeScore,away:identity.awayScore};
+              const paths=[];
+              if(Array.isArray(body.plays))paths.push(['plays',body.plays]);
+              if(Array.isArray(body.scoringPlays))paths.push(['scoringPlays',body.scoringPlays]);
+              if(Array.isArray(body.drives?.previous))for(const [i,d] of body.drives.previous.entries())if(Array.isArray(d?.plays))paths.push(['drives.previous.'+i+'.plays',d.plays]);
+              if(Array.isArray(body.drives?.current?.plays))paths.push(['drives.current.plays',body.drives.current.plays]);
+              entry.pathCounts=paths.map(([path,p])=>({path,n:p.length}));
+              if(paths.reduce((n,p)=>n+p[1].length,0)>2500)throw Error('CANDIDATE_BUDGET_EXCEEDED');
+              const seen=new Map();
+              for(const [sourcePath,plays] of paths)for(const [sourceIndex,p] of plays.entries()){
+               if(!p||typeof p!=='object'||Array.isArray(p))continue;
+               const playId=id(p.id),teamId=id(p.team?.id);
+               const participants=Array.isArray(p.participants)?p.participants.slice(0,30).map(x=>({playerId:id(x?.athlete?.id),type:str(x?.type)})).filter(x=>x.playerId!==null):[];
+               entry.candidates.push({sourcePath,sourceIndex,playId,period:finite(p.period?.number),teamId,teamMatchesFixture:teamId===null?null:[fixture.homeId,fixture.awayId].includes(teamId),clockDisplay:str(p.clock?.displayValue),clockValue:finite(p.clock?.value),providerWallClock:iso(p.wallclock),providerWallClockField:iso(p.wallclock)?'wallclock':null,homeScore:score(p.homeScore),awayScore:score(p.awayScore),typeId:str(p.type?.id),typeText:str(p.type?.text),scoringPlay:typeof p.scoringPlay==='boolean'?p.scoringPlay:null,participants,availableNotBefore:null,playerStatDeltas:null,...flags});
+               if(playId){const old=seen.get(playId)??new Set();old.add(sourcePath);seen.set(playId,old);}
+              }
+              entry.duplicateIdsAcrossPaths=[...seen.values()].filter(x=>x.size>1).length;entry.reason=entry.candidates.length?'SOURCE_CANDIDATES_ONLY':'NO_ACTION_SOURCE_ARRAYS';
+             }
+            }
+           }catch(e){entry.reason=['RESPONSE_TOO_LARGE','CANDIDATE_BUDGET_EXCEEDED'].includes(e?.message)?e.message:'CAPTURE_FAILED';entry.candidates=[];stopReason=entry.reason;}
+           save();if(stopReason)break;
+          }
+          const report=save();console.log(JSON.stringify(report));
+          if(requests>6||!results.some(x=>x.identityVerified&&x.candidates.length))throw Error('No identity-verified action candidates');
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: edgeforce-multisport-action-probe-${{ github.sha }}
+          path: |
+            multisport-action-probe.json
+            multisport-action-summary.json
+          if-no-files-found: error
+          retention-days: 30
