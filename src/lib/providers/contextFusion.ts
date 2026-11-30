@@ -1,3 +1,5 @@
+import {directPersonnelBoundary} from '../intelligence-core/direct-personnel-context.mjs';
+import {finiteStat} from '../intelligence-core/recent-player-history.mjs';
 import type {Market,ContextProvenance} from '../types';
 import {fetchWeatherContext,fetchStatsContext} from './context';
 import {fetchTrackedInjuryContext} from '../liveInjuryTracking';
@@ -25,6 +27,7 @@ type ContextRow={
  away?:string;
  sport?:string;
  features:Record<string,number>;
+ personnelScoped?:boolean;
  player?:{
   name:string;
   team?:string;
@@ -50,10 +53,7 @@ const arr=(payload:unknown):unknown[]=>{
  return [];
 };
 const str=(v:unknown)=>typeof v==='string'?v:'';
-const rawNum=(v:unknown)=>{
- const n=typeof v==='number'?v:Number(v);
- return Number.isFinite(n)?n:undefined;
-};
+const rawNum=finiteStat;
 const bool=(v:unknown)=>{
  if(typeof v==='boolean')return v;
  if(typeof v==='number')return v!==0;
@@ -61,8 +61,8 @@ const bool=(v:unknown)=>{
  return undefined;
 };
 const num=(v:unknown)=>{
- const n=typeof v==='number'?v:Number(v);
- return Number.isFinite(n)?Math.max(-1,Math.min(1,n)):0;
+ const n=finiteStat(v);
+ return n===undefined?undefined:Math.max(-1,Math.min(1,n));
 };
 const FEATURE_KEYS=[
  'home','injury','quarterback','offenseDefense','rest','weather','trenches','turnover',
@@ -81,8 +81,8 @@ function normalizeRows(payload:unknown,kind:ContextKind,providerId?:string):Cont
   const nested=obj(r.features);
   const features:Record<string,number>={};
   for(const key of FEATURE_KEYS){
-   if(key in nested)features[key]=num(nested[key]);
-   else if(key in r)features[key]=num(r[key]);
+   const value=num(key in nested?nested[key]:r[key]);
+   if(value!==undefined)features[key]=value;
   }
   if(kind==='injuries'&&!('injury' in features)){
    const impact=num(r.impact||r.injuryImpact||r.injury_impact);
@@ -131,6 +131,7 @@ function normalizeRows(payload:unknown,kind:ContextKind,providerId?:string):Cont
    sport:str(r.sport||r.league),
    features,
    player,
+   personnelScoped:Boolean(playerName||r.player||r.athlete||r.playerId||r.player_id||r.athleteId||r.athlete_id||r.playerStatus||r.injuryStatus||r.injury_status),
    provenance:fields.map(field=>({
     source:kind,
     providerId:providerId||kind,
@@ -140,7 +141,7 @@ function normalizeRows(payload:unknown,kind:ContextKind,providerId?:string):Cont
     status:'LIVE' as const
    }))
   };
- }).filter(x=>Object.keys(x.features).length>0||Boolean(x.player));
+ }).filter(x=>Object.keys(x.features).length>0||Boolean(x.player)||x.personnelScoped);
 }
 
 function match(m:Market,r:ContextRow){
@@ -178,46 +179,47 @@ export async function enrichMarketsWithContext(markets:Market[]){
   providerId:s.result.providerId,
   attempts:s.result.attempts,
   qualityScore:s.result.quality?.qualityScore??(s.result.ok ? .7 : 0),
-  rows:s.result.ok?normalizeRows(s.result.data,s.kind,s.result.providerId):[]
+  rows:s.result.ok&&!s.result.degraded?normalizeRows(s.result.data,s.kind,s.result.providerId):[]
  }));
  const sourceQuality={
   ...publicNetwork.sourceQuality,
-  ...Object.fromEntries(normalized.map(x=>[x.kind,x.qualityScore]))
+  ...Object.fromEntries(normalized.map(x=>[x.kind,x.kind==='injuries'?0:x.qualityScore]))
  };
 
  let matchedRows=0;
+ let withheldDirectPersonnelRows=0,withheldDirectPersonnelFields=0,withheldDirectPersonnelProvenance=0;
+ const account=(safe:ReturnType<typeof directPersonnelBoundary>)=>{
+  if(safe.withheldRow)withheldDirectPersonnelRows++;
+  withheldDirectPersonnelFields+=safe.withheldFields;
+  withheldDirectPersonnelProvenance+=safe.withheldProvenance;
+ };
  const enriched=markets.map(m=>{
   const sportFeatures={...(m.sportFeatures||{})};
   const matchedKinds:string[]=[];
   const provenance:ContextProvenance[]=[...(m.contextProvenance||[])];
-  let playerContext=m.playerContext;
+  const playerContext=m.playerContext;
 
-  // Public sources fill gaps first. Configured providers below are authoritative overrides.
+  // Direct public/configured personnel rows lack reviewed source athlete and fixture identities.
+  // Preserve unrelated contextual inputs; do not merge player data by name or label.
   for(const row of publicNetwork.rows){
    if(!match(m,row))continue;
-   if(row.player){
-    const name=row.player.name.toLowerCase();
-    const selection=m.selection.toLowerCase();
-    if(!selection.includes(name))continue;
-    playerContext={...playerContext,...row.player,name:row.player.name};
-   }
-   Object.assign(sportFeatures,row.features);
-   matchedKinds.push(...sourceNames(row));
-   provenance.push(...row.provenance);
+   const safe=directPersonnelBoundary(row);
+   account(safe);
+   if(!Object.keys(safe.features).length)continue;
+   Object.assign(sportFeatures,safe.features);
+   matchedKinds.push(...sourceNames({...row,provenance:safe.provenance}));
+   provenance.push(...safe.provenance);
   }
 
   for(const source of normalized){
    let matched=false;
    for(const row of source.rows){
     if(!match(m,row))continue;
-    if(row.player){
-     const name=row.player.name.toLowerCase();
-     const selection=m.selection.toLowerCase();
-     if(!selection.includes(name))continue;
-     playerContext={...playerContext,...row.player,name:row.player.name};
-    }
-    Object.assign(sportFeatures,row.features);
-    provenance.push(...(row.provenance||[]));
+    const safe=directPersonnelBoundary(row,{kind:source.kind});
+    account(safe);
+    if(!Object.keys(safe.features).length)continue;
+    Object.assign(sportFeatures,safe.features);
+    provenance.push(...safe.provenance);
     matched=true;
    }
    if(matched)matchedKinds.push(source.kind);
@@ -270,6 +272,7 @@ export async function enrichMarketsWithContext(markets:Market[]){
   markets:finalMarkets,
   diagnostics:{
    matchedRows,
+   directPersonnelEvidence:{withheldRowMatches:withheldDirectPersonnelRows,withheldFields:withheldDirectPersonnelFields,withheldProvenance:withheldDirectPersonnelProvenance,sourceAuthenticated:false,reason:'REVIEWED_ATHLETE_TEAM_FIXTURE_MAPPING_REQUIRED'},
    totalRows:markets.length,
    playerIdentityRows:markets.filter(x=>Boolean(x.playerContext?.name)).length,
    playerProjectionRows:finalMarkets.filter(x=>Number.isFinite(Number(x.playerContext?.projection))).length,
