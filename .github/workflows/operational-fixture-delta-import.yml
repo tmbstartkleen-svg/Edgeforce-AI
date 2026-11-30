@@ -92,10 +92,17 @@ jobs:
           check(len(old)==112 and len(new)==s['after']['attemptedPartitions']-112 and set(new)==set(range(112,112+len(new))),'partition sequence')
           old_f={(f['sport'],f['providerEventId']):f for a in old.values() for f in a['capture']['fixtures']}
           check(len(old_f)==428,'baseline fixture count')
-          for k,f in old_f.items():
-              key=js(list(k))
-              x=q("SELECT payload_json FROM ef_ref_record WHERE snapshot_id=? AND kind='fixture' AND row_key=?",[snap,key])
-              check(len(x)==1 and json.loads(x[0]['payload_json'])==f,'baseline fixture conflict')
+          baseline={};last=''
+          while True:
+              page=q("SELECT row_key,payload_json FROM ef_ref_record WHERE snapshot_id=? AND kind='fixture' AND row_key>? ORDER BY row_key LIMIT 40",[snap,last])
+              if not page:break
+              for x in page:
+                  k=tuple(json.loads(x['row_key']))
+                  check(k not in baseline,'duplicate baseline fixture')
+                  baseline[k]=json.loads(x['payload_json'])
+              check(len(baseline)<=428,'unexpected baseline rows')
+              last=page[-1]['row_key']
+          check(baseline==old_f,'baseline fixture reconciliation failed')
           rows=[]
           for i,a in sorted(new.items()):
               payload=js(a);rows.append((snap,source,'partition',str(i),i,payload,sha(payload.encode())))
@@ -118,7 +125,10 @@ jobs:
                   check(len(out)<=len(expected),'unexpected rows')
                   last=[page[-1]['kind'],page[-1]['row_key']]
           for r in readback():check(known.get(r[2:4])==r,'existing row conflict')
-          for r in rows:q('INSERT INTO ef_ref_fixture_delta('+cols+') VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING',r)
+          for i in range(0,len(rows),20):
+              statements=[{'sql':'INSERT INTO ef_ref_fixture_delta('+cols+') VALUES (?,?,?,?,?,?,?) ON CONFLICT DO NOTHING','params':list(r)} for r in rows[i:i+20]]
+              check(len(json.dumps(statements).encode())<1000000,'batch size limit')
+              call('/query',{'batch':statements})
           check(readback()==expected,'remote readback mismatch')
           check(q('PRAGMA foreign_key_check')==[],'foreign key violations')
           digest=sha(js(expected).encode());nf=len(old_f)-428
