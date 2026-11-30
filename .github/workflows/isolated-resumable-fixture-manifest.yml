@@ -1,0 +1,69 @@
+name: EdgeForce V287 isolated manifest continuation
+on:
+  pull_request:
+    paths:
+      - 'src/lib/intelligence-core/resumable-fixture-manifest.mjs'
+      - 'tests/resumable-fixture-manifest.test.mjs'
+      - '.github/workflows/isolated-resumable-fixture-manifest.yml'
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-v287-manifest
+  cancel-in-progress: true
+jobs:
+  manifest-continuation:
+    if: github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'fix/v287-resumable-backfill-manifest'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - run: node --test tests/resumable-fixture-manifest.test.mjs
+      - name: Verify original V279 fixture checkpoint
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15360395025" > metadata.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/15360395025/zip" > fixtures.zip
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          m=json.loads(pathlib.Path('metadata.json').read_text())
+          expected='sha256:3da7404a21573c3935cec0cd3c4d27504ad6471d809a6f4c2c1b4f31fdec0e14'
+          p=pathlib.Path('fixtures.zip')
+          assert m['id']==15360395025 and m['workflow_run']['id']==46383561662 and m['workflow_run']['head_sha']=='c79d959cc6bc28cb86eac820a71f62e6cc8e25a3' and not m['expired']
+          assert p.stat().st_size<1024*1024 and m['digest']==expected and 'sha256:'+hashlib.sha256(p.read_bytes()).hexdigest()==expected
+          with zipfile.ZipFile(p) as z:
+              assert z.namelist()==['historical-fixture-batch.json'] and z.getinfo('historical-fixture-batch.json').file_size<=2*1024*1024
+              pathlib.Path('historical-fixture-batch.json').write_bytes(z.read('historical-fixture-batch.json'))
+          PY
+      - name: Resume historical fixture discovery (maximum eight GETs)
+        run: |
+          node --input-type=module <<'JS'
+          import fs from 'node:fs';
+          import {createManifest,appendBatch,advanceManifest,summarizeManifest} from './src/lib/intelligence-core/resumable-fixture-manifest.mjs';
+          const seed=JSON.parse(fs.readFileSync('historical-fixture-batch.json'));
+          const initial=appendBatch(createManifest(seed.through),seed);
+          const before=summarizeManifest(initial);
+          if(before.attemptedPartitions!==8||before.distinctFixtureReferences!==59)throw Error('Unexpected prior checkpoint');
+          const r=await advanceManifest(initial);
+          const {manifest,...summary}=r;
+          fs.writeFileSync('fixture-manifest.json',JSON.stringify(manifest,null,2));
+          fs.writeFileSync('fixture-manifest-summary.json',JSON.stringify({before,...summary},null,2));
+          console.log(JSON.stringify({before,...summary}));
+          JS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v287-fixture-manifest-${{ github.event.pull_request.head.sha }}
+          path: |
+            fixture-manifest.json
+            fixture-manifest-summary.json
+          if-no-files-found: warn
+          retention-days: 7
