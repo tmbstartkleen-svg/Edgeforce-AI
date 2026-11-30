@@ -5,19 +5,25 @@ const out={schema:'V288_PUBLIC_POLY_STREAM_PROBE_V1',venue:'POLYMARKET_GLOBAL',c
 const parse=x=>{try{return Array.isArray(x)?x:JSON.parse(x);}catch{return [];}};
 let ws,recorder,heartbeat,deadline;
 try{
- const url='https://gamma-api.polymarket.com/events?active=true&closed=false&tag_slug=nba&limit=40';
- out.discoveryRequests++;
- const response=await fetch(url,{method:'GET',redirect:'error',signal:AbortSignal.timeout(8000),headers:{Accept:'application/json'}});
- out.discoveryStatus=response.status;
- if(!response.ok||!response.body){await response.body?.cancel();throw Error('DISCOVERY_HTTP_'+response.status);}
- const reader=response.body.getReader(),chunks=[];let total=0;
- try{for(;;){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>4_000_000){await reader.cancel();throw Error('DISCOVERY_TOO_LARGE');}chunks.push(Buffer.from(value));}}finally{reader.releaseLock();}
- const raw=Buffer.concat(chunks);out.discoverySha256=createHash('sha256').update(raw).digest('hex');
- const events=JSON.parse(raw.toString('utf8'));if(!Array.isArray(events)||events.length>40)throw Error('INVALID_DISCOVERY_RESPONSE');
  const candidates=[];
- for(const e of events){if(typeof e.slug!=='string'||!/^nba-[a-z0-9]+-[a-z0-9]+-2026-\d{2}-\d{2}$/.test(e.slug)||e.closed!==false||!Array.isArray(e.markets))continue;
-  for(const m of e.markets){const tokens=parse(m.clobTokenIds);if(m.slug!==e.slug||m.closed!==false||m.active!==true||m.enableOrderBook!==true||!Array.isArray(tokens)||tokens.length!==2||!tokens.every(x=>typeof x==='string'&&/^\d{1,78}$/.test(x)))continue;
-   candidates.push({slug:e.slug,contractId:tokens[0]});}
+ out.discoveryPages=[];
+ // Smaller pages keep the per-response safety cap intact.
+ for(let offset=0;offset<20;offset+=5){
+  const url='https://gamma-api.polymarket.com/events?active=true&closed=false&tag_slug=nba&limit=5&offset='+offset;
+  out.discoveryRequests++;
+  const response=await fetch(url,{method:'GET',redirect:'error',signal:AbortSignal.timeout(8000),headers:{Accept:'application/json'}});
+  out.discoveryStatus=response.status;
+  if(!response.ok||!response.body){await response.body?.cancel();throw Error('DISCOVERY_HTTP_'+response.status);}
+  const reader=response.body.getReader(),chunks=[];let total=0;
+  try{for(;;){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>4_000_000){await reader.cancel();throw Error('DISCOVERY_TOO_LARGE');}chunks.push(Buffer.from(value));}}finally{reader.releaseLock();}
+  const raw=Buffer.concat(chunks),digest=createHash('sha256').update(raw).digest('hex');
+  const events=JSON.parse(raw.toString('utf8'));if(!Array.isArray(events)||events.length>5)throw Error('INVALID_DISCOVERY_RESPONSE');
+  out.discoveryPages.push({offset,bytes:raw.length,eventCount:events.length,sha256:digest});
+  for(const e of events){if(typeof e.slug!=='string'||!/^nba-[a-z0-9]+-[a-z0-9]+-2026-\d{2}-\d{2}$/.test(e.slug)||e.closed!==false||!Array.isArray(e.markets))continue;
+   for(const m of e.markets){const tokens=parse(m.clobTokenIds);if(m.slug!==e.slug||m.closed!==false||m.active!==true||m.enableOrderBook!==true||!Array.isArray(tokens)||tokens.length!==2||!tokens.every(x=>typeof x==='string'&&/^\d{1,78}$/.test(x)))continue;
+    candidates.push({slug:e.slug,contractId:tokens[0]});}
+  }
+  if(candidates.length||events.length<5)break;
  }
  out.candidateCount=candidates.length;if(!candidates.length)throw Error('NO_ELIGIBLE_PUBLIC_NBA_MARKET');
  candidates.sort((a,b)=>a.slug.localeCompare(b.slug));const candidate=candidates[0];
