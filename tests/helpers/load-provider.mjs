@@ -17,7 +17,7 @@ export function loadProvider(name,overrides={}){
   const localRequire=id=>{
    if(Object.hasOwn(overrides,id))return overrides[id];
    if(id.startsWith('node:'))return require(id);
-   if(id.startsWith('.'))return load(path.resolve(path.dirname(file),id+'.ts'));
+   if(id.startsWith('.'))return load(path.resolve(path.dirname(file),/\.(?:mjs|js|ts)$/.test(id)?id:id+'.ts'));
    return require(id);
   };
   new Function('require','module','exports',output.outputText)(localRequire,fixtureModule,fixtureModule.exports);

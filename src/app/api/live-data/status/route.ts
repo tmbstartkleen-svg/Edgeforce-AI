@@ -1,3 +1,4 @@
+import {sourceAvailability} from '@/lib/intelligence-core/live-source-policy.mjs';
 import {ingestOdds} from '@/lib/providers/ingest';
 import {configuredProviders} from '@/lib/providers/config';
 import {auditMarketBatch} from '@/lib/dataQuality';
@@ -33,7 +34,8 @@ export async function GET(req:Request){
   const publishedAt=Date.now();
   const priceReview=ingestion.readPriceReview?.(publishedAt)??ingestion.priceReview;
   const priceReviewAvailable=Boolean(priceReview?.corroboratedMarkets);
-  const usable=ingestion.source==='live'||ingestion.source==='stored'||pulseUsable;
+  const availability=sourceAvailability({source:ingestion.source,marketCount:ingestion.markets.length,referenceCount:observedOdds.referenceCount,pulseUsable:pulseUsable||priceReviewAvailable});
+  const usable=availability.normalizedMarketsAvailable||availability.observationsAvailable;
   const effectiveSource=ingestion.source==='unavailable'&&pulseUsable?'pulse':ingestion.source;
   return Response.json({
    ok:true,
@@ -77,9 +79,7 @@ export async function GET(req:Request){
    priceReview,
    priceReviewAvailable,
    observedReferenceCount:observedOdds.referenceCount,
-   normalizedMarketsAvailable:ingestion.markets.length>0,
-   observationOnly:ingestion.markets.length===0&&(observedOdds.referenceCount>0||pulseUsable||priceReviewAvailable),
-   observationsAvailable:observedOdds.referenceCount>0||pulseUsable||priceReviewAvailable,
+   ...availability,
    observedOdds,
    pulseMarketRows:pulseRows.length,
    pulsePriceCount,

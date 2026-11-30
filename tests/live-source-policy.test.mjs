@@ -1,0 +1,7 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {demoFallbackAllowed,sourceAvailability} from '../src/lib/intelligence-core/live-source-policy.mjs';
+test('demo fallback requires explicit opt-in',()=>{for(const env of [{},{DEPLOYMENT_ENV:'preview'},{DEPLOYMENT_ENV:'preview',ALLOW_DEMO_DATA:'false'}])assert.equal(demoFallbackAllowed(env),false);assert.equal(demoFallbackAllowed({DEPLOYMENT_ENV:'preview',ALLOW_DEMO_DATA:'true'}),true);});
+test('production cannot opt into demo fallback',()=>{for(const key of ['NODE_ENV','DEPLOYMENT_ENV','VERCEL_ENV'])assert.equal(demoFallbackAllowed({[key]:'production',ALLOW_DEMO_DATA:'true'}),false);});
+test('reference counts and pulse do not establish normalized odds',()=>{for(const source of ['demo','unavailable']){const r=sourceAvailability({source,marketCount:100,referenceCount:4,pulseUsable:true});assert.equal(r.sourceStatus,'REFERENCE_ONLY');assert.equal(r.normalizedMarketsAvailable,false);assert.equal(r.observationOnly,true);assert.equal(r.executionEligible,false);}});
+test('empty normalized source is unavailable',()=>{assert.equal(sourceAvailability({source:'live',marketCount:0}).sourceStatus,'UNAVAILABLE');});
+test('positive live or stored count does not certify calibration',()=>{for(const source of ['live','stored']){const r=sourceAvailability({source,marketCount:10});assert.equal(r.normalizedMarketsAvailable,true);assert.equal(r.calibrationCertified,false);assert.equal(r.executionEligible,false);}});
