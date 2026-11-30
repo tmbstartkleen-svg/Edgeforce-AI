@@ -1,0 +1,121 @@
+name: EdgeForce EPL reconciled key-event staging import
+on:
+  push:
+    branches: ['ops/market-history-expansion']
+    paths: ['.github/workflows/operational-epl-key-event-import.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: edgeforce-epl-key-event-import
+  cancel-in-progress: false
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Retrieve exact source capture
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head=de3c3d5acd0c9df4c5f061c7a9c2883f49221be8
+          run=0
+          for attempt in $(seq 1 18); do
+            gh api "repos/$GITHUB_REPOSITORY/actions/workflows/operational-epl-key-events.yml/runs?head_sha=$head&event=push&per_page=20" > runs.json
+            run=$(jq -er --arg head "$head" '[.workflow_runs[]|select(.head_sha==$head and .status=="completed" and .event=="push")]|if length==1 then .[0].id elif length==0 then 0 else error("ambiguous runs") end' runs.json)
+            if [ "$run" != 0 ]; then break; fi
+            sleep 10
+          done
+          test "$run" != 0
+          echo "$run" > run-id
+          jq -er --argjson run "$run" '.workflow_runs[]|select(.id==$run)|.conclusion' runs.json > conclusion
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" > artifacts.json
+          aid=$(jq -er '[.artifacts[]|select(.name=="edgeforce-epl-key-events-de3c3d5acd0c9df4c5f061c7a9c2883f49221be8" and .expired==false)]|if length==1 then .[0].id else error("source artifact unavailable") end' artifacts.json)
+          echo "$aid" > artifact-id
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid" > metadata.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$aid/zip" > source.zip
+      - name: Reconcile final scores and source clock diagnostics
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,re,urllib.request,urllib.error,zipfile
+          P=pathlib.Path
+          def check(x,msg):
+              if not x:raise RuntimeError(msg)
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          js=lambda x:json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=True,allow_nan=False)
+          run=int(P('run-id').read_text());aid=int(P('artifact-id').read_text());head='de3c3d5acd0c9df4c5f061c7a9c2883f49221be8'
+          m=json.load(open('metadata.json'));z=P('source.zip')
+          check(m['id']==aid and m['workflow_run']['id']==run and m['workflow_run']['head_sha']==head and not m['expired'],'source identity')
+          check(z.stat().st_size<2000000 and m['digest']=='sha256:'+sha(z.read_bytes()),'archive checksum')
+          with zipfile.ZipFile(z) as f:
+              check(set(f.namelist())=={'epl-key-events.json','epl-key-events-summary.json'} and len(f.namelist())==2,'members')
+              check(all(i.file_size<8000000 for i in f.infolist()),'member size')
+              raw=f.read('epl-key-events.json');a=json.loads(raw);s=json.loads(f.read('epl-key-events-summary.json'))
+          flags=['calibrationEligible','executionEligible','marketIdentityCertified','sourceUsageRightsCertified','minuteCloseVerified']
+          check(a['schema']=='EDGEFORCE_EPL_KEY_EVENT_REFERENCE_V1' and s['archiveSha256']==sha(raw) and all(s[k] is False for k in flags) and s['paidOddsApiRequests']==0,'source summary')
+          snap='2026-11-30-15362221701';account='de9b84b39940a0b5b622ae5d27b415dc';db='882a6b98-2577-48a4-b7cc-21e49c9cc649'
+          token=os.environ.get('CLOUDFLARE_D1_API_TOKEN');check(token and os.environ.get('CLOUDFLARE_ACCOUNT_ID')==account,'staging credentials absent')
+          base='https://api.cloudflare.com/client/v4/accounts/'+account+'/d1/database/'+db
+          def call(suffix,body=None):
+              req=urllib.request.Request(base+suffix,data=json.dumps(body).encode() if body is not None else None,headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'},method='POST' if body is not None else 'GET')
+              try:
+                  with urllib.request.urlopen(req,timeout=30) as resp:r=json.load(resp)
+              except urllib.error.HTTPError as e:raise RuntimeError('D1 HTTP '+str(e.code)) from None
+              check(r.get('success') is True,'D1 failed')
+              if body is not None:check(all(x.get('success') is True for x in r['result']),'statement failed')
+              return r['result']
+          def q(sql,params=()):
+              return call('/query',{'sql':sql,'params':list(params)})[0].get('results',[])
+          d=call('');check(d['uuid']==db and d['name']=='edgeforce-intelligence-staging','wrong database')
+          check(q('SELECT cumulative_fixtures,cumulative_partitions FROM ef_ref_fixture_delta_import WHERE snapshot_id=? AND source_artifact=15367545602',[snap])==[{'cumulative_fixtures':883,'cumulative_partitions':240}],'fixture certificate')
+          check(q('SELECT record_count,record_set_sha256 FROM ef_ref_epl_final_import WHERE snapshot_id=? AND source_artifact=15368491288',[snap])==[{'record_count':8,'record_set_sha256':'210c0ec3f9bee6c134ee068b7f68518270cd10dbdd222e964b78dd9e6e869c89'}],'EPL final certificate')
+          q("""CREATE TABLE IF NOT EXISTS ef_ref_epl_key_capture (source_run INTEGER PRIMARY KEY,source_artifact INTEGER NOT NULL,summary_json TEXT NOT NULL CHECK(json_valid(summary_json)),verified_at TEXT NOT NULL)""")
+          diagnostics={'summary':s,'games':[{'eventId':g['fixture']['providerEventId'],'reason':g['reason'],'identityVerified':g['identityVerified'],'goalsReconciled':g['goalsReconciled'],'events':len(g['events'])} for g in a['results']],'conclusion':P('conclusion').read_text().strip()}
+          q("INSERT INTO ef_ref_epl_key_capture VALUES (?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now')) ON CONFLICT DO NOTHING",[run,aid,js(diagnostics)])
+          rows=[];seen=set();games=0;goals=0
+          for g in a['results']:
+              f=g['fixture'];event=f['providerEventId']
+              check(event not in seen and f['sport']=='soccer-epl' and all(g[k] is False for k in flags),'fixture eligibility');seen.add(event)
+              parent=q("SELECT payload_json FROM ef_ref_epl_final WHERE snapshot_id=? AND source_artifact=15368491288 AND event_id=?",[snap,event])
+              check(len(parent)==1,'parent missing')
+              p=json.loads(parent[0]['payload_json']);check(p['fixture']==f,'fixture mismatch')
+              if not g['goalsReconciled']:continue
+              check(g['identityVerified'] and g['status']==200 and g['finalHome']==p['finalHome'] and g['finalAway']==p['finalAway'] and g['outcome']==p['outcome'] and re.fullmatch('[a-f0-9]{64}',g['rawResponseSha256']),'final score mismatch')
+              games+=1;ph=pa=0;ids=set();last=''
+              for e in g['events']:
+                  k=e['playId'];t=e['wallClockAt']
+                  check(e['eventId']==event and re.fullmatch('[0-9]{1,20}',k) and k not in ids and isinstance(t,str) and t>=last and e['wallClockKind']=='PROVIDER_REPORTED_ACTION_TIME' and e['calibrationEligible'] is False and e['executionEligible'] is False and e['period'] in (1,2),'event identity or clock')
+                  ids.add(k);last=t
+                  if e['scoringPlay'] is True:
+                      check(e['teamId'] in (f['homeId'],f['awayId']),'goal team')
+                      ph+=int(e['teamId']==f['homeId']);pa+=int(e['teamId']==f['awayId']);goals+=1
+                  check(e['reconstructedHomeScore']==ph and e['reconstructedAwayScore']==pa,'running score mismatch')
+                  payload=js(e);rows.append((snap,aid,event,k,payload,sha(payload.encode()),g['rawResponseSha256']))
+              check((ph,pa)==(p['finalHome'],p['finalAway']),'final score reconciliation')
+          check(len(seen)==s['attemptedGames']<=8 and games==s['goalsReconciledGames'] and len(rows)==s['keyEventRows'] and goals==s['goalRows'],'summary mismatch')
+          check(P('conclusion').read_text().strip()=='success' and len(rows)>0,'capture not successful')
+          q("""CREATE TABLE IF NOT EXISTS ef_ref_epl_key_event (snapshot_id TEXT NOT NULL REFERENCES ef_ref_snapshot(snapshot_id),source_artifact INTEGER NOT NULL,event_id TEXT NOT NULL,play_id TEXT NOT NULL,payload_json TEXT NOT NULL CHECK(json_valid(payload_json)),row_sha256 TEXT NOT NULL,source_sha256 TEXT NOT NULL,PRIMARY KEY(snapshot_id,source_artifact,event_id,play_id))""")
+          q("""CREATE TABLE IF NOT EXISTS ef_ref_epl_key_import (snapshot_id TEXT NOT NULL REFERENCES ef_ref_snapshot(snapshot_id),source_artifact INTEGER NOT NULL,source_run INTEGER NOT NULL,record_count INTEGER NOT NULL,games INTEGER NOT NULL,goals INTEGER NOT NULL,record_set_sha256 TEXT NOT NULL,verified_at TEXT NOT NULL,calibration_eligible INTEGER NOT NULL CHECK(calibration_eligible=0),execution_eligible INTEGER NOT NULL CHECK(execution_eligible=0),PRIMARY KEY(snapshot_id,source_artifact))""")
+          cols='snapshot_id,source_artifact,event_id,play_id,payload_json,row_sha256,source_sha256';expected=sorted(rows,key=lambda r:r[2:4])
+          for i in range(0,len(rows),10):
+              part=rows[i:i+10];q('INSERT INTO ef_ref_epl_key_event('+cols+') VALUES '+','.join(['(?,?,?,?,?,?,?)']*len(part))+' ON CONFLICT DO NOTHING',[v for r in part for v in r])
+          got=q('SELECT '+cols+' FROM ef_ref_epl_key_event WHERE snapshot_id=? AND source_artifact=? ORDER BY event_id,play_id',[snap,aid])
+          check([tuple(x[k] for k in cols.split(',')) for x in got]==expected and q('PRAGMA foreign_key_check')==[],'readback failed')
+          digest=sha(js(expected).encode())
+          q("INSERT INTO ef_ref_epl_key_import VALUES (?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),0,0) ON CONFLICT DO NOTHING",[snap,aid,run,len(rows),games,goals,digest])
+          check(q('SELECT record_count,record_set_sha256 FROM ef_ref_epl_key_import WHERE snapshot_id=? AND source_artifact=?',[snap,aid])==[{'record_count':len(rows),'record_set_sha256':digest}],'marker conflict')
+          report={'verified':True,'sourceRun':run,'sourceArtifact':aid,'recordCount':len(rows),'games':games,'goals':goals,'recordSetSha256':digest,'diagnostics':diagnostics}
+          P('epl-key-event-import-verification.json').write_text(json.dumps(report,indent=2))
+          print(json.dumps(report))
+          PY
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: epl-key-event-import-verification
+          path: epl-key-event-import-verification.json
+          if-no-files-found: warn
+          retention-days: 30
