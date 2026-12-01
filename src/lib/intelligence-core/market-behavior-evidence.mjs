@@ -64,11 +64,11 @@ export function buildMarketBehaviorEvidence(input){
  const cohortMatches=[];
  for(const row of publicCohort){
   const t=evidenceTime(row,'publicCohort');
-  const trade=byTrade.get(row?.tradeId),qualified=time(row?.cohortQualifiedAt);
+  const trade=byTrade.get(row?.tradeId),qualified=time(row?.cohortQualifiedAt),qualificationReceived=time(row?.qualificationReceivedAt);
   // Explicit upstream linkage only; no fuzzy price/time/wallet attribution.
   if(!t||!same(row,scope)||!trade||row.publicActivity!==true||row.exactTradeLink!==true||
    row.cohortMethod!=='PREDECLARED_PUBLIC_PERFORMANCE_COHORT'||
-   qualified===null||qualified>=trade.observed||t.observed<trade.observed)continue;
+   qualified===null||qualificationReceived===null||qualified>qualificationReceived||qualificationReceived>=trade.observed||t.observed<trade.observed)continue;
   cohortMatches.push(row.tradeId);
  }
  const matched=new Set(cohortMatches);
