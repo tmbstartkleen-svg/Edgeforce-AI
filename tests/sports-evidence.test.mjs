@@ -184,3 +184,30 @@ test('score conflicts, incorrect fixture metadata, status changes and correction
  assert.equal(align({scoreRows:[...fixtureScores,scoreAt(now-5000,{eventDate:new Date(now-3601000).toISOString()})]}).withheld.CONFLICT_OR_NON_ACTIVE_SCORE_STATE,1);
  assert.equal(align({scoreRows:[...fixtureScores,scoreAt(now-5000,{eventDate:startAt,teams:[{name:'Home',score:'94'},{name:'Away',score:'88'}]})]}).withheld.SCORE_CORRECTION_OR_RESET,1);
 });
+
+test('in-game gateway attaches raw fixture metadata only after archive validation and accepts mapping only from server configuration',async()=>{
+ const current=Date.now(),scheduled=new Date(current-3600000).toISOString();
+ const scoreRows=[
+  scoreAt(current-11000,{eventDate:scheduled}),
+  scoreAt(current-2000,{eventDate:scheduled,teams:[{name:'Home',score:'93'},{name:'Away',score:'88'}]})
+ ];
+ const quoteRow=(observedAt,odds)=>{
+  const raw={sourceId:'p1',upstreamId:'u1',sourceEventId:'book-fixture-99',market:'moneyline',selection:'Home',bookmaker:'DraftKings',odds,observedAt,
+   settlementKey:'NBA_FULL',outcomeSetType:'TWO_WAY',outcomes:['Home','Away'],currency:'USD',venueType:'SPORTSBOOK',sport:'nba',league:'NBA',home:'Home Club',away:'Away Club',startTime:scheduled};
+  const raw_json=JSON.stringify(raw);
+  return {source_id:raw.sourceId,upstream_id:raw.upstreamId,source_event_id:raw.sourceEventId,market_key:raw.market,selection_key:raw.selection,bookmaker:raw.bookmaker,american_odds:odds,
+   source_observed_at:new Date(observedAt).toISOString(),raw_json,payload_sha256:crypto.createHash('sha256').update(raw_json).digest('hex'),sport:raw.sport,league:raw.league,home_team:raw.home,away_team:raw.away,start_time:raw.startTime};
+ };
+ const oddsRows=[quoteRow(current-10000,100),quoteRow(current-1000,-150)];
+ const config=manifest([{...mapping,reviewedAt:new Date(current-7200000).toISOString(),recordedAt:new Date(current-7199000).toISOString(),expiresAt:new Date(current+3600000).toISOString(),score:{...mapping.score,startAt:scheduled},odds:{...mapping.odds,startAt:scheduled}}]);
+ const db=rows=>({prepare(sql){assert.match(sql,/^SELECT /);return {bind(){return {all:async()=>({results:rows})}}}}});
+ const req=new Request('https://example.test?manifest='+encodeURIComponent(config),{headers:{authorization:'Bearer '+token}});
+ const env={CRON_SECRET:token,SPORTS_NETWORK_DB:db(scoreRows),INTELLIGENCE_DB:db(oddsRows)};
+ const absent=await (await d1InGameReview(req,env)).json();
+ assert.equal(absent.joinedMarkets,0);assert.equal(absent.fixtureAlignment.status,'MAPPING_NOT_CONFIGURED');
+ const linked=await (await d1InGameReview(req,{...env,FIXTURE_MAPPING_REVIEW_JSON:config})).json();
+ assert.equal(linked.joinedMarkets,1);assert.equal(linked.fixtureAlignment.status,'REVIEWED_REFERENCE_ALIGNMENT');
+ assert.equal(linked.scoreLane.rawRows,undefined);assert.equal(linked.fixtureAlignment.rows[0].receiptTimingCertified,false);
+ const invalid=await (await d1InGameReview(req,{...env,FIXTURE_MAPPING_REVIEW_JSON:config,INTELLIGENCE_DB:db([oddsRows[0],{...oddsRows[1],payload_sha256:'0'.repeat(64)}])})).json();
+ assert.equal(invalid.joinedMarkets,0);assert.equal(invalid.marketLane.rejected,1);
+});
