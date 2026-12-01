@@ -1,3 +1,4 @@
+import * as providerCoverage from '../src/lib/intelligence-core/provider-archive-coverage.mjs';
 import * as fixtureLink from '../src/lib/intelligence-core/fixture-linked-movement.mjs';
 import * as ingame from '../src/lib/intelligence-core/in-game-evidence.mjs';
 import test from 'node:test';
@@ -231,4 +232,78 @@ test('sportsbook review preserves quote checksums and withholds corrupted archiv
  assert.equal(body.opportunities.opportunities[0].crossProviderFixtureCertified,false);
  const corrupt=await normalizer.d1SportsbookOpportunityReview(req,{CRON_SECRET:token,INTELLIGENCE_DB:makeDb([home,away,{...home,payload_sha256:'0'.repeat(64)}])});
  assert.equal(corrupt.status,503);assert.equal((await corrupt.json()).error,'ARCHIVE_CHECKSUM_MISMATCH');
+});
+
+const coverageRegistry=[
+ {source_id:'provider-a',upstream_id:'upstream-a',source_type:'ODDS',enabled:1},
+ {source_id:'provider-b',upstream_id:'upstream-a',source_type:'ODDS',enabled:1},
+ {source_id:'provider-c',upstream_id:'upstream-c',source_type:'ODDS',enabled:0},
+ {source_id:'provider-d',upstream_id:'upstream-d',source_type:'ODDS',enabled:1}
+];
+const coverageQuote=(clock,sourceId='provider-a',patch={},extra={})=>{
+ const raw={sourceId,upstreamId:coverageRegistry.find(s=>s.source_id===sourceId)?.upstream_id??'unknown',
+  sourceEventId:'fixture-a',market:'moneyline',selection:'Home',bookmaker:'DraftKings',odds:-110,observedAt:clock-5000,
+  settlementKey:'NBA_FULL',outcomeSetType:'TWO_WAY',outcomes:['Home','Away'],currency:'USD',venueType:'SPORTSBOOK',sport:'nba',
+  league:'NBA',home:'Home',away:'Away',startTime:new Date(clock+3600000).toISOString(),...patch};
+ const raw_json=JSON.stringify(raw);
+ return {source_id:sourceId,upstream_id:raw.upstreamId,source_event_id:raw.sourceEventId,market_key:raw.market,
+  selection_key:raw.selection,bookmaker:raw.bookmaker,american_odds:raw.odds,source_observed_at:new Date(raw.observedAt).toISOString(),
+  ingested_at:new Date(clock-1000).toISOString(),raw_json,payload_sha256:crypto.createHash('sha256').update(raw_json).digest('hex'),
+  sport:raw.sport,league:raw.league,home_team:raw.home,away_team:raw.away,start_time:raw.startTime,...extra};
+};
+const coverage=(rows,reg=coverageRegistry)=>providerCoverage.reviewProviderArchive(reg,rows,{now,normalize:normalizer.normalizeD1OpportunityQuotes});
+test('provider archive review separates receipt activity from accepted source evidence and upstream labels',()=>{
+ const good=coverageQuote(now);
+ const other=coverageQuote(now,'provider-b',{bookmaker:'FanDuel'});
+ const stale=coverageQuote(now,'provider-b',{observedAt:now-1200001});
+ const disabled=coverageQuote(now,'provider-c');
+ const r=coverage([good,good,other,stale,disabled]);
+ assert.equal(r.status,'ARCHIVE_EVIDENCE_ONLY');
+ assert.equal(r.totals.registered,4);assert.equal(r.totals.enabled,3);
+ assert.equal(r.totals.withAcceptedEvidence,2);assert.equal(r.totals.distinctUpstreamLabels,1);
+ assert.equal(r.totals.acceptedDistinctQuotes,2);assert.equal(r.totals.draftKingsLabelObserved,true);
+ assert.equal(r.providers[0].receivedRows,2);assert.equal(r.providers[0].acceptedDistinctQuotes,1);
+ assert.equal(r.providers[0].maxAcceptedReceiptLagMs,4000);
+ assert.equal(r.providers[2].status,'REGISTERED_DISABLED');assert.equal(r.providers[3].status,'NO_RECENT_RECEIPTS');
+ assert.equal(r.sportCoverage[0].multipleUpstreamLabels,false);
+ assert.equal(r.rejections.STALE_SOURCE_TIME,1);
+ assert.equal(r.rejections.UNREGISTERED_DISABLED_OR_MISMATCHED_SOURCE,1);
+ assert.equal(r.liveConnectivityCertified,false);assert.equal(r.independentOwnershipCertified,false);
+ assert.equal(r.credentialValidityCertified,false);assert.equal(r.externalRequests,0);
+});
+test('provider archive review rejects corrupt, clock-inconsistent, contradictory and conflicted evidence',()=>{
+ const a=coverageQuote(now),conflict=coverageQuote(now,'provider-a',{odds:110});
+ const rows=[a,conflict,coverageQuote(now,'provider-b',{}, {payload_sha256:'0'.repeat(64)}),
+  coverageQuote(now,'provider-b',{}, {ingested_at:new Date(now+1).toISOString()}),
+  coverageQuote(now,'provider-b',{}, {home_team:'Wrong fixture'}),
+  coverageQuote(now,'provider-b',{upstreamId:'wrong'})];
+ const r=coverage(rows);
+ assert.equal(r.status,'NO_ACCEPTED_RECENT_QUOTES');assert.equal(r.totals.acceptedDistinctQuotes,0);
+ assert.equal(r.providers[0].status,'RECENT_RECEIPTS_WITHOUT_VALID_QUOTES');
+ for(const reason of ['CONFLICTING_SOURCE_QUOTE','ARCHIVE_CHECKSUM_MISMATCH','INVALID_RECEIPT_OR_SOURCE_CLOCK','FIXTURE_METADATA_MISMATCH','UNREGISTERED_DISABLED_OR_MISMATCHED_SOURCE'])
+  assert.equal(r.rejections[reason],1);
+ assert.deepEqual(r.sportCoverage,[]);
+});
+test('provider audit withholds totals on truncated reads or ambiguous registry',()=>{
+ const a=coverageQuote(now);
+ for(const r of [coverage(Array(1001).fill(a)),coverage([],Array(201).fill(coverageRegistry[0]))]){
+  assert.equal(r.status,'TRUNCATED_WINDOW');assert.equal(r.totals,null);assert.deepEqual(r.providers,[]);
+ }
+ assert.equal(coverage([a],[coverageRegistry[0],coverageRegistry[0]]).status,'INVALID_REGISTRY');
+});
+const {d1ProviderArchiveReview}=load('worker/d1-provider-archive-review.ts',{'./d1-sportsbook-opportunity-review':normalizer,'../src/lib/intelligence-core/provider-archive-coverage.mjs':providerCoverage});
+test('provider coverage gateway authenticates before bounded read-only registry and receipt queries',async()=>{
+ const noAccess={prepare(){throw Error('must not read')}};
+ assert.equal((await d1ProviderArchiveReview(new Request('https://example.test'),{CRON_SECRET:token,INTELLIGENCE_DB:noAccess})).status,401);
+ const req=new Request('https://example.test',{headers:{authorization:'Bearer '+token}});
+ assert.equal((await d1ProviderArchiveReview(req,{CRON_SECRET:token})).status,503);
+ const reads=[];
+ const db={prepare(sql){assert.match(sql,/^SELECT /);reads.push(sql);
+  return {bind(){return {all:async()=>({results:sql.includes('FROM intelligence_sources')?coverageRegistry:[coverageQuote(Date.now())]})}}}}};
+ const response=await d1ProviderArchiveReview(req,{CRON_SECRET:token,INTELLIGENCE_DB:db});
+ assert.equal(response.status,200);
+ const body=await response.json();
+ assert.equal(body.report.totals.acceptedDistinctQuotes,1);assert.equal(body.report.oddsApiCreditsSpent,0);
+ assert.equal(reads.length,2);assert.ok(reads.some(s=>s.includes('LIMIT 201')));assert.ok(reads.some(s=>s.includes('LIMIT 1001')));
+ assert.ok(reads.some(s=>s.includes('ingested_at>=?')));
 });
