@@ -7,3 +7,5 @@ export function dedupeReferenceContracts<T extends {source:string;id:string;titl
 export function observedTradeTimestamp(value:unknown,now?:number):string|undefined;
 export function observedTradeSize(value:unknown):number|undefined;
 export function observedKalshiPrice(dollars:unknown,cents:unknown):number|undefined;
+export function binaryTradeEvidence(outcome:unknown,side:unknown,price:unknown,size:unknown):{outcome:'YES'|'NO';side:'BUY'|'SELL';direction:'YES'|'NO';yesPrice:number;signedYesFlow:number}|undefined;
+export function observedYesTradePrice(outcome:unknown,price:unknown):number|undefined;
