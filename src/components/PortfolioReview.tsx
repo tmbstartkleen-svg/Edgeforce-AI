@@ -42,7 +42,7 @@ export default function PortfolioReview({operatorToken}:{operatorToken:string}){
    {report?.status==='TRUNCATED_WINDOW'&&<p className="eftrade-warn eftrade-meta">More than 500 matching records. Totals withheld; select a shorter window.</p>}
    {report?.status==='NO_ACCEPTED_RECORDS'&&<p className="eftrade-meta">No accepted straight-wager records. Results are unavailable, not zero.</p>}
   </div>
-  {t&&<>
+  {report&&t&&<>
    <div className="efops-grid eftrade-portfolio-stats">
     {([['Stored settled net',money(t.storedNetCents)],['Stored settled ROI',percent(t.storedRoiPct)],['Open recorded stake',money(t.openStakeCents)],['Settled W–L–P',t.wins+'–'+t.losses+'–'+t.pushes],['Settled stake',money(t.settledStakeCents)],['Stored returned amount',money(t.storedReturnedCents)],['Binary model scenario EV',money(t.binaryScenarioEvCents)],['Model scenario coverage',t.modeledRecords+' / '+t.records]] as const).map(([title,value])=><div className="efops-stat" key={title}><span>{title}</span><strong>{value}</strong><small>Stored assertions only</small></div>)}
    </div>
