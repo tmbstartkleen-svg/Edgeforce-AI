@@ -103,3 +103,80 @@ test('scoped paper entries are size-limited and preserve fixed policy across lat
  assert.equal(limited.state.cycle.maxBuyPrice,.42);
  assert.throws(()=>createScopedPaperSession(scope,scopedCycle,{...observationPolicy,participationBps:1001}),/invalid_paper_session/);
 });
+
+const durableModule=mod('paperScalpDurableStorage',{paperScalpLedger:ledger});
+const fundedModule=mod('fundedPaperScalpSession',{paperScalpOrderEngine:paper,scopedPaperScalpSession:scopedModule,paperScalpDurableStorage:durableModule});
+const {createFundedPaperSession,validateFundedPaperSession,reportFundedPaperCapital,runFundedPaperObservation,haltFundedPaperSession}=await import(fundedModule);
+const capitalLimits={startingCash:10,maxWorstCaseLoss:3,maxBuyTurnover:5};
+const fundedState=(capital=capitalLimits)=>createFundedPaperSession(scope,scopedCycle,observationPolicy,capital);
+function fundedStorage(initial){
+ let saved=structuredClone(initial);
+ return {async read(key){return saved.marketId===key?structuredClone(saved):null;},
+  async compareAndSwap(key,revision,next){
+   if(saved.marketId!==key||saved.revision!==revision)return false;
+   saved=structuredClone(next);return true;
+  },snapshot:()=>structuredClone(saved)};
+}
+const fundedTick=(store,o,offset)=>runFundedPaperObservation(store,scope,o,clock+offset);
+test('funded session durably reserves cash, reconciles assumed fees and releases partial entry reservations',async()=>{
+ const store=fundedStorage(fundedState());
+ const entry=await fundedTick(store,bookAt(0),0);
+ assert.equal(entry.status,'paper_order_created');
+ assert.ok(Math.abs(entry.capital.reservedBuyCost-2.025)<1e-9);
+ assert.ok(Math.abs(entry.capital.availableCash-7.975)<1e-9);
+ const fill=await fundedTick(store,printAt(1000,.39,20,'sell'),1000);
+ assert.equal(fill.status,'paper_fill_assumed');
+ assert.equal(fill.capital.reservedBuyCost,0);
+ assert.ok(Math.abs(fill.capital.inventoryCost-.81)<1e-9);
+ assert.ok(Math.abs(fill.capital.cash-9.19)<1e-9);
+ const exit=await fundedTick(store,bookAt(2000),2000);
+ assert.equal(exit.status,'paper_order_created');
+ const partial=await fundedTick(store,printAt(3000,.44,10,'buy'),3000);
+ assert.equal(partial.status,'paper_fill_assumed');
+ assert.ok(Math.abs(partial.capital.realizedNet-.02)<1e-9);
+ assert.ok(Math.abs(partial.capital.inventoryCost-.405)<1e-9);
+ const flat=await fundedTick(store,printAt(4000,.44,10,'buy'),4000);
+ assert.equal(flat.status,'paper_fill_assumed');
+ assert.ok(Math.abs(flat.capital.realizedNet-.04)<1e-9);
+ assert.ok(Math.abs(flat.capital.assumedFees-.02)<1e-9);
+ assert.ok(Math.abs(flat.capital.cash-10.04)<1e-9);
+ assert.equal(flat.capital.inventoryCost,0);assert.equal(flat.capital.fillsVerified,false);
+ assert.ok(validateFundedPaperSession(store.snapshot()));
+});
+test('capital and turnover limits withhold entries without fabricating orders',async()=>{
+ for(const capital of [{startingCash:1,maxWorstCaseLoss:1,maxBuyTurnover:5},{...capitalLimits,maxWorstCaseLoss:1},{...capitalLimits,maxBuyTurnover:1}]){
+  const store=fundedStorage(fundedState(capital));
+  const r=await fundedTick(store,bookAt(0),0);
+  assert.equal(r.status,'observed');assert.equal(r.reason,'capital_limit_prevents_entry');
+  assert.equal(r.orderId,null);assert.equal(store.snapshot().book.orders.length,0);
+  assert.equal(store.snapshot().revision,1);
+ }
+});
+test('funded storage conflicts and failures never acknowledge an order or assumed fill',async()=>{
+ const store=fundedStorage(fundedState());
+ const concurrent=await Promise.all([fundedTick(store,bookAt(0),0),fundedTick(store,bookAt(0),0)]);
+ assert.equal(concurrent.filter(x=>x.status==='paper_order_created').length,1);
+ assert.equal(concurrent.filter(x=>x.orderId!==null).length,1);
+ const failed=await fundedTick({read:store.read,async compareAndSwap(){throw Error('offline');}},printAt(1000,.39,20,'sell'),1000);
+ assert.equal(failed.status,'blocked');assert.equal(failed.fillId,null);
+ assert.equal(store.snapshot().book.owned,0);
+ const stale=await fundedTick(store,printAt(0,.39,20,'sell'),1000);
+ assert.equal(stale.reason,'observation_precedes_prior_receipt');
+ const legacy=await fundedTick(fundedStorage(scopedState()),bookAt(0),0);
+ assert.equal(legacy.reason,'funded_session_required');
+});
+test('durable halt cancels resting orders without erasing inventory or inventing liquidation',async()=>{
+ const store=fundedStorage(fundedState());
+ await fundedTick(store,bookAt(0),0);
+ await fundedTick(store,printAt(1000,.39,20,'sell'),1000);
+ await fundedTick(store,bookAt(2000),2000);
+ const halted=await haltFundedPaperSession(store,scope,'operator-stop',clock+3000);
+ assert.equal(halted.status,'paper_halted');assert.equal(halted.realOrdersPlaced,0);
+ assert.equal(store.snapshot().book.owned,2);assert.equal(store.snapshot().book.orders[1].status,'cancelled');
+ assert.equal(halted.capital.realizedNet,0);assert.equal(store.snapshot().cycle.killSwitch,true);
+ assert.equal((await fundedTick(store,printAt(4000,.44,20,'buy'),4000)).reason,'paper_session_halted');
+ const corrupt=store.snapshot();corrupt.capital.startingCash=.1;
+ assert.equal(reportFundedPaperCapital(corrupt),null);
+ const initial=fundedStorage(fundedState());
+ assert.equal((await haltFundedPaperSession(initial,scope,'initial-stop',clock)).status,'paper_halted');
+});
