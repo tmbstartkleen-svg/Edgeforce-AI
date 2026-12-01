@@ -1,4 +1,5 @@
 import {db} from './db';
+import {evaluateReplayCalibration,type CalibrationPlan} from './intelligence-core/prediction-replay-calibration.mjs';
 import {replayStoredTradeWindow,runWarehouseReplayBatch,type WarehouseReplayScope,type WarehouseReplayWindow,type ReplayPolicy,type StoredTradeRow} from './intelligence-core/prediction-dip-replay.mjs';
 import type {PredictionContract} from './predictionMarkets';
 import type {PredictionTrade} from './predictionFlow';
@@ -242,4 +243,9 @@ export async function loadPredictionWarehouseReplayBatch(
  scopes:ReadonlyArray<WarehouseReplayScope>,policy:ReplayPolicy,window:WarehouseReplayWindow
 ){
  return runWarehouseReplayBatch(scopes,policy,window,loadPredictionWarehouseReplay);
+}
+
+/** Historical research only. Does not activate the selected policy. */
+export async function loadPredictionReplayCalibration(plan:CalibrationPlan){
+ return evaluateReplayCalibration(plan,loadPredictionWarehouseReplay);
 }
