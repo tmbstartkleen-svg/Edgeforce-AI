@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {observedTimestamp} from './prediction-observation-evidence.mjs';
 import {scoreSports,scoreboardSource} from './score-source-catalog.mjs';
+import {canonicalMarketIdentity} from './market-identity-and-movement.mjs';
 
 const validId=x=>typeof x==='string'&&x.length>0&&x.length<=200&&x.trim()===x;
 const time=x=>observedTimestamp(x)?Date.parse(x):null;
@@ -93,12 +94,14 @@ export function reviewArchivedPriceMovement(quotes,{now=Date.now(),maxRows=500}=
  const groups=new Map();
  const implied=a=>a>0?100/(a+100):-a/(-a+100);
  for(const q of quotes){
-  if(!q||q.venueType!=='SPORTSBOOK'||q.side!=='BACK'||!validId(q.marketIdentity)&&typeof q.marketIdentity!=='string'||
+  if(!q||q.venueType!=='SPORTSBOOK'||q.side!=='BACK'||
    ![q.eventId,q.marketKey,q.settlementKey,q.selection,q.bookmaker,q.providerId,q.upstreamId,q.currency].every(validId)||
-   !Array.isArray(q.outcomes)||![2,3].includes(q.outcomes.length)||!q.outcomes.includes(q.selection)||
+   !Array.isArray(q.outcomes)||![2,3].includes(q.outcomes.length)||!q.outcomes.every(validId)||new Set(q.outcomes).size!==q.outcomes.length||!q.outcomes.includes(q.selection)||
    !Number.isSafeInteger(q.observedAt)||q.observedAt>now||now-q.observedAt>1200000||
    !Number.isSafeInteger(q.odds)||Math.abs(q.odds)<100||Math.abs(q.odds)>1000000)continue;
-  const key=JSON.stringify([q.marketIdentity,q.sport??null,q.currency,[...q.outcomes].sort(),q.selection,q.bookmaker,q.providerId,q.upstreamId]);
+  const identity=canonicalMarketIdentity(q);
+  if(!identity.ok)continue;
+  const key=JSON.stringify([identity.identity,q.sport??null,q.currency,[...q.outcomes].sort(),q.selection,q.bookmaker.toLowerCase(),q.providerId,q.upstreamId]);
   const group=groups.get(key)||[];group.push(q);groups.set(key,group);
  }
  const series=[];let conflicts=0;
