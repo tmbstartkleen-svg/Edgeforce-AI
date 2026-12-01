@@ -1,3 +1,4 @@
+import {observedTimestamp} from './prediction-observation-evidence.mjs';
 /** Read-only accounting of persisted straight-wager records.
  * Stored returns and probability assertions are not receipts, independently
  * calibrated probabilities, or proof that an actual wager was accepted.
@@ -13,7 +14,7 @@ const prob=x=>{
  if(typeof x!=='string'||!/^\d+(?:\.\d+)?$/.test(x))return null;
  const n=Number(x);return Number.isFinite(n)&&n>=0&&n<=1?n:null;
 };
-const time=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}T/.test(x)&&Number.isFinite(Date.parse(x))?Date.parse(x):null;
+const time=x=>observedTimestamp(x)?Date.parse(x):null;
 const odds=x=>Number.isSafeInteger(x)&&Math.abs(x)>=100&&Math.abs(x)<=1000000?x:null;
 const decimal=a=>a>0?1+a/100:1+100/-a;
 const outcomes=['win','loss','push','open'];
