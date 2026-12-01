@@ -44,7 +44,7 @@ function load(path,dependencies={}){
  vm.runInNewContext(code,{exports,require:name=>{if(!(name in dependencies))throw Error(name);return dependencies[name]},Response,Request,Date,Map,Set,URL});return exports;
 }
 const registry=load('src/lib/sportRegistry.ts');
-const normalizer=load('worker/d1-sportsbook-opportunity-review.ts',{'../src/lib/intelligence-core/market-opportunity-engine.mjs':engine,'../src/lib/intelligence-core/market-identity-and-movement.mjs':identity,'../src/lib/intelligence-core/d1-verified-edge-join.mjs':edgeJoin});
+const normalizer=load('worker/d1-sportsbook-opportunity-review.ts',{'node:crypto':crypto,'../src/lib/intelligence-core/market-opportunity-engine.mjs':engine,'../src/lib/intelligence-core/market-identity-and-movement.mjs':identity,'../src/lib/intelligence-core/d1-verified-edge-join.mjs':edgeJoin});
 const {d1SportsEvidence}=load('worker/d1-sports-evidence.ts',{'node:crypto':crypto,'../src/lib/sportRegistry':registry,'./d1-sportsbook-opportunity-review':normalizer,'../src/lib/intelligence-core/sports-evidence.mjs':core});
 const token='test-operator-token-32-characters';
 test('authentication precedes all reads from both stores',async()=>{
@@ -210,4 +210,25 @@ test('in-game gateway attaches raw fixture metadata only after archive validatio
  assert.equal(linked.scoreLane.rawRows,undefined);assert.equal(linked.fixtureAlignment.rows[0].receiptTimingCertified,false);
  const invalid=await (await d1InGameReview(req,{...env,FIXTURE_MAPPING_REVIEW_JSON:config,INTELLIGENCE_DB:db([oddsRows[0],{...oddsRows[1],payload_sha256:'0'.repeat(64)}])})).json();
  assert.equal(invalid.joinedMarkets,0);assert.equal(invalid.marketLane.rejected,1);
+});
+
+test('sportsbook review preserves quote checksums and withholds corrupted archive instead of older-price fallback',async()=>{
+ const current=Date.now(),startTime=new Date(current+3600000).toISOString();
+ const quoteRow=(selection,bookmaker,sourceId,upstreamId,observedAt,odds)=>{
+  const raw={sourceId,upstreamId,sourceEventId:'fixture-a',market:'moneyline',selection,bookmaker,odds,observedAt,settlementKey:'NBA_FULL',outcomeSetType:'TWO_WAY',outcomes:['Home','Away'],currency:'USD',venueType:'SPORTSBOOK',sport:'nba',league:'NBA',home:'Home',away:'Away',startTime};
+  const raw_json=JSON.stringify(raw);
+  return {source_id:sourceId,upstream_id:upstreamId,source_event_id:raw.sourceEventId,market_key:raw.market,selection_key:selection,bookmaker,american_odds:odds,source_observed_at:new Date(observedAt).toISOString(),raw_json,payload_sha256:crypto.createHash('sha256').update(raw_json).digest('hex')};
+ };
+ const home=quoteRow('Home','Book A','p1','u1',current-1000,150),away=quoteRow('Away','Book B','p2','u2',current-2000,150);
+ const registry=[{source_id:'p1',upstream_id:'u1'},{source_id:'p2',upstream_id:'u2'}];
+ const makeDb=rows=>({prepare(sql){return {bind(){return {all:async()=>({results:sql.includes('FROM sports_market_snapshots')?rows:sql.includes('FROM intelligence_sources')?registry:[]})}}}}});
+ const req=new Request('https://example.test',{headers:{authorization:'Bearer '+token}});
+ const result=await normalizer.d1SportsbookOpportunityReview(req,{CRON_SECRET:token,INTELLIGENCE_DB:makeDb([home,away])});
+ assert.equal(result.status,200);
+ const body=await result.json(),legs=body.opportunities.opportunities[0].stakes;
+ assert.equal(legs.find(x=>x.selection==='Home').archivePayloadSha256,home.payload_sha256);
+ assert.equal(legs.find(x=>x.selection==='Home').providerId,'p1');
+ assert.equal(body.opportunities.opportunities[0].crossProviderFixtureCertified,false);
+ const corrupt=await normalizer.d1SportsbookOpportunityReview(req,{CRON_SECRET:token,INTELLIGENCE_DB:makeDb([home,away,{...home,payload_sha256:'0'.repeat(64)}])});
+ assert.equal(corrupt.status,503);assert.equal((await corrupt.json()).error,'ARCHIVE_CHECKSUM_MISMATCH');
 });
