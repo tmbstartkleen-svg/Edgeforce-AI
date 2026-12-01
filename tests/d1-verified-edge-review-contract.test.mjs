@@ -15,7 +15,15 @@ test('V196 D1 review joins stored quote model and calibration evidence without w
  assert.match(worker,/modelVerifiedEdges:\[\]/);
  assert.match(worker,/ordersPlaced:0/);
  assert.match(worker,/externalRequests:0/);
- assert.doesNotMatch(worker,/\b(?:INSERT|UPDATE|DELETE|ALTER|DROP|CREATE)\b/i);
+ // SQL verbs must be checked in SQL statements, not JavaScript hash.update().
+ const statements=[...worker.matchAll(/db\.prepare\(\x60([^]*?)\x60\)/g)].map(m=>m[1]);
+ assert.equal(statements.length,4);
+ assert.equal((worker.match(/db\.prepare\(/g)||[]).length,statements.length);
+ for(const sql of statements){
+  assert.match(sql,/^\s*SELECT\b/i);
+  assert.doesNotMatch(sql,/\b(?:INSERT|UPDATE|DELETE|ALTER|DROP|CREATE)\b/i);
+ }
+ assert.doesNotMatch(worker,/\.(?:run|exec|batch)\(/);
  assert.doesNotMatch(worker,/fetch\(/);
 });
 
