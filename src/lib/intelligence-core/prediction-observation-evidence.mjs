@@ -63,3 +63,33 @@ export function dedupeReferenceContracts(rows,now=Date.now()){
  }
  return {contracts,withheldGroups};
 }
+
+/** A trade's observation time must originate upstream, never from collection time. */
+export function observedTradeTimestamp(value,now=Date.now()){
+ if(!Number.isFinite(now))return undefined;
+ let ms;
+ if(typeof value==='number'||(typeof value==='string'&&/^\d+(?:\.\d+)?$/.test(value.trim()))){
+  const n=Number(value);
+  if(!Number.isFinite(n)||n<=0)return undefined;
+  ms=n>=1e12?n:n*1000;
+ }else{
+  const iso=observedTimestamp(value);
+  if(!iso)return undefined;
+  ms=Date.parse(iso);
+ }
+ if(!Number.isFinite(ms)||ms<=0||ms>now)return undefined;
+ return new Date(ms).toISOString();
+}
+/** Numeric quantities are explicit, positive and finite; coercion is not evidence. */
+export function observedTradeSize(value){
+ if(typeof value!=='number'&&(typeof value!=='string'||!/^\d+(?:\.\d+)?$/.test(value.trim())))return undefined;
+ const n=Number(value);
+ return Number.isFinite(n)&&n>0?n:undefined;
+}
+/** Prefer dollar-denominated fields. Only explicitly legacy cent fields use cents. */
+export function observedKalshiPrice(dollars,cents){
+ if(dollars!==undefined&&dollars!==null)return observedProbability(dollars);
+ if(typeof cents!=='number'&&(typeof cents!=='string'||!/^\d+$/.test(cents.trim())))return undefined;
+ const n=Number(cents);
+ return Number.isInteger(n)&&n>=0&&n<=100?n/100:undefined;
+}
