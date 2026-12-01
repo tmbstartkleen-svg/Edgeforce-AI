@@ -27,7 +27,7 @@ test('dashboard UI has distinct panels, responsive styles, and no token persiste
 test('sportsbook trading workspace is default and consumes archived review rather than synthetic odds',()=>{
  const panel=read('src/components/SportsbookTradingWorkspace.tsx');
  const css=read('src/components/sportsbook-trading-workspace.css');
- assert.match(ui,/'paper-scalp'>\('opportunities'\)/);
+ assert.match(ui,/\[view,setView\]=useState<[^>]+>\('opportunities'\)/);
  assert.match(ui,/<SportsbookTradingWorkspace arbs=\{opportunityData\?\.opportunities\?\.opportunities/);
  assert.match(panel,/Arbs Only/);assert.match(panel,/Low Hold/);
  assert.match(panel,/planSportsbookSlip/);assert.match(panel,/summarizeManualPlacements/);
@@ -110,4 +110,15 @@ test('portfolio route uses authenticated persisted reads without synthetic fallb
  assert.match(ui,/view==='portfolio'&&<PortfolioReview/);
  assert.match(panel,/No historical screenshots or sample figures/);
  assert.match(panel,/Binary model scenario EV/);
+});
+
+test('in-game workspace exposes separate score and movement lanes without implying a fixture join',()=>{
+ const panel=read('src/components/InGameReview.tsx');
+ const worker=read('worker/index.ts');
+ assert.match(ui,/view==='in-game'&&<InGameReview/);
+ assert.match(worker,/return d1InGameReview\(request,env\)/);
+ assert.match(panel,/NO APPROVED FIXTURE JOIN/);
+ assert.match(panel,/Unjoined to game states/);
+ assert.match(panel,/Recent at review time/);
+ assert.match(panel,/document.visibilityState==='visible'/);
 });
