@@ -1,4 +1,4 @@
-export type SlipLeg={selection:string;bookmaker:string;odds:number;observedAt:number;upstreamId?:string;stake?:number};
+export type SlipLeg={selection:string;bookmaker:string;odds:number;observedAt:number;providerId?:string;upstreamId?:string;archivePayloadSha256?:string;stake?:number};
 export type SlipMarket={eventId:string;marketKey:string;marketIdentity:string;settlementKey:string;sport?:string|null;eventStartTime?:number|null;
  currency:string;venueType:string;outcomes:string[];lineKey?:string|null;periodKey?:string|null;playerId?:string|null;statKey?:string|null;
  theoreticalRoiPct:number;impliedProbabilitySum:number;status:string;blockers?:string[];stakes:SlipLeg[]};
@@ -12,3 +12,8 @@ export function slipMarketKey(m:unknown):string|null;
 export function slipQuoteKey(m:unknown):string|null;
 export function planSportsbookSlip(m:SlipMarket,totalCents:number):PlannedSlip|null;
 export function summarizeManualPlacements(m:SlipMarket,records:ReadonlyArray<ManualPlacement>):ManualSummary|null;
+export type SportsbookHandoffReport={mode:'ARCHIVED_SELECTION_REFERENCE_REVIEW';asOf:string;currentSnapshotMatch:boolean;
+ market:{eventId:string;marketKey:string;marketIdentity:string;settlementKey:string;sport:string|null;currency:string;lineKey:string|null;periodKey:string|null;playerId:string|null;statKey:string|null;outcomes:string[];eventStartTime:number|null};
+ legs:Array<{selection:string;bookmaker:string;providerId:string|null;upstreamId:string|null;archivePayloadSha256:string|null;odds:number;observedAt:number;ageAtReviewMs:number;referenceComplete:boolean;blockers:string[];routingAuthorized:false}>;
+ referenceComplete:boolean;crossProviderFixtureCertified:false;sportsbookNativeIdentityCertified:false;livePriceCertified:false;deepLinkCertified:false;receiptVerified:false;executable:false;ordersPlaced:0};
+export function reviewSportsbookHandoff(m:SlipMarket,options:{asOfMs:number;current?:boolean}):SportsbookHandoffReport|null;
