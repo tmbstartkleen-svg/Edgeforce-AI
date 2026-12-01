@@ -56,3 +56,13 @@
 .eftrade-matrix td strong{font-size:15px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .eftrade-noquote{color:#78919b}.eftrade-matrix td small{white-space:normal;overflow-wrap:anywhere}
 @media(max-width:720px){.eftrade-matrix th:first-child,.eftrade-matrix td:first-child{position:static;min-width:120px}.eftrade-matrixnav{gap:5px}}
+
+/* Portfolio record review: dense reporting, never imply live account balance. */
+.eftrade-portfolio-stats{grid-template-columns:repeat(4,minmax(0,1fr));margin:14px 0}
+.eftrade-portfolio-stats .efops-stat strong{font-size:clamp(18px,2vw,28px)}
+.eftrade-curve{padding:16px;max-width:100%;overflow:hidden}
+.eftrade-curve svg{display:block;width:100%;height:auto;max-height:220px}
+.eftrade-curve small{font-size:11px;color:var(--trade-muted)}
+.eftrade-portfolio-splits{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:14px 0}
+@media(max-width:1000px){.eftrade-portfolio-splits{grid-template-columns:1fr}.eftrade-portfolio-stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:500px){.eftrade-portfolio-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.eftrade-curve .eftrade-legline{flex-wrap:wrap}}
