@@ -1,3 +1,4 @@
+import {buildMarketBehaviorEvidence} from '../src/lib/intelligence-core/market-behavior-evidence.mjs';
 import {evaluateReplayCalibration} from '../src/lib/intelligence-core/prediction-replay-calibration.mjs';
 import {replayObservedDipScenario,replayStoredTradeWindow,runWarehouseReplayBatch} from '../src/lib/intelligence-core/prediction-dip-replay.mjs';
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';
@@ -304,4 +305,58 @@ test('holdout with incomplete evidence stays inconclusive',async()=>{
  },dipClock);
  assert.equal(r.selected.id,'baseline');assert.equal(r.status,'HOLDOUT_INCONCLUSIVE');
  assert.equal(r.evaluation.eligible,false);assert.equal(r.evaluation.report.totals.completedOnlyRoi,null);
+});
+
+const behaviorScope={venue:'kalshi',marketId:'GAME-1-HOME',outcomeId:'YES'};
+const behaviorClock=Date.parse('2026-12-01T12:00:00Z');
+const behaviorAt=seconds=>new Date(behaviorClock+seconds*1000).toISOString();
+const behaviorTime=(source,seconds,received=seconds)=>({source,observedAt:behaviorAt(seconds),receivedAt:behaviorAt(received)});
+const behaviorInput=()=>({
+ scope:behaviorScope,asOfMs:behaviorClock,lookbackMs:300000,
+ approvedSources:{mapping:['reviewed-map'],trades:['exchange-tape'],books:['exchange-book'],events:['approved-game-feed'],publicCohort:['public-cohort']},
+ mapping:{...behaviorScope,fixtureId:'fixture-1',sport:'soccer',reviewed:true,settlementReviewed:true,...behaviorTime('reviewed-map',-600)},
+ trades:[
+  {...behaviorScope,tradeId:'print-1',directPrint:true,price:.25,quantity:100,side:'BUY',...behaviorTime('exchange-tape',-60)},
+  {...behaviorScope,tradeId:'print-2',directPrint:true,price:.30,quantity:40,side:'SELL',...behaviorTime('exchange-tape',-20)}
+ ],
+ books:[
+  {...behaviorScope,directBook:true,bid:.24,ask:.26,bidDepth:100,askDepth:200,...behaviorTime('exchange-book',-90)},
+  {...behaviorScope,directBook:true,bid:.29,ask:.32,bidDepth:300,askDepth:100,...behaviorTime('exchange-book',-10)}
+ ],
+ events:[{fixtureId:'fixture-1',sport:'soccer',eventId:'goal-1',kind:'GOAL',directGameEvent:true,...behaviorTime('approved-game-feed',-70)}],
+ publicCohort:[{...behaviorScope,tradeId:'print-1',publicActivity:true,exactTradeLink:true,cohortMethod:'PREDECLARED_PUBLIC_PERFORMANCE_COHORT',cohortQualifiedAt:behaviorAt(-600),qualificationReceivedAt:behaviorAt(-599),...behaviorTime('public-cohort',-50)}]
+});
+test('as-of behavior research aligns reviewed game identity, book movements and mutually exclusive flow subsets',()=>{
+ const r=buildMarketBehaviorEvidence(behaviorInput());
+ assert.equal(r.status,'ALIGNED_REFERENCE_FEATURES');assert.equal(r.fixture.fixtureId,'fixture-1');
+ assert.equal(r.marketFlow.trades,2);assert.equal(r.publicCohortFlow.trades,1);assert.equal(r.unattributedFlow.trades,1);
+ assert.equal(r.marketFlow.contracts,140);assert.equal(r.marketFlow.netContracts,60);
+ near(r.marketFlow.notional,37);near(r.publicCohortFlow.notional,25);
+ near(r.bookMovement.bidChange,.05);near(r.bookMovement.askChange,.06);near(r.bookMovement.depthImbalance,.5);
+ assert.equal(r.gameEvents[0].kind,'GOAL');
+ assert.equal(r.identityInferenceUsed,false);assert.equal(r.executable,false);assert.equal(r.profitabilityCertified,false);
+ assert.equal(r.causalityCertified,false);assert.doesNotMatch(JSON.stringify(r),/print-1|print-2/);
+});
+test('late, mismatched, unapproved and retrospectively qualified evidence is withheld',()=>{
+ const x=behaviorInput();
+ x.trades.push({...x.trades[0],tradeId:'late',receivedAt:behaviorAt(1)},{...x.trades[0],tradeId:'wrong',outcomeId:'NO'},{...x.trades[0],tradeId:'unapproved',source:'unknown'});
+ x.publicCohort[0].qualificationReceivedAt=behaviorAt(-59);
+ x.books[1].receivedAt=behaviorAt(1);
+ x.events.push({...x.events[0],fixtureId:'other-fixture',eventId:'other'});
+ const r=buildMarketBehaviorEvidence(x);
+ assert.equal(r.status,'PARTIAL_REFERENCE_FEATURES');assert.equal(r.coverage.tradePrints,2);
+ assert.equal(r.coverage.publicLinkedPrints,0);assert.equal(r.coverage.unattributedPrints,2);
+ assert.equal(r.coverage.excludedTradeRows,3);assert.equal(r.bookMovement,null);assert.equal(r.gameEvents.length,1);
+ assert.equal(buildMarketBehaviorEvidence({...x,mapping:{...x.mapping,reviewed:false}}).status,'MAPPING_REQUIRED');
+ assert.equal(buildMarketBehaviorEvidence({...x,mapping:{...x.mapping,receivedAt:behaviorAt(1)}}).status,'MAPPING_REQUIRED');
+});
+test('duplicate public records cannot inflate volume, and conflicting prints or books are withheld',()=>{
+ const x=behaviorInput();x.trades.push({...x.trades[0]});x.publicCohort.push({...x.publicCohort[0]});
+ assert.equal(buildMarketBehaviorEvidence(x).publicCohortFlow.trades,1);
+ x.trades.push({...x.trades[0],price:.26});
+ x.books.push({...x.books[1],ask:.33});
+ const r=buildMarketBehaviorEvidence(x);
+ assert.equal(r.coverage.conflictingTradeIds,1);assert.equal(r.marketFlow.trades,1);
+ assert.equal(r.publicCohortFlow.trades,0);assert.equal(r.coverage.conflictingBookTimes,1);
+ assert.equal(r.bookMovement,null);
 });
