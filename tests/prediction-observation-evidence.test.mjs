@@ -1,4 +1,4 @@
-import {replayObservedDipScenario,replayStoredTradeWindow} from '../src/lib/intelligence-core/prediction-dip-replay.mjs';
+import {replayObservedDipScenario,replayStoredTradeWindow,runWarehouseReplayBatch} from '../src/lib/intelligence-core/prediction-dip-replay.mjs';
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';
 import {observedProbability,observedIdentity,observedTimestamp,referenceBook,explicitBinaryPrices,dedupeReferenceContracts,observedTradeTimestamp,observedTradeSize,observedKalshiPrice,binaryTradeEvidence,observedYesTradePrice,summarizeObservedDipPath} from '../src/lib/intelligence-core/prediction-observation-evidence.mjs';
 test('rejects missing, coerced and out-of-range price observations',()=>{
@@ -211,4 +211,45 @@ test('warehouse integration is bounded, read-only, and does not upgrade legacy o
  assert.match(loader,/limit \$\{window\.maxRows\+1\}/);
  assert.match(loader,/replayStoredTradeWindow\(rows,scope,policy,window\)/);
  assert.doesNotMatch(loader,/\b(insert into|delete from|update prediction_)\b/i);
+});
+
+test('multi-market replay keeps losses, open scenarios, and missing markets visible',async()=>{
+ const scopes=[warehouseScope,{venue:'Kalshi',marketId:'loss'},{venue:'Polymarket',marketId:'open'},{venue:'Polymarket',marketId:'missing'},{venue:'Kalshi',marketId:'truncated'},{venue:'Kalshi',marketId:'empty'}];
+ const data=(scope,prices)=>prices.map((price,i)=>stored(-6+i,price,scope.marketId+'-'+i,{...scope}));
+ const load=async(scope,policy,window)=>{
+  if(scope.marketId==='missing')return {status:'WAREHOUSE_UNAVAILABLE',report:null};
+  if(scope.marketId==='truncated')return {status:'WAREHOUSE_READ',report:replayStoredTradeWindow(Array.from({length:window.maxRows+1},()=>({})),scope,policy,window)};
+  const prices=scope.marketId==='match-1'?[.70,.45,.39,.50]:scope.marketId==='loss'?[.70,.45,.40,.27]:scope.marketId==='open'?[.70,.45,.40]:[];
+  return {status:'WAREHOUSE_READ',report:replayStoredTradeWindow(data(scope,prices),scope,policy,window)};
+ };
+ const r=await runWarehouseReplayBatch(scopes,replayPolicy,warehouseWindow,load,dipClock);
+ assert.equal(r.results.length,6);assert.equal(r.totals.requestedMarkets,6);
+ assert.equal(r.totals.marketsWithValidatedRows,3);assert.equal(r.totals.marketsWithoutValidatedRows,1);
+ assert.equal(r.totals.truncatedMarkets,1);assert.equal(r.totals.unavailableMarkets,1);
+ assert.equal(r.totals.completed,2);assert.equal(r.totals.wins,1);assert.equal(r.totals.losses,1);
+ assert.equal(r.totals.unresolved,1);near(r.totals.unresolvedEntryCost,.41);
+ near(r.totals.completedOnlyCost,.81);near(r.totals.completedOnlyNet,-.08);near(r.totals.completedOnlyRoi,-.08/.81);
+ assert.equal(r.byVenue.find(v=>v.venue==='Polymarket').completedOnlyRoi,null);
+ assert.equal(r.exhaustiveCoverage,false);assert.equal(r.outOfSampleCertified,false);assert.equal(r.portfolioReturnCertified,false);
+});
+test('batch validates all scopes and read budgets before touching warehouse',async()=>{
+ let calls=0;const load=async()=>{calls++;return {status:'WAREHOUSE_UNAVAILABLE',report:null};};
+ await assert.rejects(runWarehouseReplayBatch([warehouseScope,warehouseScope],replayPolicy,warehouseWindow,load,dipClock),/DUPLICATE_REPLAY_SCOPE/);
+ await assert.rejects(runWarehouseReplayBatch([warehouseScope,{venue:'unknown',marketId:'x'}],replayPolicy,warehouseWindow,load,dipClock),/INVALID_WAREHOUSE_REPLAY_WINDOW/);
+ await assert.rejects(runWarehouseReplayBatch([warehouseScope],replayPolicy,{...warehouseWindow,endMs:dipClock+1},load,dipClock),/INVALID_REPLAY_BATCH/);
+ await assert.rejects(runWarehouseReplayBatch([warehouseScope],{...replayPolicy,entryCost:undefined},warehouseWindow,load,dipClock),/INVALID_DIP_REPLAY_INPUT/);
+ await assert.rejects(runWarehouseReplayBatch(Array.from({length:4},(_,i)=>({...warehouseScope,marketId:String(i)})),replayPolicy,{...warehouseWindow,maxRows:5000},load,dipClock),/INVALID_REPLAY_BATCH/);
+ assert.equal(calls,0);
+});
+test('batch uses immutable assumptions and withholds mismatched reports',async()=>{
+ const scope={...warehouseScope};
+ const policy={...replayPolicy};
+ const r=await runWarehouseReplayBatch([scope],policy,warehouseWindow,async(s,p,w)=>{
+  assert.ok(Object.isFrozen(s)&&Object.isFrozen(p)&&Object.isFrozen(w));
+  policy.entryCost=0;scope.marketId='different';
+  const report=replayStoredTradeWindow([],s,p,w);
+  return {status:'WAREHOUSE_READ',report:{...report,scope:{...s,marketId:'wrong'}}};
+ },dipClock);
+ assert.equal(r.totals.invalidReports,1);assert.equal(r.totals.completedOnlyRoi,null);
+ assert.equal(r.policy.entryCost,.01);assert.equal(r.status,'NO_VALIDATED_MARKETS');
 });
