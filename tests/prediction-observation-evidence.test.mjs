@@ -1,4 +1,4 @@
-import {replayObservedDipScenario} from '../src/lib/intelligence-core/prediction-dip-replay.mjs';
+import {replayObservedDipScenario,replayStoredTradeWindow} from '../src/lib/intelligence-core/prediction-dip-replay.mjs';
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';
 import {observedProbability,observedIdentity,observedTimestamp,referenceBook,explicitBinaryPrices,dedupeReferenceContracts,observedTradeTimestamp,observedTradeSize,observedKalshiPrice,binaryTradeEvidence,observedYesTradePrice,summarizeObservedDipPath} from '../src/lib/intelligence-core/prediction-observation-evidence.mjs';
 test('rejects missing, coerced and out-of-range price observations',()=>{
@@ -179,4 +179,36 @@ test('scope isolation and timestamp ambiguity prevent fabricated price paths',()
  const conflict=replayObservedDipScenario([...tape,replayPrint(-2,.35),replayPrint(-2,.60)],replayScope,replayPolicy,dipClock);
  assert.equal(conflict.reason,'AMBIGUOUS_TIMESTAMP');assert.equal(conflict.exit,null);
  assert.throws(()=>replayObservedDipScenario([],replayScope,{...replayPolicy,entryCost:-.01},dipClock),/INVALID_DIP_REPLAY_INPUT/);
+});
+
+const warehouseScope={venue:'Kalshi',marketId:'match-1'};
+const warehouseWindow={startMs:dipClock-60*60000,endMs:dipClock,maxRows:100};
+const stored=(minute,price,id,overrides={})=>{
+ const raw={...replayPrint(minute,price),id,referenceEvidenceVersion:'V209_DIRECT_TRADE',...overrides};
+ return {venue:raw.venue,marketId:raw.marketId,tradeId:id,price,timestampMs:Date.parse(raw.timestamp),raw};
+};
+test('warehouse replay reports completed-only scenario returns and excludes legacy and mismatched evidence',()=>{
+ const rows=[stored(-6,.70,'a'),stored(-5,.45,'b'),stored(-4,.39,'c'),stored(-3,.50,'d'),
+  stored(-2,.80,'legacy',{referenceEvidenceVersion:undefined}),stored(-1,.80,'tampered',{price:.20})];
+ const r=replayStoredTradeWindow(rows,warehouseScope,replayPolicy,warehouseWindow);
+ assert.equal(r.status,'REFERENCE_ONLY');assert.equal(r.eligible,4);assert.equal(r.excluded,2);
+ assert.equal(r.completed,1);assert.equal(r.unresolved,0);assert.equal(r.executable,false);
+ near(r.completedOnlyNet,.08);near(r.completedOnlyRoi,.20);
+});
+test('warehouse replay refuses truncated evidence and conflicting trade IDs',()=>{
+ const rows=[stored(-6,.70,'a'),stored(-5,.45,'b'),stored(-4,.39,'c'),stored(-3,.50,'d')];
+ const truncated=replayStoredTradeWindow(rows,warehouseScope,replayPolicy,{...warehouseWindow,maxRows:3});
+ assert.equal(truncated.status,'TRUNCATED_WINDOW');assert.equal(truncated.completedOnlyRoi,null);
+ const conflicting=replayStoredTradeWindow([...rows,stored(-4,.31,'c')],warehouseScope,replayPolicy,warehouseWindow);
+ assert.equal(conflicting.excluded,2);assert.equal(conflicting.completed,0);
+ const empty=replayStoredTradeWindow([stored(-1,.50,'legacy',{referenceEvidenceVersion:undefined})],warehouseScope,replayPolicy,warehouseWindow);
+ assert.equal(empty.status,'NO_VALIDATED_ROWS');assert.equal(empty.completedOnlyRoi,null);
+});
+test('warehouse integration is bounded, read-only, and does not upgrade legacy observations',()=>{
+ const source=readFileSync(new URL('../src/lib/predictionPersistence.ts',import.meta.url),'utf8');
+ const loader=source.slice(source.indexOf('export async function loadPredictionWarehouseReplay'));
+ assert.match(loader,/from prediction_trade_tape/);
+ assert.match(loader,/limit \$\{window\.maxRows\+1\}/);
+ assert.match(loader,/replayStoredTradeWindow\(rows,scope,policy,window\)/);
+ assert.doesNotMatch(loader,/\b(insert into|delete from|update prediction_)\b/i);
 });
