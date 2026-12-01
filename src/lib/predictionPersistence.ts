@@ -1,5 +1,5 @@
 import {db} from './db';
-import {replayStoredTradeWindow,type WarehouseReplayScope,type WarehouseReplayWindow,type ReplayPolicy,type StoredTradeRow} from './intelligence-core/prediction-dip-replay.mjs';
+import {replayStoredTradeWindow,runWarehouseReplayBatch,type WarehouseReplayScope,type WarehouseReplayWindow,type ReplayPolicy,type StoredTradeRow} from './intelligence-core/prediction-dip-replay.mjs';
 import type {PredictionContract} from './predictionMarkets';
 import type {PredictionTrade} from './predictionFlow';
 import type {PredictionDecisionSignal} from './predictionDecisionSignals';
@@ -235,4 +235,11 @@ export async function loadPredictionWarehouseReplay(scope:WarehouseReplayScope,p
  }catch{
   return {status:'WAREHOUSE_UNAVAILABLE' as const,report:null};
  }
+}
+
+/** Bounded multi-market reference research using one frozen policy and time window. */
+export async function loadPredictionWarehouseReplayBatch(
+ scopes:ReadonlyArray<WarehouseReplayScope>,policy:ReplayPolicy,window:WarehouseReplayWindow
+){
+ return runWarehouseReplayBatch(scopes,policy,window,loadPredictionWarehouseReplay);
 }
