@@ -28,9 +28,9 @@ export function validatedQuote(quote,{now=Date.now(),maxAgeMs=1200000}={}){
 }
 
 /** Finds only matched exhaustive outcome sets, using distinct actual venues; no fabricated market availability. */
-export function scanArbitrage(quotes,{now=Date.now(),maxAgeMs=1200000,maxMarkets=1000,bankroll=100}={}){
+export function scanArbitrage(quotes,{now=Date.now(),maxAgeMs=1200000,maxMarkets=1000,bankroll=100,includeLowHold=false}={}){
  if(!Array.isArray(quotes)||!Number.isFinite(now)||!Number.isFinite(maxAgeMs)||maxAgeMs<=0||
-  !Number.isInteger(maxMarkets)||maxMarkets<0||maxMarkets>5000||!Number.isFinite(bankroll)||bankroll<=0)
+  !Number.isInteger(maxMarkets)||maxMarkets<0||maxMarkets>5000||!Number.isFinite(bankroll)||bankroll<=0||typeof includeLowHold!=='boolean')
   throw new TypeError('INVALID_ARBITRAGE_SCAN');
  const rejected=[],groups=new Map();
  for(const raw of quotes.slice(0,10000)){
@@ -41,7 +41,7 @@ export function scanArbitrage(quotes,{now=Date.now(),maxAgeMs=1200000,maxMarkets
   const key=JSON.stringify([q.marketIdentity,q.sport??null,q.currency,q.venueType,q.side,q.outcomeSetType,[...q.outcomes].sort()]);
   if(!groups.has(key))groups.set(key,[]);groups.get(key).push(q);
  }
- const opportunities=[],blocked=[];
+ const opportunities=[],lowHold=[],blocked=[];
  const bookIdentity=q=>q.bookmaker.trim().toLowerCase();
  const provenanceOrder=(a,b)=>JSON.stringify([bookIdentity(a),a.bookmaker,a.providerId,a.upstreamId])
   .localeCompare(JSON.stringify([bookIdentity(b),b.bookmaker,b.providerId,b.upstreamId]));
@@ -79,7 +79,7 @@ export function scanArbitrage(quotes,{now=Date.now(),maxAgeMs=1200000,maxMarkets
   if(top.length!==required.length){blocked.push({marketKey:group[0].marketKey,reason:'INCOMPLETE_OUTCOME_COVERAGE'});continue;}
   if(new Set(top.map(bookIdentity)).size<2){blocked.push({marketKey:group[0].marketKey,reason:'ONE_VENUE_NOT_ARBITRAGE'});continue;}
   const inverseSum=top.reduce((sum,q)=>sum+1/q.decimalOdds,0);
-  if(inverseSum>=1)continue;
+  if(inverseSum>=1&&(!includeLowHold||inverseSum>1.02))continue;
   const stakes=top.map(q=>({selection:q.selection,bookmaker:q.bookmaker,upstreamId:q.upstreamId,
     odds:q.odds,observedAt:q.observedAt,stake:bankroll*(1/q.decimalOdds)/inverseSum}));
   const payout=bankroll/inverseSum;
@@ -87,14 +87,20 @@ export function scanArbitrage(quotes,{now=Date.now(),maxAgeMs=1200000,maxMarkets
   const blockers=[];
   if(independentlyOwnedUpstreams<2)blockers.push('INDEPENDENT_UPSTREAM_PROVENANCE_UNVERIFIED');
   if(top.some(q=>q.bookmaker==='DraftKings'&&q.venueType!=='SPORTSBOOK'))blockers.push('BOOKMAKER_VENUE_MISMATCH');
-  opportunities.push({eventId:top[0].eventId,marketKey:top[0].marketKey,settlementKey:top[0].settlementKey,
+  const startTimes=new Set(group.map(q=>Number.isFinite(q.eventStartTime)&&q.eventStartTime>0?q.eventStartTime:null));
+  const eventStartTime=startTimes.size===1?[...startTimes][0]:null;
+  const comparison={eventId:top[0].eventId,marketKey:top[0].marketKey,settlementKey:top[0].settlementKey,
+   marketIdentity:top[0].marketIdentity,sport:top[0].sport??null,eventStartTime,
+   outcomes:required,lineKey:top[0].lineKey??null,periodKey:top[0].periodKey??null,
+   playerId:top[0].playerId??null,statKey:top[0].statKey??null,
    currency:top[0].currency,venueType:top[0].venueType,impliedProbabilitySum:inverseSum,
    theoreticalProfit: payout-bankroll,theoreticalRoiPct:(1/inverseSum-1)*100,
    independentlyOwnedUpstreams,stakes,blockers,
-   status:blockers.length?'UNVERIFIED_OPPORTUNITY':'THEORETICAL_ARBITRAGE',
-   notes:['Not executable verification: limits, suspensions, slippage, fees, liquidity, stake rounding and settlement differences require venue-specific checks.']});
+   status:inverseSum>=1?'LOW_HOLD_REVIEW':blockers.length?'UNVERIFIED_OPPORTUNITY':'THEORETICAL_ARBITRAGE',
+   notes:['Not executable verification: limits, suspensions, slippage, fees, liquidity, stake rounding and settlement differences require venue-specific checks.']};
+  if(inverseSum>=1)lowHold.push(comparison);else opportunities.push(comparison);
  }
- return {mode:'SOURCE_QUOTE_ANALYSIS_ONLY',evaluatedGroups:groups.size,opportunities:opportunities.sort((a,b)=>b.theoreticalRoiPct-a.theoreticalRoiPct),blocked,rejectedCount:rejected.length,externalRequests:0,ordersPlaced:0};
+ return {mode:'SOURCE_QUOTE_ANALYSIS_ONLY',evaluatedGroups:groups.size,opportunities:opportunities.sort((a,b)=>b.theoreticalRoiPct-a.theoreticalRoiPct),lowHold:lowHold.sort((a,b)=>b.theoreticalRoiPct-a.theoreticalRoiPct),blocked,rejectedCount:rejected.length,externalRequests:0,ordersPlaced:0};
 }
 
 /** Screen for EV only when independent model probability and target bookmaker quote both exist. */
