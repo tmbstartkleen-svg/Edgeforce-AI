@@ -53,33 +53,31 @@ export default function RemoteOperationsDashboard(){
   }catch(e){if(request.isCurrent()){setOpportunityError(request.signal.aborted?'Request timed out. Try again.':e instanceof Error?e.message:'Unable to load opportunity evidence.');setOpportunityData(null)}}
   finally{request.finish();if(request.isCurrent())setOpportunityLoading(false)}
  },[token]);
- const refresh=useCallback(async()=>{
+ const refresh=useCallback(async(loadScanner=false)=>{
   if(!token.trim()){setError('Enter the authorized operator token to load private operations data.');return}
   const request=dashboardRequests.current.begin();setLoading(true);setError('');
   try{
    const response=await fetch('/api/operations/remote-dashboard',{headers:{authorization:'Bearer '+token.trim()},cache:'no-store',signal:request.signal});
    const data=await readOperationsResponse<Snapshot>(response);
-   if(request.isCurrent())setSnapshot(data);
+   if(request.isCurrent()){setSnapshot(data);if(loadScanner)void loadOpportunities();}
   }catch(e){if(request.isCurrent()){
    setError(request.signal.aborted?'Request timed out. Try again.':e instanceof Error?e.message:'Unable to reach the dashboard.');
    setSnapshot(null);setOpportunityData(null);opportunityRequests.current.reset();setOpportunityLoading(false);setAutoRefresh(false);
   }}finally{request.finish();if(request.isCurrent())setLoading(false)}
- },[token]);
+ },[token,loadOpportunities]);
  useEffect(()=>{
   if(!autoRefresh||!token||!snapshot)return;
   const t=setInterval(()=>{if(document.visibilityState==='visible'&&!loading)void refresh()},60000);
   return()=>clearInterval(t);
  },[autoRefresh,token,snapshot,loading,refresh]);
 
- const authenticated=!!snapshot;
- useEffect(()=>{if(authenticated&&view==='opportunities'&&token.trim())void loadOpportunities()},[authenticated,view,token,loadOpportunities]);
  const sports=[...new Set((snapshot?.marketSummary||[]).map(x=>x.sport))].sort();
  const markets=(snapshot?.marketSummary||[]).filter(x=>sport==='ALL'||x.sport===sport);
  const stale=!snapshot?.summary?.recent;
  return <div className="efops-app">
   <aside className="efops-side" aria-label="Operations navigation"><div className="efops-brand"><strong>EDGEFORCE</strong><span>INTELLIGENCE OPERATIONS</span></div>
    <div className="efops-side-caption">WORKSPACE</div>
-   {(['overview','markets','opportunities','prediction-arbs','paper-scalp','agents'] as const).map(tab=><button key={tab} aria-current={view===tab?'page':undefined} className={view===tab?'efops-tab active':'efops-tab'} onClick={()=>setView(tab)}>{tab==='overview'?'▣  Command Center':tab==='markets'?'≡  Sportsbook Coverage':tab==='opportunities'?'◇  Arbitrage Finder / Opportunity Review':tab==='prediction-arbs'?'↔  Kalshi / Polymarket':tab==='paper-scalp'?'◈  Paper Scalping':'◈  Agent Monitoring'}</button>)}
+   {(['overview','markets','opportunities','prediction-arbs','paper-scalp','agents'] as const).map(tab=><button key={tab} aria-current={view===tab?'page':undefined} className={view===tab?'efops-tab active':'efops-tab'} onClick={()=>{setView(tab);if(tab==='opportunities'&&snapshot&&token.trim())void loadOpportunities()}}>{tab==='overview'?'▣  Command Center':tab==='markets'?'≡  Sportsbook Coverage':tab==='opportunities'?'◇  Arbitrage Finder / Opportunity Review':tab==='prediction-arbs'?'↔  Kalshi / Polymarket':tab==='paper-scalp'?'◈  Paper Scalping':'◈  Agent Monitoring'}</button>)}
    <div className="efops-side-caption">OTHER TOOLS</div>
    <Link className="efops-link" href="/">↗ EdgeForce Dashboard</Link>
    <Link className="efops-link" href="/network">↗ Agent Command Network</Link>
@@ -88,7 +86,7 @@ export default function RemoteOperationsDashboard(){
   </aside>
   <main className="efops-main">
    <header className="efops-header"><div><div className="efops-eyebrow">EDGEFORCE / SECURE REMOTE OPERATIONS</div><h1>Sports Intelligence Command Center</h1><p>Source coverage, odds availability and specialist workload — without consuming odds API credits.</p></div><span className="efops-pill">{view==='paper-scalp'?'PAPER REVIEW / HALT ONLY':'READ-ONLY'}</span></header>
-   <form className="efops-auth" onSubmit={e=>{e.preventDefault();void refresh()}}><label htmlFor="efops-token">Operator authentication</label><div><input id="efops-token" autoComplete="off" type="password" value={token} onChange={e=>{clearSession();setToken(e.target.value)}} placeholder="Enter your configured operator / cron token"/><button type="submit" disabled={loading||!token.trim()}>{loading?'Checking…':'Refresh dashboard'}</button><button type="button" className="efops-quiet" onClick={()=>{clearSession();setToken('')}}>Lock</button></div><small>Token stays in this page memory only. It is never added to the URL or stored in browser storage.</small>{error&&<p className="efops-error" role="alert">{error}</p>}</form>
+   <form className="efops-auth" onSubmit={e=>{e.preventDefault();void refresh(true)}}><label htmlFor="efops-token">Operator authentication</label><div><input id="efops-token" autoComplete="off" type="password" value={token} onChange={e=>{clearSession();setToken(e.target.value)}} placeholder="Enter your configured operator / cron token"/><button type="submit" disabled={loading||!token.trim()}>{loading?'Checking…':'Refresh dashboard'}</button><button type="button" className="efops-quiet" onClick={()=>{clearSession();setToken('')}}>Lock</button></div><small>Token stays in this page memory only. It is never added to the URL or stored in browser storage.</small>{error&&<p className="efops-error" role="alert">{error}</p>}</form>
    {!snapshot?<div className="efops-empty"><h2>Connect to view your operational data</h2><p>After authentication, EdgeForce reports actual stored odds, DraftKings-labelled availability, registered providers and recorded agent tasks. Missing information remains explicitly unavailable.</p></div>:<>
     <label className="efops-check"><input type="checkbox" checked={autoRefresh} onChange={e=>setAutoRefresh(e.target.checked)}/> Refresh every minute while this tab is visible</label><div className="efops-status" role="status"><strong>{snapshot.status==='DEGRADED'?'● Data coverage needs attention':snapshot.status==='BLOCKED'?'● Database connection blocked':'● Read-only operational snapshot'}</strong><span>Updated {displayTime(snapshot.generatedAt)} · Build {snapshot.build??'—'}</span></div>
     {view==='overview'&&<><div className="efops-grid">
