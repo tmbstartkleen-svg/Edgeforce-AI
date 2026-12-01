@@ -91,11 +91,10 @@ export async function d1SportsbookOpportunityReview(request:Request,env:Env):Pro
   const archived=stored.results||[];
   const intact=archived.filter(r=>typeof r.raw_json==='string'&&typeof r.payload_sha256==='string'&&
    createHash('sha256').update(r.raw_json).digest('hex')===r.payload_sha256);
-  const approved=sources.results||[];
-  const verified=normalizeD1OpportunityQuotes(intact,approved,now);
+  // Fail closed on corruption; dropping a corrupt latest quote could revive an older price.
   const archivedChecksumRejected=archived.length-intact.length;
-  if(archivedChecksumRejected)verified.rejections.ARCHIVE_CHECKSUM_MISMATCH=archivedChecksumRejected;
-  verified.rowsExamined=archived.length;
+  if(archivedChecksumRejected)return json({ok:false,error:'ARCHIVE_CHECKSUM_MISMATCH',archivedChecksumRejected,externalRequests:0},503);
+  const verified=normalizeD1OpportunityQuotes(intact,sources.results||[],now);
   const opportunities=scanArbitrage(verified.quotes,{now,maxAgeMs:20*60000,bankroll:100,includeLowHold:true,includeOddsScreen:true});
   const movement=lineMovementSeries(verified.quotes,{now,maxAgeMs:20*60000,maxRows:1000});
   const noVig=matchedNoVig(verified.quotes,{now,maxAgeMs:20*60000});
