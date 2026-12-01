@@ -1,5 +1,5 @@
 import type {PredictionContract} from './predictionMarkets';
-import {observedIdentity,observedProbability,observedTradeTimestamp,observedTradeSize,observedKalshiPrice} from './intelligence-core/prediction-observation-evidence.mjs';
+import {observedIdentity,observedProbability,observedTradeTimestamp,observedTradeSize,observedKalshiPrice,binaryTradeEvidence,observedYesTradePrice} from './intelligence-core/prediction-observation-evidence.mjs';
 
 export type PredictionVenue='Kalshi'|'Polymarket';
 
@@ -9,6 +9,7 @@ export type PredictionTrade={
  marketId:string;
  title:string;
  outcome?:string;
+ side?:'BUY'|'SELL';
  direction:'YES'|'NO'|'BUY'|'SELL'|'UNKNOWN';
  price:number;
  size:number;
@@ -94,6 +95,7 @@ export async function fetchKalshiTrades(limit=500):Promise<{ok:boolean;trades:Pr
    venue:'Kalshi',
    marketId:ticker,
    title:ticker,
+   outcome:direction,
    direction,
    price,size,notional,signedYesFlow,timestamp
   };
@@ -122,19 +124,16 @@ export async function fetchPolymarketTrades(limit=500):Promise<{ok:boolean;trade
   if(price===undefined||size===undefined||!timestamp||(side!=='BUY'&&side!=='SELL'))return null;
   const notional=size*price;
   if(!Number.isFinite(notional))return null;
-  const out=outcome.toLowerCase();
-  const isYes=out==='yes'||out==='y'||out==='true';
-  const isNo=out==='no'||out==='n'||out==='false';
-  let signedYesFlow=0;
-  if(isYes)signedYesFlow=side==='BUY'?notional:side==='SELL'?-notional:0;
-  else if(isNo)signedYesFlow=side==='BUY'?-notional:side==='SELL'?notional:0;
-  const label:PredictionTrade['direction']=isYes?(side==='BUY'?'YES':'NO'):isNo?(side==='BUY'?'NO':'YES'):(side==='BUY'?'BUY':side==='SELL'?'SELL':'UNKNOWN');
+  const binary=binaryTradeEvidence(outcome,side,price,size);
+  const signedYesFlow=binary?.signedYesFlow??0;
+  const label:PredictionTrade['direction']=binary?.direction??'UNKNOWN';
   return {
    id:asStr(row.transactionHash,asStr(row.id,`poly-${marketId}-${timestamp}-${index}`)),
    venue:'Polymarket',
    marketId,
    title:asStr(row.title,asStr(row.question,marketId)),
-   outcome:outcome||undefined,
+   outcome:binary?.outcome??(outcome||undefined),
+   side,
    direction:label,
    price,size,notional,signedYesFlow,timestamp,
    traderId:asStr(row.proxyWallet,asStr(row.user,''))||undefined
@@ -174,6 +173,7 @@ export function summarizeFlow(trades:PredictionTrade[],window:FlowWindow,now=Dat
  const out:FlowSummary[]=[];
  for(const [key,rows] of groups){
   const grossNotional=rows.reduce((s,x)=>s+x.notional,0);
+  const binaryNotional=rows.filter(x=>observedYesTradePrice(x.outcome,x.price)!==undefined).reduce((s,x)=>s+x.notional,0);
   const netYesFlow=rows.reduce((s,x)=>s+x.signedYesFlow,0);
   const traderIds=new Set(rows.map(x=>x.traderId).filter(Boolean));
   const lastTradeAt=[...rows].sort((a,b)=>new Date(b.timestamp).getTime()-new Date(a.timestamp).getTime())[0]?.timestamp||new Date().toISOString();
@@ -187,7 +187,7 @@ export function summarizeFlow(trades:PredictionTrade[],window:FlowWindow,now=Dat
    uniqueTraders:traderIds.size,
    grossNotional,
    netYesFlow,
-   yesShare:grossNotional?clamp(.5+netYesFlow/(2*grossNotional)):0.5,
+   yesShare:binaryNotional?clamp(.5+netYesFlow/(2*binaryNotional)):0.5,
    lastTradeAt
   });
  }
@@ -209,10 +209,6 @@ export type MarketMover={
  lastTradeAt:string;
 };
 
-function yesEquivalentPrice(trade:PredictionTrade){
- if(trade.direction==='NO')return clamp(1-trade.price,.001,.999);
- return clamp(trade.price,.001,.999);
-}
 
 export function marketMovers(trades:PredictionTrade[],window:FlowWindow='4H',limit=40,now=Date.now()):MarketMover[]{
  const cutoff=now-windowMs(window);
@@ -225,11 +221,12 @@ export function marketMovers(trades:PredictionTrade[],window:FlowWindow='4H',lim
  }
  const movers:MarketMover[]=[];
  for(const rows of groups.values()){
-  const ordered=[...rows].sort((a,b)=>new Date(a.timestamp).getTime()-new Date(b.timestamp).getTime());
-  if(!ordered.length)continue;
+  const ordered=rows.filter(x=>observedYesTradePrice(x.outcome,x.price)!==undefined).sort((a,b)=>new Date(a.timestamp).getTime()-new Date(b.timestamp).getTime());
+  if(ordered.length<2)continue;
   const first=ordered[0],last=ordered[ordered.length-1];
-  const start=yesEquivalentPrice(first);
-  const latest=yesEquivalentPrice(last);
+  const start=observedYesTradePrice(first.outcome,first.price);
+  const latest=observedYesTradePrice(last.outcome,last.price);
+  if(start===undefined||latest===undefined)continue;
   const delta=latest-start;
   movers.push({
    venue:last.venue,
