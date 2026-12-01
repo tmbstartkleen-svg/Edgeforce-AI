@@ -1,13 +1,14 @@
 /** Authenticated read-only source-backed sportsbook value and arbitrage review on Cloudflare D1.
  * Zero API credits, no inference of settlement or forecast accuracy, no orders.
  */
+import {createHash} from 'node:crypto';
 import {scanArbitrage} from '../src/lib/intelligence-core/market-opportunity-engine.mjs';
 import {lineMovementSeries,matchedNoVig} from '../src/lib/intelligence-core/market-identity-and-movement.mjs';
 import {reviewD1ModelEdges} from '../src/lib/intelligence-core/d1-verified-edge-join.mjs';
 type D1={prepare(sql:string):{bind(...args:unknown[]):{all<T>():Promise<{results:T[]}>}}};
 type Env={CRON_SECRET?:unknown;INTELLIGENCE_DB?:unknown};
 type Archived={source_id:string;upstream_id:string;source_event_id:string;market_key:string;selection_key:string;
- bookmaker:string;american_odds:number;source_observed_at:string;raw_json:string};
+ bookmaker:string;american_odds:number;source_observed_at:string;raw_json:string;payload_sha256?:string};
 type Registry={source_id:string;upstream_id:string};
 type ModelRun={id:number;event_id:string;market_key:string;selection_key:string;model_version:string;run_count:number;
  model_probability:number;confidence:number|null;feature_snapshot:string;created_at:string};
@@ -48,6 +49,7 @@ export function normalizeD1OpportunityQuotes(rows:Archived[],approved:Registry[]
    bookmaker:row.bookmaker,providerId:row.source_id,upstreamId:row.upstream_id,
    observedAt,odds:row.american_odds,settlementKey:raw.settlementKey,currency:raw.currency,
    venueType:'SPORTSBOOK',side:'BACK',outcomeSetType:raw.outcomeSetType,outcomes:raw.outcomes,
+   ...(typeof row.payload_sha256==='string'&&/^[a-f0-9]{64}$/.test(row.payload_sha256)&&createHash('sha256').update(row.raw_json).digest('hex')===row.payload_sha256?{archivePayloadSha256:row.payload_sha256}:{}),
    ...(nonempty(raw.sport)?{sport:raw.sport}:{}),
    ...(Number.isFinite(eventStartTime)?{eventStartTime}:{}),
    ...(raw.lineKey!==undefined?{lineKey:raw.lineKey}:{}),
@@ -70,7 +72,7 @@ export async function d1SportsbookOpportunityReview(request:Request,env:Env):Pro
   const now=Date.now();
   const [stored,sources,models,calibration]=await Promise.all([
    db.prepare(`SELECT source_id,upstream_id,source_event_id,market_key,selection_key,bookmaker,
-      american_odds,source_observed_at,raw_json FROM sports_market_snapshots
+      american_odds,source_observed_at,raw_json,payload_sha256 FROM sports_market_snapshots
       WHERE source_observed_at>=? AND source_observed_at<=?
       ORDER BY source_observed_at DESC LIMIT 1000`)
      .bind(new Date(now-20*60000).toISOString(),new Date(now+30000).toISOString()).all<Archived>(),
@@ -84,7 +86,16 @@ export async function d1SportsbookOpportunityReview(request:Request,env:Env):Pro
       calibration_error,period_end,created_at FROM calibration_metrics
       ORDER BY created_at DESC,id DESC LIMIT 1000`).bind().all<Calibration>()
   ]);
-  const verified=normalizeD1OpportunityQuotes(stored.results||[],sources.results||[],now);
+  // A checksum is archive integrity evidence, not authentication of the upstream.
+  // Keep an invalid payload out of the entire review rather than attaching a false receipt.
+  const archived=stored.results||[];
+  const intact=archived.filter(r=>typeof r.raw_json==='string'&&typeof r.payload_sha256==='string'&&
+   createHash('sha256').update(r.raw_json).digest('hex')===r.payload_sha256);
+  const approved=sources.results||[];
+  const verified=normalizeD1OpportunityQuotes(intact,approved,now);
+  const archivedChecksumRejected=archived.length-intact.length;
+  if(archivedChecksumRejected)verified.rejections.ARCHIVE_CHECKSUM_MISMATCH=archivedChecksumRejected;
+  verified.rowsExamined=archived.length;
   const opportunities=scanArbitrage(verified.quotes,{now,maxAgeMs:20*60000,bankroll:100,includeLowHold:true,includeOddsScreen:true});
   const movement=lineMovementSeries(verified.quotes,{now,maxAgeMs:20*60000,maxRows:1000});
   const noVig=matchedNoVig(verified.quotes,{now,maxAgeMs:20*60000});
@@ -97,6 +108,7 @@ export async function d1SportsbookOpportunityReview(request:Request,env:Env):Pro
    executableArbitrageCertified:false,ordersPlaced:0,oddsApiCreditsSpent:0,externalRequests:0,
    warnings:['Historical D1 quote visibility is not proof a bet is available or executable.',
     'Missing or inconsistent outcome and settlement data prevents arbitrage comparison.',
+    'Archive event IDs are source-scoped; equal strings do not independently certify a cross-provider fixture mapping or sportsbook-native selection IDs.',
     'Model +EV review joins only stored independent-model assertions, prior calibration rows, exact post-forecast quotes and canonical market identity.',
     'Validation grades and IDs are model-supplied assertions; this D1 review does not independently verify validation-lab records.',
     'A review candidate is not an authorized bet: registered upstream IDs are not independently authenticated ownership, execution is NONE, and modelVerifiedEdges remains empty.']});
