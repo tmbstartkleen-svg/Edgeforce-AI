@@ -8,6 +8,7 @@ import PredictionArbitrageStudio from './PredictionArbitrageStudio';
 import PaperScalpReview from './PaperScalpReview';
 import SportsbookTradingWorkspace from './SportsbookTradingWorkspace';
 import ArchivedOddsScreen from './ArchivedOddsScreen';
+import PortfolioReview from './PortfolioReview';
 import type {ArchivedOddsScreen as ArchivedOddsReport} from '@/lib/intelligence-core/market-opportunity-engine.mjs';
 import type {SlipMarket} from '@/lib/intelligence-core/sportsbook-slip.mjs';
 type Summary={total:number;recent:number;draftKingsRecent:number;independentProvidersRecent:number;mostRecentAt?:string|null};
@@ -33,7 +34,7 @@ export default function RemoteOperationsDashboard(){
  const [token,setToken]=useState('');const [snapshot,setSnapshot]=useState<Snapshot|null>(null);
  const [error,setError]=useState('');const [loading,setLoading]=useState(false);
  const [opportunityData,setOpportunityData]=useState<OpportunityReview|null>(null);const [opportunityError,setOpportunityError]=useState('');const [opportunityLoading,setOpportunityLoading]=useState(false);
- const [sport,setSport]=useState('ALL');const [view,setView]=useState<'overview'|'markets'|'agents'|'opportunities'|'prediction-arbs'|'odds-screen'|'paper-scalp'>('opportunities');
+ const [sport,setSport]=useState('ALL');const [view,setView]=useState<'overview'|'markets'|'agents'|'opportunities'|'prediction-arbs'|'odds-screen'|'paper-scalp'|'portfolio'>('opportunities');
  const dashboardRequests=useRef(createOperationsRequestScope());
  const opportunityRequests=useRef(createOperationsRequestScope());
  const [autoRefresh,setAutoRefresh]=useState(false);
@@ -80,7 +81,7 @@ export default function RemoteOperationsDashboard(){
  return <div className="efops-app">
   <aside className="efops-side" aria-label="Operations navigation"><div className="efops-brand"><strong>EDGEFORCE</strong><span>INTELLIGENCE OPERATIONS</span></div>
    <div className="efops-side-caption">WORKSPACE</div>
-   {(['overview','markets','opportunities','odds-screen','prediction-arbs','paper-scalp','agents'] as const).map(tab=><button key={tab} aria-current={view===tab?'page':undefined} className={view===tab?'efops-tab active':'efops-tab'} onClick={()=>{setView(tab);if((tab==='opportunities'||tab==='odds-screen')&&snapshot&&token.trim())void loadOpportunities()}}>{tab==='overview'?'▣  Command Center':tab==='markets'?'≡  Sportsbook Coverage':tab==='opportunities'?'◇  Arbitrage Finder / Opportunity Review':tab==='odds-screen'?'▥  Odds Screen':tab==='prediction-arbs'?'↔  Kalshi / Polymarket':tab==='paper-scalp'?'◈  Paper Scalping':'◈  Agent Monitoring'}</button>)}
+   {(['overview','markets','opportunities','odds-screen','portfolio','prediction-arbs','paper-scalp','agents'] as const).map(tab=><button key={tab} aria-current={view===tab?'page':undefined} className={view===tab?'efops-tab active':'efops-tab'} onClick={()=>{setView(tab);if((tab==='opportunities'||tab==='odds-screen')&&snapshot&&token.trim())void loadOpportunities()}}>{tab==='overview'?'▣  Command Center':tab==='markets'?'≡  Sportsbook Coverage':tab==='opportunities'?'◇  Arbitrage Finder / Opportunity Review':tab==='odds-screen'?'▥  Odds Screen':tab==='portfolio'?'▤  Portfolio EV':tab==='prediction-arbs'?'↔  Kalshi / Polymarket':tab==='paper-scalp'?'◈  Paper Scalping':'◈  Agent Monitoring'}</button>)}
    <div className="efops-side-caption">OTHER TOOLS</div>
    <Link className="efops-link" href="/">↗ EdgeForce Dashboard</Link>
    <Link className="efops-link" href="/network">↗ Agent Command Network</Link>
@@ -134,6 +135,7 @@ export default function RemoteOperationsDashboard(){
      </div></>}
     </div></>}
     {view==='odds-screen'&&<>{opportunityError&&<p className="efops-error" role="alert">{opportunityError}</p>}<ArchivedOddsScreen report={opportunityData?.opportunities?.oddsScreen} limits={opportunityData?.archiveReadLimits} loading={opportunityLoading} onRefresh={loadOpportunities}/></>}
+    {view==='portfolio'&&<PortfolioReview operatorToken={token}/>}
     {view==='prediction-arbs'&&<PredictionArbitrageStudio operatorToken={token}/>}
      {view==='paper-scalp'&&<PaperScalpReview operatorToken={token}/>}
     {view==='agents'&&<div className="efops-panel"><h2>Recorded specialist execution</h2><div className="efops-tablebox"><table><thead><tr><th>Specialist</th><th>Status</th><th>Executions</th><th>Last scheduled</th></tr></thead><tbody>{(snapshot.agentSummary||[]).map((x,i)=><tr key={i}><td>{x.agent_id}</td><td>{x.status}</td><td>{x.count}</td><td>{displayTime(x.most_recent_at)}</td></tr>)}</tbody></table>{!snapshot.agentSummary?.length&&<p>No recorded specialist tasks in this period. Registered roles are not proof of running agents.</p>}</div></div>}
