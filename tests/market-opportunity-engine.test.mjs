@@ -1,4 +1,4 @@
-import {parseStakeCents,parseAmericanOdds,planSportsbookSlip,summarizeManualPlacements,slipQuoteKey} from '../src/lib/intelligence-core/sportsbook-slip.mjs';
+import {parseStakeCents,parseAmericanOdds,planSportsbookSlip,summarizeManualPlacements,slipQuoteKey,reviewSportsbookHandoff} from '../src/lib/intelligence-core/sportsbook-slip.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {scanArbitrage,screenValueEdges,impliedProbability,decimalOdds,validatedQuote} from '../src/lib/intelligence-core/market-opportunity-engine.mjs';
@@ -290,4 +290,39 @@ test('odds matrix keeps prop lines, currency, outcome sets and venue classes sep
  assert.equal(r.rows.length,3);assert.equal(new Set(r.rows.map(x=>x.key)).size,3);
  assert.ok(r.rows.every(x=>x.cells.length===1));
  assert.equal(scanArbitrage([a,b,c,d],{now,includeOddsScreen:true,maxMarkets:1}).oddsScreen.groupLimitReached,true);
+});
+
+test('slip identity includes exact provider provenance, archive checksum and contract axes',()=>{
+ const m=slipInput();
+ const changed=patch=>({...m,stakes:m.stakes.map((leg,i)=>i===0?{...leg,...patch}:leg)});
+ assert.notEqual(slipQuoteKey(m),slipQuoteKey(changed({providerId:'another-provider'})));
+ assert.notEqual(slipQuoteKey(m),slipQuoteKey(changed({upstreamId:'another-upstream'})));
+ assert.notEqual(slipQuoteKey(m),slipQuoteKey(changed({archivePayloadSha256:'a'.repeat(64)})));
+ assert.equal(slipQuoteKey({...m,settlementKey:'different-settlement'}),null);
+ assert.equal(planSportsbookSlip({...m,eventId:'different-fixture'},10000),null);
+});
+test('handoff exposes complete archived reference evidence but never authorizes routing',()=>{
+ const m=scanArbitrage([
+  quote('Home','DraftKings',150,{archivePayloadSha256:'a'.repeat(64)}),
+  quote('Away','FanDuel',150,{providerId:'pB',upstreamId:'operatorB',archivePayloadSha256:'b'.repeat(64)})
+ ],{now}).opportunities[0];
+ const r=reviewSportsbookHandoff(m,{asOfMs:now,current:true});
+ assert.equal(r.referenceComplete,true);assert.equal(r.deepLinkCertified,false);
+ assert.equal(r.sportsbookNativeIdentityCertified,false);assert.equal(r.crossProviderFixtureCertified,false);
+ assert.equal(r.executable,false);assert.equal(r.ordersPlaced,0);
+ assert.ok(r.legs.every(x=>!x.routingAuthorized&&x.blockers.includes('AUTHORIZED_LINK_ADAPTER_UNAVAILABLE')));
+ assert.equal(r.legs.find(x=>x.selection==='Home').archivePayloadSha256,'a'.repeat(64));
+ assert.equal(reviewSportsbookHandoff(m,{asOfMs:now,current:false}).referenceComplete,false);
+ assert.equal(reviewSportsbookHandoff(m,{asOfMs:now+1200001,current:true}).referenceComplete,false);
+ assert.equal(reviewSportsbookHandoff(m,{asOfMs:now-1,current:true}).referenceComplete,false);
+ assert.equal(reviewSportsbookHandoff(slipInput(),{asOfMs:now,current:true}).referenceComplete,false);
+ assert.equal(reviewSportsbookHandoff(m,{asOfMs:NaN,current:true}),null);
+});
+test('future-dated latest price cannot appear in a theoretical slip or revive an older price',()=>{
+ const inputs=[quote('Home','DraftKings',150,{observedAt:now-1000}),
+  quote('Home','DraftKings',500,{observedAt:now+1000}),
+  quote('Away','FanDuel',150,{providerId:'pB',upstreamId:'operatorB'})];
+ const r=scanArbitrage(inputs,{now,includeOddsScreen:true});
+ assert.equal(r.opportunities.length,0);
+ assert.equal(r.oddsScreen.rows.find(x=>x.selection==='Home').cells[0].status,'FUTURE_TIMESTAMP_WITHHELD');
 });
