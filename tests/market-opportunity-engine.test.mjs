@@ -1,3 +1,4 @@
+import {parseStakeCents,parseAmericanOdds,planSportsbookSlip,summarizeManualPlacements,slipQuoteKey} from '../src/lib/intelligence-core/sportsbook-slip.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {scanArbitrage,screenValueEdges,impliedProbability,decimalOdds,validatedQuote} from '../src/lib/intelligence-core/market-opportunity-engine.mjs';
@@ -204,4 +205,49 @@ test('latest target conflicts are isolated to the exact player prop line',()=>{
   assert.equal(conflicting.status,'NOT_ACTIONABLE');
   assert.deepEqual(conflicting.blockers,['CONFLICTING_LATEST_TARGET_QUOTES']);
  }
+});
+
+test('optional low-hold review is separate from theoretical arbitrage and keeps exact identity',()=>{
+ const q=[quote('Home','DraftKings',-101,{sport:'NBA',eventStartTime:now+60000}),
+  quote('Away','FanDuel',-101,{sport:'NBA',eventStartTime:now+60000,providerId:'pB',upstreamId:'operatorB'})];
+ assert.equal(scanArbitrage(q,{now}).lowHold.length,0);
+ const r=scanArbitrage(q,{now,includeLowHold:true});
+ assert.equal(r.opportunities.length,0);assert.equal(r.lowHold.length,1);
+ const o=r.lowHold[0];assert.equal(o.status,'LOW_HOLD_REVIEW');
+ assert.ok(o.theoreticalRoiPct<0);assert.equal(o.sport,'NBA');assert.equal(o.eventStartTime,now+60000);
+ assert.deepEqual(o.outcomes,['Away','Home']);assert.ok(o.marketIdentity);
+ assert.equal(scanArbitrage([q[0],{...q[1],odds:-150}],{now,includeLowHold:true}).lowHold.length,0);
+ const conflicting=scanArbitrage([q[0],{...q[1],eventStartTime:now+120000}],{now,includeLowHold:true});
+ assert.equal(conflicting.lowHold[0].eventStartTime,null);
+});
+const slipInput=(market={})=>scanArbitrage([
+ quote('Home','DraftKings',150,market),quote('Away','FanDuel',150,{...market,providerId:'pB',upstreamId:'operatorB'})
+],{now}).opportunities[0];
+test('stake review preserves cents and reports minimum outcome net before costs',()=>{
+ const m=slipInput();
+ assert.equal(parseStakeCents('100.01'),10001);
+ for(const s of ['0','-5','1.234','1e2','Infinity','1000000'])assert.equal(parseStakeCents(s),null);
+ for(const s of ['99','-99','1e3','+100.1',''])assert.equal(parseAmericanOdds(s),null);
+ assert.equal(parseAmericanOdds('+150'),150);
+ const plan=planSportsbookSlip(m,10001);
+ assert.equal(plan.legs.reduce((n,l)=>n+l.stakeCents,0),10001);
+ assert.equal(plan.minimumNetCents,2499);assert.equal(plan.preCostOnly,true);
+ assert.equal(plan.executable,false);assert.equal(plan.ordersPlaced,0);
+ assert.equal(planSportsbookSlip({...m,currency:'EUR'},10001),null);
+ assert.equal(planSportsbookSlip({...m,stakes:[m.stakes[0],m.stakes[0]]},10001),null);
+});
+test('three-way soccer slip accounts for the draw and withheld placements expose uncovered loss',()=>{
+ const m=scanArbitrage(['Home','Draw','Away'].map((selection,i)=>quote(selection,['DraftKings','FanDuel','BetMGM'][i],300,{sport:'Soccer',outcomeSetType:'THREE_WAY',outcomes:['Home','Draw','Away'],providerId:'p'+i,upstreamId:'u'+i})),{now}).opportunities[0];
+ const plan=planSportsbookSlip(m,10000);
+ assert.equal(plan.legs.length,3);assert.equal(plan.legs.reduce((n,l)=>n+l.stakeCents,0),10000);
+ const records=plan.legs.map(l=>({selection:l.selection,bookmaker:l.bookmaker,stakeCents:l.stakeCents,odds:l.odds,confirmedByUser:true}));
+ const partial=summarizeManualPlacements(m,records.slice(0,2));
+ assert.equal(partial.fullyReported,false);assert.equal(partial.minimumNetCents,-partial.totalCents);
+ const complete=summarizeManualPlacements(m,records);
+ assert.equal(complete.minimumNetCents,plan.minimumNetCents);assert.equal(complete.receiptVerified,false);
+ assert.equal(summarizeManualPlacements(m,[records[0],records[0]]),null);
+ assert.equal(summarizeManualPlacements(m,[{...records[0],bookmaker:'wrong'}]),null);
+ const changed=records.map((r,i)=>i? r:{...r,odds:-200});
+ assert.ok(summarizeManualPlacements(m,changed).minimumNetCents<0);
+ assert.notEqual(slipQuoteKey(m),slipQuoteKey({...m,stakes:m.stakes.map((l,i)=>i?l:{...l,odds:250})}));
 });
