@@ -1,3 +1,4 @@
+import {evaluateReplayCalibration} from '../src/lib/intelligence-core/prediction-replay-calibration.mjs';
 import {replayObservedDipScenario,replayStoredTradeWindow,runWarehouseReplayBatch} from '../src/lib/intelligence-core/prediction-dip-replay.mjs';
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';
 import {observedProbability,observedIdentity,observedTimestamp,referenceBook,explicitBinaryPrices,dedupeReferenceContracts,observedTradeTimestamp,observedTradeSize,observedKalshiPrice,binaryTradeEvidence,observedYesTradePrice,summarizeObservedDipPath} from '../src/lib/intelligence-core/prediction-observation-evidence.mjs';
@@ -252,4 +253,55 @@ test('batch uses immutable assumptions and withholds mismatched reports',async()
  },dipClock);
  assert.equal(r.totals.invalidReports,1);assert.equal(r.totals.completedOnlyRoi,null);
  assert.equal(r.policy.entryCost,.01);assert.equal(r.status,'NO_VALIDATED_MARKETS');
+});
+
+const calibrationTrain={scopes:[{venue:'Kalshi',marketId:'train-1'},{venue:'Kalshi',marketId:'train-2'}],
+ window:{startMs:dipClock-120*60000,endMs:dipClock-60*60000,maxRows:100}};
+const calibrationTest={scopes:[{venue:'Kalshi',marketId:'test-1'},{venue:'Polymarket',marketId:'test-2'}],
+ window:{startMs:dipClock-60*60000,endMs:dipClock,maxRows:100}};
+const calibrationPlan={training:calibrationTrain,evaluation:calibrationTest,
+ candidates:[{id:'baseline',policy:replayPolicy},{id:'larger-dip',policy:{...replayPolicy,triggerDrop:.35}}],
+ minCompleted:2,minCoverage:1};
+test('calibration selects on frozen training data and reports negative holdout without reselection',async()=>{
+ const calls=[];
+ const result=await evaluateReplayCalibration(calibrationPlan,async(scope,window)=>{
+  calls.push(scope.marketId);
+  const training=window.endMs===calibrationTrain.window.endMs;
+  const prices=training?[.70,.45,.39,.50]:[.70,.45,.40,.27];
+  return {status:'WAREHOUSE_READ',rows:prices.map((price,i)=>stored((training?-100:-10)+i,price,scope.marketId+'-'+i,scope))};
+ },dipClock);
+ assert.deepEqual(calls,['train-1','train-2','test-1','test-2']);
+ assert.equal(result.selected.id,'baseline');
+ assert.equal(result.training[0].report.totals.completed,2);
+ assert.equal(result.training[1].report.totals.completed,0);
+ assert.equal(result.status,'NONPOSITIVE_REFERENCE_HOLDOUT');
+ assert.equal(result.evaluation.report.totals.losses,2);
+ near(result.evaluation.report.totals.completedOnlyRoi,-.16/.41);
+ assert.equal(result.livePolicyChanged,false);assert.equal(result.outOfSampleCertified,false);
+});
+test('calibration blocks market reuse, overlapping periods and inconsistent costs before reading',async()=>{
+ let calls=0;const load=async()=>{calls++;return {status:'WAREHOUSE_UNAVAILABLE',rows:null};};
+ await assert.rejects(evaluateReplayCalibration({...calibrationPlan,evaluation:{...calibrationTest,scopes:calibrationTrain.scopes}},load,dipClock),/OVERLAPPING_CALIBRATION_MARKETS/);
+ await assert.rejects(evaluateReplayCalibration({...calibrationPlan,evaluation:{...calibrationTest,window:{...calibrationTest.window,startMs:calibrationTrain.window.endMs-1}}},load,dipClock),/OVERLAPPING_CALIBRATION_WINDOWS/);
+ await assert.rejects(evaluateReplayCalibration({...calibrationPlan,candidates:[calibrationPlan.candidates[0],{id:'cost-change',policy:{...replayPolicy,entryCost:0}}]},load,dipClock),/INCONSISTENT_CALIBRATION_ASSUMPTIONS/);
+ assert.equal(calls,0);
+});
+test('missing training data cannot trigger evaluation or repeated reads',async()=>{
+ const calls=[];
+ const r=await evaluateReplayCalibration(calibrationPlan,async scope=>{
+  calls.push(scope.marketId);return {status:'WAREHOUSE_UNAVAILABLE',rows:null};
+ },dipClock);
+ assert.deepEqual(calls,['train-1','train-2']);
+ assert.equal(r.status,'NO_QUALIFYING_TRAINING_POLICY');
+ assert.equal(r.selected,null);assert.equal(r.evaluation,null);
+ assert.equal(r.training.length,2);
+ assert.ok(r.training.every(x=>x.reasons.includes('INCOMPLETE_OR_INVALID_WAREHOUSE')));
+});
+test('holdout with incomplete evidence stays inconclusive',async()=>{
+ const r=await evaluateReplayCalibration(calibrationPlan,async(scope,window)=>{
+  if(window.endMs===calibrationTest.window.endMs)return {status:'WAREHOUSE_UNAVAILABLE',rows:null};
+  return {status:'WAREHOUSE_READ',rows:[.70,.45,.39,.50].map((price,i)=>stored(-100+i,price,scope.marketId+'-'+i,scope))};
+ },dipClock);
+ assert.equal(r.selected.id,'baseline');assert.equal(r.status,'HOLDOUT_INCONCLUSIVE');
+ assert.equal(r.evaluation.eligible,false);assert.equal(r.evaluation.report.totals.completedOnlyRoi,null);
 });
