@@ -1,0 +1,48 @@
+/* EdgeForce original sports trading theme. No third-party logos or assets. */
+.eftrade{--trade-bg:#080f12;--trade-panel:#101b20;--trade-line:#2b3a42;--trade-lime:#a4f536;--trade-muted:#9db3bf;color:#eaf5f8;min-width:0}
+.eftrade-banner{display:flex;align-items:center;justify-content:space-between;gap:20px;min-height:120px;padding:20px 24px;margin-bottom:14px;border:1px solid #36514c;border-radius:12px;background:radial-gradient(ellipse at 82% 0%,#345c42 0%,transparent 40%),repeating-linear-gradient(110deg,transparent 0 42px,#a4f53609 43px 44px),linear-gradient(115deg,#101b20,#081113);overflow:hidden}
+.eftrade-banner>div:first-child{border-left:4px solid var(--trade-lime);padding-left:16px}
+.eftrade-banner span{font-size:10px;color:var(--trade-lime);font-weight:900;letter-spacing:.14em}
+.eftrade-banner h2{font-style:italic;font-weight:900;font-size:clamp(28px,3vw,42px);line-height:1.08;margin:4px 0 8px;letter-spacing:-.04em}
+.eftrade-banner h2 em{color:var(--trade-lime)}
+.eftrade-banner p,.eftrade-board p,.eftrade-slip p{margin:6px 0;color:var(--trade-muted);font-size:13px}
+.eftrade-source{flex-shrink:0;text-align:right}.eftrade-source b,.eftrade-source small{display:block}.eftrade-source b{font-size:11px;color:#d5c185;letter-spacing:.12em}.eftrade-source small{font-size:11px;color:var(--trade-muted)}
+.eftrade-workspace{display:grid;grid-template-columns:minmax(0,1fr) minmax(270px,320px);gap:12px;align-items:start}
+.eftrade-board,.eftrade-slip{border:1px solid var(--trade-line);border-radius:12px;background:var(--trade-bg);min-width:0;overflow:hidden}
+.eftrade-toolbar,.eftrade-sliphead{padding:14px 15px;display:flex;align-items:center;justify-content:space-between;gap:8px;border-bottom:1px solid var(--trade-line);background:linear-gradient(115deg,#19262d,#10191f)}
+.eftrade-toolbar h3,.eftrade-sliphead h3{font-size:17px;margin:0;font-weight:850;letter-spacing:-.02em}.eftrade-toolbar small,.eftrade-meta,.eftrade-slip small{font-size:11px;color:var(--trade-muted)}
+.eftrade-secondary,.eftrade-review,.eftrade-sports button,.eftrade-segment button{font:700 12px/1.4 system-ui,sans-serif;border:1px solid #40545c;border-radius:7px;background:#17242b;color:#e6f1f6;padding:8px 10px;cursor:pointer}
+.eftrade button:disabled{opacity:.5;cursor:not-allowed}.eftrade button:not(:disabled):hover{border-color:var(--trade-lime);color:var(--trade-lime)}
+.eftrade-filters{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:12px 14px;border-bottom:1px solid var(--trade-line)}
+.eftrade-filters label{display:flex;align-items:center;gap:7px;font-size:12px}.eftrade input[type=checkbox]{accent-color:var(--trade-lime)}
+.eftrade-segment{display:flex;gap:4px;background:#071014;border:1px solid var(--trade-line);padding:3px;border-radius:9px}.eftrade-segment button{border:1px solid transparent;background:transparent}
+.eftrade-segment button.active,.eftrade-sports button.active{background:#203b1b;color:var(--trade-lime);border-color:#78ae32}
+.eftrade-sports{display:flex;gap:6px;overflow:auto;padding:10px 14px;scrollbar-width:thin}.eftrade-sports button{white-space:nowrap;border-radius:20px}
+.eftrade-filterrow{display:flex;gap:6px;flex-wrap:wrap;padding:0 14px 12px}.eftrade-filterrow input{flex:1 1 160px}.eftrade-filterrow select{flex:1 1 100px;max-width:100%;margin:0}
+.eftrade :is(input:not([type=checkbox]),select){background:#0d181e;border:1px solid #3b5059;border-radius:6px;color:#f0f7fa;padding:9px;min-width:0;font-size:12px}
+.eftrade-meta{padding:10px 14px;border-top:1px solid var(--trade-line)}
+.eftrade-table{overflow-x:auto;min-height:190px;scrollbar-width:thin}.eftrade-table table{width:100%;border-collapse:collapse;text-align:left;font-size:12px;line-height:1.4}
+.eftrade-table th{font-size:10px;letter-spacing:.035em;text-transform:uppercase;color:#a4b9c4;background:#1b2a31;white-space:nowrap;position:sticky;top:0}
+.eftrade-table td,.eftrade-table th{padding:9px 9px;border-bottom:1px solid #26363e;vertical-align:top}
+.eftrade-table td small{display:block;color:var(--trade-muted);font-size:10px;max-width:190px;overflow-wrap:anywhere;margin-top:3px}
+.eftrade-table tr:nth-child(even){background:#101a20}.eftrade-table tr:hover,.eftrade-table tr.selected{background:#1a3026}
+.eftrade-quote{display:grid;grid-template-columns:minmax(65px,1fr) minmax(50px,1fr) auto;gap:6px;align-items:center;min-width:170px;margin-bottom:4px}
+.eftrade-quote b{color:#d8e9f5;font-size:11px}.eftrade-quote span{color:#adc3cd;overflow-wrap:anywhere}.eftrade-quote strong{font-variant-numeric:tabular-nums;white-space:nowrap}
+.eftrade-positive{color:var(--trade-lime)!important;font-weight:850;font-variant-numeric:tabular-nums}
+.eftrade-chip{display:inline-block;border-radius:5px;border:1px solid #53615a;background:#1c2b26;padding:4px 6px;color:#c6d7bf;font-size:9px;font-weight:850;white-space:nowrap}
+.eftrade-review{color:var(--trade-lime);border-color:#608f2d;background:#152619;white-space:nowrap}
+.eftrade-slip{border-color:#608e37;position:sticky;top:12px;padding:12px}.eftrade-sliphead{margin:-12px -12px 12px;justify-content:flex-start}.eftrade-sliphead>span:first-child{color:var(--trade-lime)}.eftrade-sliphead>span:last-child{margin-left:auto}
+.eftrade-contract,.eftrade-leg,.eftrade-recordreport{border:1px solid var(--trade-line);background:var(--trade-panel);border-radius:8px;padding:10px;margin:10px 0;overflow-wrap:anywhere}
+.eftrade-contract small{display:block;margin-top:3px}.eftrade-label{display:grid;gap:6px;font-size:12px;color:#c8dce4;margin:12px 0}.eftrade-label input{width:100%;font-size:17px!important}
+.eftrade-slipmetrics{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px}.eftrade-slipmetrics small,.eftrade-slipmetrics strong{display:block}.eftrade-slipmetrics strong{font-size:19px;font-variant-numeric:tabular-nums}
+.eftrade-slip h4{font-size:13px;margin:14px 0 6px}.eftrade-legline{display:flex;justify-content:space-between;gap:9px;font-size:12px;margin-bottom:6px}
+.eftrade-leg details{margin-top:9px;border-top:1px solid var(--trade-line);padding-top:7px;font-size:12px}.eftrade-leg summary{cursor:pointer;color:#bfdfad}
+.eftrade-recordinputs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0}.eftrade-recordinputs label{display:grid;font-size:10px;gap:3px;min-width:0}.eftrade-recordinputs input{width:100%}
+.eftrade-leg .eftrade-secondary{margin:3px 4px 3px 0;font-size:10px}.eftrade-warn{color:#ffce84!important}.eftrade-empty{padding:22px;text-align:center;color:#c8dae3}.eftrade-disclosure{font-size:11px!important;line-height:1.5;padding-top:8px}
+@media(min-width:1600px){.eftrade-workspace{grid-template-columns:minmax(0,1fr) 330px}}
+@media(max-width:1200px){.eftrade-workspace{grid-template-columns:minmax(0,1fr)}.eftrade-slip{position:static}}
+@media(max-width:720px){.eftrade-banner{padding:16px;display:block}.eftrade-source{text-align:left;padding-top:10px}.eftrade-toolbar{padding:10px}.eftrade-filterrow select{flex-basis:130px}.eftrade-sports{padding-inline:10px}}
+/* Make the existing operations shell visually consistent with the scanner. */
+.efops-app{--ef-bg:#080f12;--ef-panel:#101b20;--ef-line:#293c44;--ef-accent:#a4f536;grid-template-columns:220px minmax(0,1fr)}
+.efops-side{background:linear-gradient(180deg,#0b151b 60%,#10261d);padding:18px 12px;gap:5px}.efops-brand strong{font-style:italic;letter-spacing:.055em;color:#eaf7f3}.efops-brand strong::after{content:' AI';color:var(--ef-accent)}.efops-tab.active{background:#20391d;border-color:#6c9e30;color:#e3ffba}.efops-tab:hover{border-color:#3c6632}.efops-main{max-width:1900px;padding:22px clamp(14px,2vw,32px) 60px}.efops-auth button,.efops-action{background:#a4f536;color:#0c170a}.efops-auth .efops-quiet{background:#253546;color:#d9ecf4}.efops-stat{background:linear-gradient(135deg,#17282c,#101b20);padding:15px}.efops-stat strong{font-variant-numeric:tabular-nums}.efops-panel{padding:16px;border-radius:12px}.efops-app :is(button,input,select,a):focus-visible{outline:3px solid #a4f536}
+@media(max-width:720px){.efops-app{grid-template-columns:1fr}.efops-side{padding:12px}.efops-main{padding:18px 12px 44px}}
