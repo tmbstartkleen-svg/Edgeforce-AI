@@ -46,3 +46,13 @@
 .efops-app{--ef-bg:#080f12;--ef-panel:#101b20;--ef-line:#293c44;--ef-accent:#a4f536;grid-template-columns:220px minmax(0,1fr)}
 .efops-side{background:linear-gradient(180deg,#0b151b 60%,#10261d);padding:18px 12px;gap:5px}.efops-brand strong{font-style:italic;letter-spacing:.055em;color:#eaf7f3}.efops-brand strong::after{content:' AI';color:var(--ef-accent)}.efops-tab.active{background:#20391d;border-color:#6c9e30;color:#e3ffba}.efops-tab:hover{border-color:#3c6632}.efops-main{max-width:1900px;padding:22px clamp(14px,2vw,32px) 60px}.efops-auth button,.efops-action{background:#a4f536;color:#0c170a}.efops-auth .efops-quiet{background:#253546;color:#d9ecf4}.efops-stat{background:linear-gradient(135deg,#17282c,#101b20);padding:15px}.efops-stat strong{font-variant-numeric:tabular-nums}.efops-panel{padding:16px;border-radius:12px}.efops-app :is(button,input,select,a):focus-visible{outline:3px solid #a4f536}
 @media(max-width:720px){.efops-app{grid-template-columns:1fr}.efops-side{padding:12px}.efops-main{padding:18px 12px 44px}}
+
+/* Odds screen: compact side-by-side book columns with bounded paging. */
+.eftrade-matrixnav{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 14px;border-top:1px solid var(--trade-line);color:var(--trade-muted);font-size:12px}
+.eftrade-matrixnav span{margin-right:4px}.eftrade-matrix th,.eftrade-matrix td{min-width:116px;vertical-align:top}
+.eftrade-matrix th:first-child,.eftrade-matrix td:first-child{min-width:150px;max-width:210px;position:sticky;left:0;background:#101c20;z-index:1;border-right:1px solid var(--trade-line)}
+.eftrade-matrix th:first-child{z-index:2;background:#1b2a31}
+.eftrade-matrix th:nth-child(2),.eftrade-matrix td:nth-child(2){min-width:165px;max-width:220px}
+.eftrade-matrix td strong{font-size:15px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.eftrade-noquote{color:#78919b}.eftrade-matrix td small{white-space:normal;overflow-wrap:anywhere}
+@media(max-width:720px){.eftrade-matrix th:first-child,.eftrade-matrix td:first-child{position:static;min-width:120px}.eftrade-matrixnav{gap:5px}}
