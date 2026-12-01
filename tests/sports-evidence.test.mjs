@@ -299,7 +299,7 @@ test('provider coverage gateway authenticates before bounded read-only registry 
  assert.equal((await d1ProviderArchiveReview(req,{CRON_SECRET:token})).status,503);
  const reads=[];
  const db={prepare(sql){assert.match(sql,/^SELECT /);reads.push(sql);
-  return {bind(){return {all:async()=>({results:sql.includes('FROM intelligence_sources')?coverageRegistry:[coverageQuote(Date.now())]})}}}}};
+  return {bind(){return {all:async()=>({results:sql.includes('FROM sports_market_snapshots')?[coverageQuote(Date.now())]:coverageRegistry})}}}}};
  const response=await d1ProviderArchiveReview(req,{CRON_SECRET:token,INTELLIGENCE_DB:db});
  assert.equal(response.status,200);
  const body=await response.json();
