@@ -66,3 +66,46 @@ export function replayObservedDipScenario(trades,scope,policy,now=Date.now()){
  return entry?result('OPEN_UNRESOLVED','END_OF_HISTORY'):
   signal?result('ENTRY_NOT_OBSERVED','END_OF_HISTORY'):result('NO_SIGNAL','END_OF_HISTORY');
 }
+
+/** Read-only warehouse adapter: never upgrades legacy rows to validated evidence.
+ * One independent hypothetical contract per outcome, not a portfolio or fill model.
+ */
+export function replayStoredTradeWindow(rows,scope,policy,window){
+ const {startMs,endMs,maxRows}=window??{};
+ if(!Array.isArray(rows)||!['Kalshi','Polymarket'].includes(scope?.venue)||
+  !observedIdentity(scope?.marketId)||!Number.isSafeInteger(startMs)||!Number.isSafeInteger(endMs)||
+  startMs<=0||endMs<=startMs||endMs>8.64e15||endMs-startMs>7*86400000||
+  !Number.isInteger(maxRows)||maxRows<1||maxRows>5000)
+  throw new TypeError('INVALID_WAREHOUSE_REPLAY_WINDOW');
+ const base={scope:{venue:scope.venue,marketId:scope.marketId},startMs,endMs,
+  executable:false,fillVerified:false,feeVerified:false,rowsRead:rows.length};
+ if(rows.length>maxRows)return {...base,status:'TRUNCATED_WINDOW',excluded:0,eligible:0,scenarios:[],
+  completed:0,unresolved:0,completedOnlyNet:null,completedOnlyRoi:null};
+ const eligible=[];
+ const seen=new Map();
+ const conflicts=new Set();
+ for(const row of rows){
+  const raw=row?.raw;
+  if(!raw||raw.referenceEvidenceVersion!=='V209_DIRECT_TRADE'||raw.venue!==scope.venue||
+   raw.marketId!==scope.marketId||row.venue!==scope.venue||row.marketId!==scope.marketId||
+   !observedIdentity(raw.id)||raw.id!==row.tradeId||!['YES','NO'].includes(raw.outcome))continue;
+  const time=observedTradeTimestamp(raw.timestamp,endMs);
+  const price=observedProbability(raw.price);
+  if(!time||price===undefined||price<=0||price>=1||price!==row.price||
+   Date.parse(time)!==row.timestampMs||row.timestampMs<startMs||row.timestampMs>=endMs)continue;
+  const normalized={venue:raw.venue,marketId:raw.marketId,outcome:raw.outcome,price,timestamp:time};
+  const signature=JSON.stringify(normalized);
+  const prior=seen.get(raw.id);
+  if(prior&&prior.signature!==signature)conflicts.add(raw.id);
+  else if(!prior)seen.set(raw.id,{signature,normalized});
+ }
+ for(const [id,entry] of seen)if(!conflicts.has(id))eligible.push(entry.normalized);
+ const scenarios=['YES','NO'].map(outcome=>replayObservedDipScenario(eligible,{...scope,outcome},policy,endMs));
+ const complete=scenarios.filter(x=>x.status==='COMPLETED_REFERENCE_SCENARIO');
+ const unresolved=scenarios.filter(x=>x.status==='OPEN_UNRESOLVED').length;
+ const net=complete.reduce((sum,x)=>sum+x.scenarioNetPerContract,0);
+ const cost=complete.reduce((sum,x)=>sum+x.entry.price+policy.entryCost,0);
+ return {...base,status:eligible.length?'REFERENCE_ONLY':'NO_VALIDATED_ROWS',
+  excluded:rows.length-eligible.length,eligible:eligible.length,scenarios,completed:complete.length,unresolved,
+  completedOnlyNet:complete.length?net:null,completedOnlyRoi:cost>0?net/cost:null};
+}
