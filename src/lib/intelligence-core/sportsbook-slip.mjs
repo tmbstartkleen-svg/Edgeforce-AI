@@ -1,3 +1,4 @@
+import {canonicalMarketIdentity} from './market-identity-and-movement.mjs';
 /** Archived-price stake planning and manually reported placement accounting.
  * No actual bet submission, receipt verification, or certified return.
  */
@@ -31,7 +32,8 @@ export function validateSlipMarket(m){
    selected.has(leg.selection)||!validOdds(leg.odds)||!Number.isSafeInteger(leg.observedAt)||leg.observedAt<=0)return false;
   selected.add(leg.selection);
  }
- return new Set(m.stakes.map(x=>x.bookmaker.toLowerCase())).size>=2;
+ const identity=canonicalMarketIdentity({...m,selection:m.stakes[0].selection});
+ return identity.ok&&identity.identity===m.marketIdentity&&new Set(m.stakes.map(x=>x.bookmaker.toLowerCase())).size>=2;
 }
 export function slipMarketKey(m){
  if(!validateSlipMarket(m))return null;
@@ -39,7 +41,7 @@ export function slipMarketKey(m){
 }
 export function slipQuoteKey(m){
  const key=slipMarketKey(m);
- return key===null?null:JSON.stringify([key,m.stakes.map(x=>[x.selection,x.bookmaker,x.odds,x.observedAt]).sort()]);
+ return key===null?null:JSON.stringify([key,m.eventStartTime??null,m.stakes.map(x=>[x.selection,x.bookmaker,x.odds,x.observedAt,x.providerId??null,x.upstreamId??null,x.archivePayloadSha256??null]).sort()]);
 }
 export function planSportsbookSlip(m,totalCents){
  if(!validateSlipMarket(m)||!validCents(totalCents)||totalCents<m.stakes.length)return null;
@@ -80,4 +82,33 @@ export function summarizeManualPlacements(m,records){
   minimumNetCents:Math.min(...outcomes.map(x=>x.netCents)),
   fullyReported:records.length===m.outcomes.length,receiptVerified:false,
   settlementVerified:false,preCostOnly:true,ordersPlaced:0};
+}
+
+/** Review packet only, never a sportsbook-native ID, link, or submission.
+ * The archive checksum is a stored integrity assertion, not upstream authentication.
+ * Age is measured against the review's frozen archive cutoff, not the browser clock.
+ */
+export function reviewSportsbookHandoff(m,{asOfMs,current=false}={}){
+ if(!validateSlipMarket(m)||!Number.isSafeInteger(asOfMs)||asOfMs<=0||asOfMs>8.64e15||typeof current!=='boolean')return null;
+ const legs=[...m.stakes].sort((a,b)=>a.selection.localeCompare(b.selection)).map(leg=>{
+  const ageMs=asOfMs-leg.observedAt;
+  const provenance=!!(text(leg.providerId)&&text(leg.upstreamId)&&typeof leg.archivePayloadSha256==='string'&&/^[a-f0-9]{64}$/.test(leg.archivePayloadSha256));
+  const blockers=[];
+  if(!current)blockers.push('SNAPSHOT_NO_LONGER_MATCHES_ARCHIVE');
+  if(ageMs<0||ageMs>1200000)blockers.push('QUOTE_OUTSIDE_ARCHIVE_REVIEW_WINDOW');
+  if(!provenance)blockers.push('EXACT_ARCHIVE_PROVENANCE_MISSING');
+  const referenceComplete=blockers.length===0;
+  return {selection:leg.selection,bookmaker:leg.bookmaker,providerId:provenance?leg.providerId:null,
+   upstreamId:provenance?leg.upstreamId:null,archivePayloadSha256:provenance?leg.archivePayloadSha256:null,
+   odds:leg.odds,observedAt:leg.observedAt,ageAtReviewMs:ageMs,referenceComplete,
+   blockers:[...blockers,'SPORTSBOOK_NATIVE_SELECTION_ID_UNVERIFIED','AUTHORIZED_LINK_ADAPTER_UNAVAILABLE'],
+   routingAuthorized:false};
+ });
+ return {mode:'ARCHIVED_SELECTION_REFERENCE_REVIEW',asOf:new Date(asOfMs).toISOString(),currentSnapshotMatch:current,
+  market:{eventId:m.eventId,marketKey:m.marketKey,marketIdentity:m.marketIdentity,settlementKey:m.settlementKey,
+   sport:m.sport??null,currency:m.currency,lineKey:m.lineKey??null,periodKey:m.periodKey??null,
+   playerId:m.playerId??null,statKey:m.statKey??null,outcomes:[...m.outcomes].sort(),eventStartTime:m.eventStartTime??null},
+  legs,referenceComplete:legs.every(x=>x.referenceComplete),crossProviderFixtureCertified:false,
+  sportsbookNativeIdentityCertified:false,livePriceCertified:false,deepLinkCertified:false,
+  receiptVerified:false,executable:false,ordersPlaced:0};
 }
