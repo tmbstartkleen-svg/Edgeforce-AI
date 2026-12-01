@@ -219,9 +219,17 @@ export async function loadPredictionWarehouseReplay(scope:WarehouseReplayScope,p
  // Validate the policy and window before touching the database.
  replayStoredTradeWindow([],scope,policy,window);
  if(window.endMs>Date.now())throw new TypeError('FUTURE_REPLAY_WINDOW');
- const sql=db();
- if(!sql)return {status:'WAREHOUSE_UNAVAILABLE' as const,report:null};
+ const read=await readPredictionWarehouseReplayRows(scope,window);
+ if(read.status==='WAREHOUSE_UNAVAILABLE')return {status:'WAREHOUSE_UNAVAILABLE' as const,report:null};
+ const rows=read.rows;
+ return {status:'WAREHOUSE_READ' as const,report:replayStoredTradeWindow(rows,scope,policy,window)};
+}
+
+// Private raw reader; all callers validate scope/window before querying.
+async function readPredictionWarehouseReplayRows(scope:WarehouseReplayScope,window:WarehouseReplayWindow){
  try{
+  const sql=db();
+  if(!sql)return {status:'WAREHOUSE_UNAVAILABLE' as const,rows:null};
   const rows=await sql<StoredTradeRow[]>`
    select venue,market_id as "marketId",trade_id as "tradeId",price::float8 as price,
     (extract(epoch from traded_at)*1000)::float8 as "timestampMs",raw
@@ -232,9 +240,9 @@ export async function loadPredictionWarehouseReplay(scope:WarehouseReplayScope,p
    order by traded_at asc,trade_id asc
    limit ${window.maxRows+1}
   `;
-  return {status:'WAREHOUSE_READ' as const,report:replayStoredTradeWindow(rows,scope,policy,window)};
+  return {status:'WAREHOUSE_READ' as const,rows};
  }catch{
-  return {status:'WAREHOUSE_UNAVAILABLE' as const,report:null};
+  return {status:'WAREHOUSE_UNAVAILABLE' as const,rows:null};
  }
 }
 
@@ -247,5 +255,5 @@ export async function loadPredictionWarehouseReplayBatch(
 
 /** Historical research only. Does not activate the selected policy. */
 export async function loadPredictionReplayCalibration(plan:CalibrationPlan){
- return evaluateReplayCalibration(plan,loadPredictionWarehouseReplay);
+ return evaluateReplayCalibration(plan,readPredictionWarehouseReplayRows);
 }
