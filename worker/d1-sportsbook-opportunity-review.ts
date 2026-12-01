@@ -85,13 +85,13 @@ export async function d1SportsbookOpportunityReview(request:Request,env:Env):Pro
       ORDER BY created_at DESC,id DESC LIMIT 1000`).bind().all<Calibration>()
   ]);
   const verified=normalizeD1OpportunityQuotes(stored.results||[],sources.results||[],now);
-  const opportunities=scanArbitrage(verified.quotes,{now,maxAgeMs:20*60000,bankroll:100,includeLowHold:true});
+  const opportunities=scanArbitrage(verified.quotes,{now,maxAgeMs:20*60000,bankroll:100,includeLowHold:true,includeOddsScreen:true});
   const movement=lineMovementSeries(verified.quotes,{now,maxAgeMs:20*60000,maxRows:1000});
   const noVig=matchedNoVig(verified.quotes,{now,maxAgeMs:20*60000});
   const modelEdgeReview=reviewD1ModelEdges(verified.quotes,models.results||[],calibration.results||[],{now,targetBook:'DraftKings'});
   return json({ok:true,mode:'READ_ONLY_D1_OPPORTUNITY_REVIEW',generatedAt:new Date(now).toISOString(),
    status:verified.acceptedQuotes===0?'NO_ELIGIBLE_VERIFIED_QUOTES':'EVIDENCE_ONLY',verified,
-   opportunities,movement,noVig,modelEdgeReview,modelVerifiedEdges:[],modelCalibrationCertified:false,
+   opportunities,movement,noVig,modelEdgeReview,archiveReadLimits:{quoteCap:1000,registryCap:200,quoteCapReached:(stored.results||[]).length>=1000,registryCapReached:(sources.results||[]).length>=200},modelVerifiedEdges:[],modelCalibrationCertified:false,
    storedModelCalibrationEvidenceMatched:modelEdgeReview.calibrationMatched>0,
    licensedLiveBookmakerCoverageCertified:false,independentOperatorOwnershipCertified:false,
    executableArbitrageCertified:false,ordersPlaced:0,oddsApiCreditsSpent:0,externalRequests:0,
