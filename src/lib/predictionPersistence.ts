@@ -1,4 +1,5 @@
 import {db} from './db';
+import {replayStoredTradeWindow,type WarehouseReplayScope,type WarehouseReplayWindow,type ReplayPolicy,type StoredTradeRow} from './intelligence-core/prediction-dip-replay.mjs';
 import type {PredictionContract} from './predictionMarkets';
 import type {PredictionTrade} from './predictionFlow';
 import type {PredictionDecisionSignal} from './predictionDecisionSignals';
@@ -210,4 +211,28 @@ export async function loadPredictionPriceHistory(venue:string,contractId:string,
   order by observed_hour desc
   limit ${Math.max(1,Math.min(1000,limit))}
  `;
+}
+
+/** Explicit, bounded, read-only historical research; not a live trading job. */
+export async function loadPredictionWarehouseReplay(scope:WarehouseReplayScope,policy:ReplayPolicy,window:WarehouseReplayWindow){
+ // Validate the policy and window before touching the database.
+ replayStoredTradeWindow([],scope,policy,window);
+ if(window.endMs>Date.now())throw new TypeError('FUTURE_REPLAY_WINDOW');
+ const sql=db();
+ if(!sql)return {status:'WAREHOUSE_UNAVAILABLE' as const,report:null};
+ try{
+  const rows=await sql<StoredTradeRow[]>`
+   select venue,market_id as "marketId",trade_id as "tradeId",price::float8 as price,
+    (extract(epoch from traded_at)*1000)::float8 as "timestampMs",raw
+   from prediction_trade_tape
+   where venue=${scope.venue} and market_id=${scope.marketId}
+     and traded_at>=${new Date(window.startMs).toISOString()}
+     and traded_at<${new Date(window.endMs).toISOString()}
+   order by traded_at asc,trade_id asc
+   limit ${window.maxRows+1}
+  `;
+  return {status:'WAREHOUSE_READ' as const,report:replayStoredTradeWindow(rows,scope,policy,window)};
+ }catch{
+  return {status:'WAREHOUSE_UNAVAILABLE' as const,report:null};
+ }
 }
