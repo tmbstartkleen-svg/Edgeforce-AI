@@ -93,3 +93,23 @@ export function observedKalshiPrice(dollars,cents){
  const n=Number(cents);
  return Number.isInteger(n)&&n>=0&&n<=100?n/100:undefined;
 }
+
+/** Contract outcome and transaction side are independent.
+ * A SELL of YES has negative flow but still observes a YES contract price.
+ * Team names and other unmapped labels must not become binary price evidence.
+ */
+export function binaryTradeEvidence(outcome,side,price,size){
+ const normalized=typeof outcome==='string'?outcome.trim().toUpperCase():'';
+ const action=typeof side==='string'?side.trim().toUpperCase():'';
+ const p=observedProbability(price),q=observedTradeSize(size);
+ if((normalized!=='YES'&&normalized!=='NO')||(action!=='BUY'&&action!=='SELL')||p===undefined||q===undefined)return undefined;
+ const notional=p*q;
+ if(!Number.isFinite(notional))return undefined;
+ const aligned=(normalized==='YES')===(action==='BUY');
+ return {outcome:normalized,side:action,direction:aligned?'YES':'NO',yesPrice:normalized==='YES'?p:1-p,signedYesFlow:aligned?notional:-notional};
+}
+export function observedYesTradePrice(outcome,price){
+ const normalized=typeof outcome==='string'?outcome.trim().toUpperCase():'';
+ const p=observedProbability(price);
+ return p===undefined?undefined:normalized==='YES'?p:normalized==='NO'?1-p:undefined;
+}
