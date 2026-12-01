@@ -34,3 +34,32 @@ export function explicitBinaryPrices(outcomesValue,pricesValue){
  const yes=observedProbability(prices[outcomes.indexOf('yes')]),no=observedProbability(prices[outcomes.indexOf('no')]);
  return yes!==undefined&&no!==undefined?{yes,no}:null;
 }
+
+/** Keep source classes separate and withhold ambiguous duplicate observations.
+ * Volume/open interest must never decide between contradictory prices.
+ */
+export function dedupeReferenceContracts(rows,now=Date.now()){
+ if(!Array.isArray(rows)||!Number.isFinite(now))throw new TypeError('INVALID_REFERENCE_DEDUPE_INPUT');
+ const groups=new Map();
+ for(const row of rows){
+  const key=JSON.stringify([row.venueType??'UNSPECIFIED',row.source.trim().toLowerCase(),row.id]);
+  const group=groups.get(key)??[];
+  group.push(row);groups.set(key,group);
+ }
+ const contracts=[];
+ let withheldGroups=0;
+ const signature=row=>JSON.stringify([row.yesProbability,row.noProbability,row.noProbabilityKind,row.bidProbability,row.askProbability,row.modelProbability]);
+ const identity=row=>JSON.stringify([row.title.trim().toLowerCase(),row.sourceEventId??null]);
+ const depth=row=>(row.volume??0)+(row.liquidity??0);
+ for(const group of groups.values()){
+  if(new Set(group.map(identity)).size>1){withheldGroups++;continue;}
+  const times=group.map(row=>observedTimestamp(row.sourceObservedAt)?Date.parse(row.sourceObservedAt):null);
+  if(times.some(t=>t!==null&&t>now)){withheldGroups++;continue;}
+  const latest=times.every(t=>t!==null)?Math.max(...times):null;
+  const candidates=latest===null?group:group.filter((_,i)=>times[i]===latest);
+  if(new Set(candidates.map(signature)).size>1){withheldGroups++;continue;}
+  // Depth is only a tie-break between equivalent reference prices.
+  contracts.push(candidates.reduce((best,row)=>depth(row)>depth(best)?row:best));
+ }
+ return {contracts,withheldGroups};
+}
