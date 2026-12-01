@@ -46,3 +46,13 @@ test('duplicate observations do not increase fixture approvals or certify invent
  const r=joinAuthorizedSoccerMarkets({markets:[market],scores:[score,score],quotes:[quote,quote],now});
  assert.equal(r.approved,1);assert.equal(r.fullDraftKingsInventoryCertified,false);
 });
+
+test('impossible timestamps cannot normalize into apparently fresh scoreboard or quote evidence',()=>{
+ const clock=Date.parse('2026-03-01T00:01:00Z');
+ const valid='2026-03-01T00:00:00Z',invalid='2026-02-29T00:00:00Z';
+ const r=joinAuthorizedSoccerMarkets({markets:[market],scores:[{...score,observedAt:invalid}],quotes:[{...quote,observedAt:valid}],now:clock});
+ assert.equal(r.results[0].reason,'NO_FRESH_APPROVED_SCORE');
+ const q=joinAuthorizedSoccerMarkets({markets:[market],scores:[{...score,observedAt:valid}],quotes:[{...quote,observedAt:invalid}],now:clock});
+ assert.equal(q.results[0].reason,'NO_FRESH_LICENSED_QUOTE');
+ assert.equal(joinAuthorizedSoccerMarkets({markets:[market],scores:[{...score,observedAt:valid}],quotes:[{...quote,observedAt:valid}],now:clock}).approved,1);
+});
