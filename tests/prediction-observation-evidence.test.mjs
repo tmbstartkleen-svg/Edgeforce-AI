@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';
-import {observedProbability,observedIdentity,observedTimestamp,referenceBook,explicitBinaryPrices,dedupeReferenceContracts,observedTradeTimestamp,observedTradeSize,observedKalshiPrice,binaryTradeEvidence,observedYesTradePrice} from '../src/lib/intelligence-core/prediction-observation-evidence.mjs';
+import {observedProbability,observedIdentity,observedTimestamp,referenceBook,explicitBinaryPrices,dedupeReferenceContracts,observedTradeTimestamp,observedTradeSize,observedKalshiPrice,binaryTradeEvidence,observedYesTradePrice,summarizeObservedDipPath} from '../src/lib/intelligence-core/prediction-observation-evidence.mjs';
 test('rejects missing, coerced and out-of-range price observations',()=>{
  for(const x of [null,undefined,'',false,true,NaN,Infinity,-.1,1.1,50,'50','not a price'])assert.equal(observedProbability(x),undefined);
  assert.equal(observedProbability('0.45'),.45);assert.equal(observedProbability(0),0);assert.equal(observedProbability(1),1);
@@ -120,4 +120,28 @@ test('momentum uses explicit outcome rather than directional flow',()=>{
  assert.match(flow,/observedYesTradePrice\(last\.outcome,last\.price\)/);
  assert.match(flow,/if\(ordered\.length<2\)continue/);
  assert.doesNotMatch(flow,/yesEquivalentPrice/);
+});
+
+const dipClock=Date.parse('2026-11-29T12:00:00Z');
+const print=(minutes,price,outcome='YES')=>({timestamp:new Date(dipClock+minutes*60000).toISOString(),price,outcome});
+const near=(actual,expected)=>assert.ok(Math.abs(actual-expected)<1e-10,`${actual} != ${expected}`);
+test('observed path reconstructs chronological dip and rebound without inventing fills',()=>{
+ const r=summarizeObservedDipPath([print(-4,.65),print(-8,.80),print(-6,.30),print(-2,.70)],dipClock);
+ assert.equal(r.status,'OBSERVED_REFERENCE_PATH');
+ assert.equal(r.samples,4);assert.equal(r.executable,false);
+ near(r.yesDip.drawdown,.50);near(r.yesDip.troughPrice,.30);
+ near(r.yesDip.postTroughHigh,.70);near(r.yesDip.recoveredFraction,.80);
+ near(r.impliedNoDip.drawdown,.40);
+});
+test('long gaps and ambiguous same-time prints break continuity',()=>{
+ const r=summarizeObservedDipPath([print(-90,.90),print(-5,.20),print(-4,.30),print(-4,.60),print(-3,.10)],dipClock);
+ assert.equal(r.gapBreaks,1);assert.equal(r.ambiguousTimes,1);
+ assert.equal(r.status,'INSUFFICIENT_CONTIGUOUS_OBSERVATIONS');
+ assert.equal(r.yesDip,null);assert.equal(r.impliedNoDip,null);
+});
+test('unmapped outcomes and future prices cannot become dip observations',()=>{
+ const r=summarizeObservedDipPath([print(-5,.70),print(-4,.20,'Team A'),print(1,.10),print(-3,.25,'NO'),print(-3,.75)],dipClock);
+ assert.equal(r.excluded,2);assert.equal(r.samples,2);assert.equal(r.ambiguousTimes,0);
+ assert.equal(r.yesDip,null);near(r.impliedNoDip.drawdown,.05);
+ assert.throws(()=>summarizeObservedDipPath([],dipClock,0),/INVALID_DIP_PATH_INPUT/);
 });
