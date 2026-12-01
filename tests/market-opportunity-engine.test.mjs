@@ -251,3 +251,43 @@ test('three-way soccer slip accounts for the draw and withheld placements expose
  assert.ok(summarizeManualPlacements(m,changed).minimumNetCents<0);
  assert.notEqual(slipQuoteKey(m),slipQuoteKey({...m,stakes:m.stakes.map((l,i)=>i?l:{...l,odds:250})}));
 });
+
+test('odds screen preserves newest observed prices even for non-arbitrage markets',()=>{
+ const quotes=[quote('Home','DraftKings',150,{observedAt:now-10000}),
+  quote('Home','DraftKings',-150,{observedAt:now-1000}),
+  quote('Home','FanDuel',-140,{observedAt:now-2000,providerId:'pB',upstreamId:'operatorB'}),
+  quote('Away','DraftKings',110,{observedAt:now-1000})];
+ const r=scanArbitrage(quotes,{now,includeOddsScreen:true});
+ assert.equal(r.opportunities.length,0);
+ assert.equal(r.oddsScreen.rows.length,2);
+ const home=r.oddsScreen.rows.find(x=>x.selection==='Home');
+ assert.deepEqual(home.cells.map(c=>[c.bookKey,c.odds]),[['draftkings',-150],['fanduel',-140]]);
+ assert.equal(home.cells[0].observedAt,now-1000);
+ assert.equal(r.oddsScreen.executable,false);assert.equal(r.oddsScreen.exhaustiveCoverage,false);
+ assert.equal(scanArbitrage(quotes,{now}).oddsScreen,undefined);
+ assert.deepEqual(r.oddsScreen,scanArbitrage([...quotes].reverse(),{now,includeOddsScreen:true}).oddsScreen);
+});
+test('odds matrix visibly withholds conflicts and future observations without historical fallback',()=>{
+ const quotes=[quote('Home','DraftKings',250,{observedAt:now-5000}),
+  quote('Home','DraftKings',150),quote('Home','draftkings',-150,{providerId:'other'}),
+  quote('Home','FanDuel',200,{observedAt:now+1000,providerId:'pB',upstreamId:'operatorB'}),
+  quote('Home','BetMGM',-120,{providerId:'pC',upstreamId:'operatorC'})];
+ const r=scanArbitrage(quotes,{now,includeOddsScreen:true});
+ const cells=r.oddsScreen.rows[0].cells;
+ assert.deepEqual(cells.map(c=>[c.bookKey,c.status,c.odds]),[
+  ['betmgm','ARCHIVED_PRICE',-120],['draftkings','CONFLICT_WITHHELD',null],['fanduel','FUTURE_TIMESTAMP_WITHHELD',null]]);
+ assert.equal(cells.find(c=>c.bookKey==='draftkings').providerId,null);
+ assert.equal(r.oddsScreen.rows.length,1);
+});
+test('odds matrix keeps prop lines, currency, outcome sets and venue classes separate',()=>{
+ const prop={sport:'NBA',marketKey:'player_points',settlementKey:'NBA_PLAYER_POINTS_FULL_GAME',
+  outcomes:['Over','Under'],lineKey:'24.5',periodKey:'FULL',playerId:'player-1',statKey:'points'};
+ const a=quote('Over','DraftKings',150,prop);
+ const b=quote('Over','FanDuel',150,{...prop,lineKey:'25.5',providerId:'pB',upstreamId:'operatorB'});
+ const c={...a,currency:'EUR'};
+ const d={...a,bookmaker:'Other',venueType:'PREDICTION_MARKET'};
+ const r=scanArbitrage([a,b,c,d],{now,includeOddsScreen:true}).oddsScreen;
+ assert.equal(r.rows.length,3);assert.equal(new Set(r.rows.map(x=>x.key)).size,3);
+ assert.ok(r.rows.every(x=>x.cells.length===1));
+ assert.equal(scanArbitrage([a,b,c,d],{now,includeOddsScreen:true,maxMarkets:1}).oddsScreen.groupLimitReached,true);
+});
