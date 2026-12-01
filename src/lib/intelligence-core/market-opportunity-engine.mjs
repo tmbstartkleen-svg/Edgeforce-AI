@@ -43,8 +43,8 @@ export function scanArbitrage(quotes,{now=Date.now(),maxAgeMs=1200000,maxMarkets
  }
  const opportunities=[],lowHold=[],blocked=[],oddsRows=[];
  const bookIdentity=q=>q.bookmaker.trim().toLowerCase();
- const provenanceOrder=(a,b)=>JSON.stringify([bookIdentity(a),a.bookmaker,a.providerId,a.upstreamId])
-  .localeCompare(JSON.stringify([bookIdentity(b),b.bookmaker,b.providerId,b.upstreamId]));
+ const provenanceOrder=(a,b)=>JSON.stringify([bookIdentity(a),a.bookmaker,a.providerId,a.upstreamId,a.archivePayloadSha256??null])
+  .localeCompare(JSON.stringify([bookIdentity(b),b.bookmaker,b.providerId,b.upstreamId,b.archivePayloadSha256??null]));
  for(const [groupKey,group] of [...groups].sort(([a],[b])=>a.localeCompare(b)).slice(0,maxMarkets)){
   const required=[...group[0].outcomes].sort();
   const latestByBookSelection=new Map();
@@ -89,7 +89,7 @@ export function scanArbitrage(quotes,{now=Date.now(),maxAgeMs=1200000,maxMarkets
   }
   const top=[];
   for(const selection of required){
-   const best=current.filter(q=>q.selection===selection)
+   const best=current.filter(q=>q.selection===selection&&q.observedAt<=now)
     .sort((a,b)=>b.decimalOdds-a.decimalOdds||b.observedAt-a.observedAt||provenanceOrder(a,b))[0];
    if(best)top.push(best);
   }
@@ -97,7 +97,8 @@ export function scanArbitrage(quotes,{now=Date.now(),maxAgeMs=1200000,maxMarkets
   if(new Set(top.map(bookIdentity)).size<2){blocked.push({marketKey:group[0].marketKey,reason:'ONE_VENUE_NOT_ARBITRAGE'});continue;}
   const inverseSum=top.reduce((sum,q)=>sum+1/q.decimalOdds,0);
   if(inverseSum>=1&&(!includeLowHold||inverseSum>1.02))continue;
-  const stakes=top.map(q=>({selection:q.selection,bookmaker:q.bookmaker,upstreamId:q.upstreamId,
+  const stakes=top.map(q=>({selection:q.selection,bookmaker:q.bookmaker,providerId:q.providerId,upstreamId:q.upstreamId,
+    ...(typeof q.archivePayloadSha256==='string'&&/^[a-f0-9]{64}$/.test(q.archivePayloadSha256)?{archivePayloadSha256:q.archivePayloadSha256}:{}),
     odds:q.odds,observedAt:q.observedAt,stake:bankroll*(1/q.decimalOdds)/inverseSum}));
   const payout=bankroll/inverseSum;
   const independentlyOwnedUpstreams=new Set(top.map(q=>q.upstreamId)).size;
@@ -112,7 +113,7 @@ export function scanArbitrage(quotes,{now=Date.now(),maxAgeMs=1200000,maxMarkets
    playerId:top[0].playerId??null,statKey:top[0].statKey??null,
    currency:top[0].currency,venueType:top[0].venueType,impliedProbabilitySum:inverseSum,
    theoreticalProfit: payout-bankroll,theoreticalRoiPct:(1/inverseSum-1)*100,
-   independentlyOwnedUpstreams,stakes,blockers,
+   independentlyOwnedUpstreams,stakes,blockers,crossProviderFixtureCertified:false,
    status:inverseSum>=1?'LOW_HOLD_REVIEW':blockers.length?'UNVERIFIED_OPPORTUNITY':'THEORETICAL_ARBITRAGE',
    notes:['Not executable verification: limits, suspensions, slippage, fees, liquidity, stake rounding and settlement differences require venue-specific checks.']};
   if(inverseSum>=1)lowHold.push(comparison);else opportunities.push(comparison);
