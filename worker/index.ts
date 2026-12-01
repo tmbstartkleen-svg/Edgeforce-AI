@@ -1,4 +1,5 @@
 import {d1SportsEvidence} from './d1-sports-evidence';
+import {d1InGameReview} from './d1-in-game-review';
 import handler from 'vinext/server/fetch-handler';
 import {atlasGateway} from './atlas-mission-gateway';
 import {d1CoverageGateway} from './d1-coverage';
@@ -100,6 +101,7 @@ async function runDailyShard(controller:ScheduledControllerLike,env:EdgeforceEnv
 const worker={
  fetch(request:Request,env:EdgeforceEnv,ctx:ExecutionContextLike){
   const pathname=new URL(request.url).pathname;
+  if(pathname==='/api/operations/in-game-review')return d1InGameReview(request,env);
   if(pathname==='/api/operations/sports-evidence')return d1SportsEvidence(request,env);
   if(pathname==='/api/operations/portfolio-review')return withDatabaseScope(()=>persistedWagerReviewGateway(request,env.CRON_SECRET),env,ctx);
   if(pathname==='/api/operations/paper-scalp-review')return paperScalpReviewGateway(request,env);
