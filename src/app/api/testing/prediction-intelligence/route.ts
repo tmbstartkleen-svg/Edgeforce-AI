@@ -11,12 +11,12 @@ export async function GET(){
  const trades:PredictionTrade[]=[
   {
    id:'t1',venue:'Polymarket',marketId:'fed-cut',title:'Will the Fed cut rates this month?',
-   direction:'YES',price:.40,size:250,notional:100,signedYesFlow:100,
+   outcome:'YES',side:'BUY',direction:'YES',price:.40,size:250,notional:100,signedYesFlow:100,
    timestamp:new Date(now-90*60*1000).toISOString(),traderId:trader
   },
   {
    id:'t2',venue:'Polymarket',marketId:'fed-cut',title:'Will the Fed cut rates this month?',
-   direction:'YES',price:.55,size:2000,notional:1100,signedYesFlow:1100,
+   outcome:'YES',side:'SELL',direction:'NO',price:.55,size:2000,notional:1100,signedYesFlow:-1100,
    timestamp:new Date(now-10*60*1000).toISOString(),traderId:trader
   }
  ];
