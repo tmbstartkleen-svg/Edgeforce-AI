@@ -113,3 +113,56 @@ export function observedYesTradePrice(outcome,price){
  const p=observedProbability(price);
  return p===undefined?undefined:normalized==='YES'?p:normalized==='NO'?1-p:undefined;
 }
+
+/** Descriptive historical price path, never a fill or profitability forecast.
+ * Same-time price conflicts are unordered; long gaps break continuity.
+ */
+export function summarizeObservedDipPath(trades,now=Date.now(),maxGapMs=30*60*1000){
+ if(!Array.isArray(trades)||!Number.isFinite(now)||!Number.isFinite(maxGapMs)||maxGapMs<=0)
+  throw new TypeError('INVALID_DIP_PATH_INPUT');
+ const byTime=new Map();
+ let excluded=0;
+ for(const trade of trades){
+  const price=observedYesTradePrice(trade?.outcome,trade?.price);
+  const timestamp=observedTradeTimestamp(trade?.timestamp,now);
+  if(price===undefined||!timestamp){excluded++;continue;}
+  const ms=Date.parse(timestamp);
+  const prices=byTime.get(ms)??new Set();
+  prices.add(price);byTime.set(ms,prices);
+ }
+ const segments=[];
+ let segment=[],ambiguousTimes=0,gapBreaks=0;
+ const finish=()=>{if(segment.length)segments.push(segment);segment=[];};
+ for(const [ms,prices] of [...byTime.entries()].sort((a,b)=>a[0]-b[0])){
+  // Do not fabricate within-timestamp ordering or choose an arbitrary print.
+  if(prices.size!==1){ambiguousTimes++;finish();continue;}
+  if(segment.length&&ms-segment[segment.length-1].ms>maxGapMs){gapBreaks++;finish();}
+  segment.push({ms,price:[...prices][0]});
+ }
+ finish();
+ const samples=segments.reduce((sum,rows)=>sum+rows.length,0);
+ function largestDip(complement){
+  let best=null;
+  for(const rows of segments){
+   let peak=null,current=null;
+   for(const row of rows){
+    const point={ms:row.ms,price:complement?1-row.price:row.price};
+    if(!peak||point.price>peak.price)peak=point;
+    const drop=peak.price-point.price;
+    if(drop>0&&(!best||drop>best.drawdown)){
+     current={peakAt:new Date(peak.ms).toISOString(),peakPrice:peak.price,
+      troughAt:new Date(point.ms).toISOString(),troughPrice:point.price,
+      drawdown:drop,postTroughHigh:point.price,recoveredFraction:0};
+     best=current;
+    }else if(current&&current===best){
+     current.postTroughHigh=Math.max(current.postTroughHigh,point.price);
+     current.recoveredFraction=Math.min(1,(current.postTroughHigh-current.troughPrice)/current.drawdown);
+    }
+   }
+  }
+  return best;
+ }
+ return {status:segments.some(rows=>rows.length>=2)?'OBSERVED_REFERENCE_PATH':'INSUFFICIENT_CONTIGUOUS_OBSERVATIONS',
+  samples,segments:segments.length,excluded,ambiguousTimes,gapBreaks,maxGapMs,
+  yesDip:largestDip(false),impliedNoDip:largestDip(true),executable:false};
+}
