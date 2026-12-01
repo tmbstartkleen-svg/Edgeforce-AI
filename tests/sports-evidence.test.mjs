@@ -1,3 +1,4 @@
+import * as fixtureLink from '../src/lib/intelligence-core/fixture-linked-movement.mjs';
 import * as ingame from '../src/lib/intelligence-core/in-game-evidence.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -117,7 +118,7 @@ test('movement compares two distinct observations only within exact source and m
  assert.equal(ingame.reviewArchivedPriceMovement([a,b,moveQuote(now-1000,-130)],{now}).conflicts,1);
  assert.equal(ingame.reviewArchivedPriceMovement([a,b],{now,maxRows:1}).status,'TRUNCATED_WINDOW');
 });
-const {d1InGameReview}=load('worker/d1-in-game-review.ts',{'node:crypto':crypto,'./d1-sportsbook-opportunity-review':normalizer,'../src/lib/intelligence-core/in-game-evidence.mjs':ingame});
+const {d1InGameReview}=load('worker/d1-in-game-review.ts',{'node:crypto':crypto,'./d1-sportsbook-opportunity-review':normalizer,'../src/lib/intelligence-core/in-game-evidence.mjs':ingame,'../src/lib/intelligence-core/fixture-linked-movement.mjs':fixtureLink});
 test('in-game gateway authenticates first and handles missing score and odds lanes independently',async()=>{
  const noAccess={prepare(){throw Error('must not read')}};
  const req=new Request('https://example.test',{headers:{authorization:'Bearer '+token}});
@@ -128,4 +129,58 @@ test('in-game gateway authenticates first and handles missing score and odds lan
  assert.equal(reads.length,1);assert.equal(r.scoreLane.report.games.length,1);
  assert.equal(r.marketLane.status,'ODDS_ARCHIVE_UNAVAILABLE');assert.equal(r.joinedMarkets,0);
  assert.equal(r.externalRequests,0);assert.equal(r.ordersPlaced,0);
+});
+
+const startAt=new Date(now-3600000).toISOString();
+const fixtureOdds={eventId:'book-fixture-99',eventStartTime:Date.parse(startAt),fixtureEvidence:{league:'NBA',home:'Home Club',away:'Away Club',startAt}};
+const mapping={id:'mapping-1',approved:true,reviewer:'reviewer-1',evidenceRef:'fixture-review-1',
+ reviewedAt:new Date(now-7200000).toISOString(),recordedAt:new Date(now-7199000).toISOString(),expiresAt:new Date(now+3600000).toISOString(),
+ score:{sourceId:'espn-scoreboard-nba',upstreamId:'site.api.espn.com',eventId:'fixture-1',sport:'nba',startAt,teams:['Home','Away']},
+ odds:{sourceId:'p1',upstreamId:'u1',eventId:'book-fixture-99',sport:'nba',league:'NBA',home:'Home Club',away:'Away Club',startAt}};
+const manifest=(mappings=[mapping])=>JSON.stringify({version:1,mappings});
+const fixtureScores=[
+ scoreAt(now-11000,{eventDate:startAt,teams:[{name:'Home',score:'90'},{name:'Away',score:'88'}]}),
+ scoreAt(now-2000,{eventDate:startAt,teams:[{name:'Away',score:'88'},{name:'Home',score:'93'}]})
+];
+const fixtureMoves=ingame.reviewArchivedPriceMovement([moveQuote(now-10000,100,fixtureOdds),moveQuote(now-1000,-150,fixtureOdds)],{now});
+const align=(overrides={})=>fixtureLink.reviewFixtureLinkedMovement({manifest:manifest(),scoreRows:fixtureScores,movement:fixtureMoves,now,...overrides});
+test('reviewed mapping joins distinct source event IDs and explicit team aliases using collection snapshots',()=>{
+ const r=align();
+ assert.equal(r.status,'REVIEWED_REFERENCE_ALIGNMENT');assert.equal(r.joinedMarkets,1);
+ const row=r.rows[0];
+ assert.equal(row.scoreEventId,'fixture-1');assert.equal(row.oddsEventId,'book-fixture-99');
+ assert.deepEqual(row.teams,[{name:'Home Club',before:90,after:93,change:3},{name:'Away Club',before:88,after:88,change:0}]);
+ assert.equal(row.observationCount,2);assert.ok(Math.abs(row.movementPp-10)<1e-9);
+ assert.ok(Date.parse(row.firstScoreCollectedAt)<=Date.parse(row.firstQuoteObservedAt));
+ assert.ok(Date.parse(row.lastScoreCollectedAt)<=Date.parse(row.lastQuoteObservedAt));
+ assert.equal(r.externallyVerified,false);assert.equal(r.lookaheadCertified,false);assert.equal(r.causalityCertified,false);
+ assert.equal(row.receiptTimingCertified,false);assert.equal(r.executable,false);
+});
+test('manifest is fail-closed when absent, malformed, duplicated or recorded after the price window began',()=>{
+ assert.equal(align({manifest:undefined}).status,'MAPPING_NOT_CONFIGURED');
+ assert.equal(align({manifest:'not-json'}).status,'MAPPING_MANIFEST_INVALID');
+ assert.equal(align({manifest:manifest([mapping,{...mapping,id:'duplicate'}])}).status,'MAPPING_MANIFEST_INVALID');
+ assert.equal(align({manifest:manifest([mapping,{...mapping,id:'ambiguous',odds:{...mapping.odds,eventId:'other'}}])}).status,'MAPPING_MANIFEST_INVALID');
+ assert.equal(align({manifest:manifest([{...mapping,recordedAt:new Date(now-9000).toISOString()}])}).withheld.MAPPING_OUTSIDE_REVIEW_WINDOW,1);
+ assert.equal(align({manifest:manifest([{...mapping,expiresAt:new Date(now-1).toISOString()}])}).withheld.MAPPING_OUTSIDE_REVIEW_WINDOW,1);
+ assert.equal(align({scoreRows:null}).status,'ARCHIVES_UNAVAILABLE_OR_TRUNCATED');
+});
+test('inconsistent odds metadata, wrong namespace, and equal or later-only scores cannot qualify',()=>{
+ const changed=ingame.reviewArchivedPriceMovement([moveQuote(now-10000,100,fixtureOdds),
+  moveQuote(now-1000,-150,{...fixtureOdds,fixtureEvidence:{...fixtureOdds.fixtureEvidence,home:'Different home'}})],{now});
+ assert.equal(changed.series[0].fixtureEvidence,null);
+ assert.equal(align({movement:changed}).withheld.ODDS_FIXTURE_EVIDENCE_MISMATCH,1);
+ assert.equal(align({manifest:manifest([{...mapping,odds:{...mapping.odds,upstreamId:'different'}}])}).withheld.NO_REVIEWED_FIXTURE_MAPPING,1);
+ assert.equal(align({scoreRows:[fixtureScores[0]]}).withheld.INSUFFICIENT_DISTINCT_SCORE_OBSERVATIONS,1);
+ assert.equal(align({scoreRows:[fixtureScores[0],scoreAt(now,{eventDate:startAt})]}).withheld.INSUFFICIENT_DISTINCT_SCORE_OBSERVATIONS,1);
+});
+test('score conflicts, incorrect fixture metadata, status changes and corrections block alignment',()=>{
+ const intermediate=scoreAt(now-5000,{eventDate:startAt,teams:[{name:'Home',score:'92'},{name:'Away',score:'88'}]});
+ const corrupt={...intermediate,payload_hash:'0'.repeat(64)};
+ const conflict=scoreAt(now-5000,{eventDate:startAt,teams:[{name:'Home',score:'91'},{name:'Away',score:'88'}]});
+ assert.equal(align({scoreRows:[...fixtureScores,corrupt]}).withheld.CONFLICT_OR_NON_ACTIVE_SCORE_STATE,1);
+ assert.equal(align({scoreRows:[...fixtureScores,intermediate,conflict]}).withheld.CONFLICT_OR_NON_ACTIVE_SCORE_STATE,1);
+ assert.equal(align({scoreRows:[...fixtureScores,scoreAt(now-5000,{eventDate:startAt,status:'STATUS_FINAL'})]}).withheld.CONFLICT_OR_NON_ACTIVE_SCORE_STATE,1);
+ assert.equal(align({scoreRows:[...fixtureScores,scoreAt(now-5000,{eventDate:new Date(now-3601000).toISOString()})]}).withheld.CONFLICT_OR_NON_ACTIVE_SCORE_STATE,1);
+ assert.equal(align({scoreRows:[...fixtureScores,scoreAt(now-5000,{eventDate:startAt,teams:[{name:'Home',score:'94'},{name:'Away',score:'88'}]})]}).withheld.SCORE_CORRECTION_OR_RESET,1);
 });
