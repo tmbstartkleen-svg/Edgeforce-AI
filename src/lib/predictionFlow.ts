@@ -17,6 +17,7 @@ export type PredictionTrade={
  signedYesFlow:number;
  timestamp:string;
  traderId?:string;
+ referenceEvidenceVersion?:'V209_DIRECT_TRADE';
 };
 
 export type FlowWindow='1H'|'4H'|'12H'|'24H';
@@ -96,6 +97,7 @@ export async function fetchKalshiTrades(limit=500):Promise<{ok:boolean;trades:Pr
    marketId:ticker,
    title:ticker,
    outcome:direction,
+   referenceEvidenceVersion:observedIdentity(row.trade_id??row.tradeId)?'V209_DIRECT_TRADE':undefined,
    direction,
    price,size,notional,signedYesFlow,timestamp
   };
@@ -133,6 +135,8 @@ export async function fetchPolymarketTrades(limit=500):Promise<{ok:boolean;trade
    marketId,
    title:asStr(row.title,asStr(row.question,marketId)),
    outcome:binary?.outcome??(outcome||undefined),
+   // A transaction hash alone is not a unique fill identifier.
+   referenceEvidenceVersion:binary&&observedIdentity(row.id)&&!observedIdentity(row.transactionHash)?'V209_DIRECT_TRADE':undefined,
    side,
    direction:label,
    price,size,notional,signedYesFlow,timestamp,
