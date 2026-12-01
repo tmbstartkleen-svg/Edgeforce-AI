@@ -180,3 +180,80 @@ test('durable halt cancels resting orders without erasing inventory or inventing
  const initial=fundedStorage(fundedState());
  assert.equal((await haltFundedPaperSession(initial,scope,'initial-stop',clock)).status,'paper_halted');
 });
+
+const sqlModule=mod('paperScalpSqlStorage',{paperScalpLedger:ledger});
+let gatewayJs=compile(readFileSync(new URL('../worker/paper-scalp-review.ts',import.meta.url),'utf8'));
+for(const [name,url] of Object.entries({scopedPaperScalpSession:scopedModule,fundedPaperScalpSession:fundedModule,paperScalpSqlStorage:sqlModule}))
+ gatewayJs=gatewayJs.replace(new RegExp("from ['\"]\\.\\./src/lib/"+name+"['\"]","g"),"from '"+url+"'");
+const {paperScalpReviewGateway}=await import(data(gatewayJs));
+const operator='test-only-operator-secret-long';
+const paperReviewUrl='https://example.test/api/operations/paper-scalp-review?venue=kalshi&marketId=m1&outcomeId=yes';
+const reviewRequest=(method='GET',headers={authorization:'Bearer '+operator},url=paperReviewUrl)=>new Request(url,{method,headers});
+function reviewDb(initial){
+ let saved=structuredClone(initial),reads=0,writes=0;
+ return {prepare(statement){let args=[];return {bind(...v){args=v;return this;},
+  async first(){reads++;if(!statement.startsWith('SELECT'))throw Error('unexpected read');
+   return saved.marketId===args[0]?{revision:saved.revision,snapshot_json:JSON.stringify(saved)}:null;},
+  async run(){writes++;if(!statement.startsWith('UPDATE'))throw Error('unexpected write');
+   if(saved.marketId!==args[2]||saved.revision!==args[3])return {meta:{changes:0}};
+   saved=JSON.parse(args[1]);return {meta:{changes:1}};
+  }};},counts:()=>({reads,writes}),snapshot:()=>structuredClone(saved)};
+}
+test('paper review rejects unauthorized requests, disabled features and nonisolated storage before DB access',async()=>{
+ const db=reviewDb(fundedState());
+ const env={CRON_SECRET:operator,PAPER_SCALP_DB:db,PAPER_SCALP_REVIEW_ENABLED:'true'};
+ assert.equal((await paperScalpReviewGateway(reviewRequest('GET',{}),env)).status,401);
+ assert.equal((await paperScalpReviewGateway(reviewRequest(),{...env,PAPER_SCALP_REVIEW_ENABLED:'false'})).status,503);
+ assert.equal((await paperScalpReviewGateway(reviewRequest(),{CRON_SECRET:operator,PAPER_SCALP_REVIEW_ENABLED:'true',INTELLIGENCE_DB:db})).status,503);
+ assert.equal((await paperScalpReviewGateway(reviewRequest('POST'),env)).status,503);
+ assert.equal((await paperScalpReviewGateway(reviewRequest('POST'),{...env,PAPER_SCALP_HALT_ENABLED:'true'})).status,400);
+ assert.deepEqual(db.counts(),{reads:0,writes:0});
+});
+test('paper review reads persisted session capital and exact scope, never produces orders or returns raw event history',async()=>{
+ const store=fundedStorage(fundedState());
+ await fundedTick(store,bookAt(0),0);
+ await fundedTick(store,printAt(1000,.39,20,'sell'),1000);
+ const db=reviewDb(store.snapshot());
+ const env={CRON_SECRET:operator,PAPER_SCALP_DB:db,PAPER_SCALP_REVIEW_ENABLED:'true'};
+ const response=await paperScalpReviewGateway(reviewRequest(),env);
+ assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'private, no-store');
+ const body=await response.json();
+ assert.equal(body.mode,'PERSISTED_PAPER_REFERENCE_REVIEW');assert.equal(body.inventory,2);
+ assert.equal(body.fillCount,1);assert.ok(Math.abs(body.capital.inventoryCost-.81)<1e-9);
+ assert.equal(body.fillsVerified,false);assert.equal(body.realOrdersPlaced,0);
+ assert.equal(body.liveFeedCertified,false);assert.equal(body.profitabilityCertified,false);
+ assert.equal(body.processedEventIds,undefined);assert.equal(body.haltEnabled,false);
+ assert.equal(db.counts().writes,0);
+ const wrong=await paperScalpReviewGateway(reviewRequest('GET',undefined,paperReviewUrl.replace('outcomeId=yes','outcomeId=no')),env);
+ assert.equal(wrong.status,404);
+});
+test('explicit paper halt is revision-committed and retains inventory',async()=>{
+ const store=fundedStorage(fundedState());
+ await fundedTick(store,bookAt(0),0);
+ await fundedTick(store,printAt(1000,.39,20,'sell'),1000);
+ await fundedTick(store,bookAt(2000),2000);
+ // The gateway uses actual server time; the stored test session must precede it.
+ const initial=store.snapshot();
+ initial.lastObservationMs=Date.now()-1000;initial.lastProcessedMs=initial.lastObservationMs;
+ const db=reviewDb(initial);
+ const env={CRON_SECRET:operator,PAPER_SCALP_DB:db,PAPER_SCALP_REVIEW_ENABLED:'true',PAPER_SCALP_HALT_ENABLED:'true'};
+ const request=reviewRequest('POST',{authorization:'Bearer '+operator,'x-paper-control':'HALT_PAPER_ONLY'});
+ const response=await paperScalpReviewGateway(request,env);
+ assert.equal(response.status,200);
+ const body=await response.json();assert.equal(body.haltCommitted,true);assert.equal(body.realOrdersPlaced,0);
+ assert.equal(db.counts().writes,1);assert.equal(db.snapshot().book.owned,2);
+ assert.equal(db.snapshot().cycle.killSwitch,true);assert.equal(db.snapshot().book.orders[1].status,'cancelled');
+ const refreshed=await (await paperScalpReviewGateway(reviewRequest(),env)).json();
+ assert.equal(refreshed.sessionStatus,'HALTED_OR_DISABLED');
+ assert.equal(refreshed.inventory,2);
+});
+test('remote workspace routes to persisted paper review with explicit halt confirmation',()=>{
+ const dashboard=readFileSync(new URL('../src/components/RemoteOperationsDashboard.tsx',import.meta.url),'utf8');
+ const panel=readFileSync(new URL('../src/components/PaperScalpReview.tsx',import.meta.url),'utf8');
+ const worker=readFileSync(new URL('../worker/index.ts',import.meta.url),'utf8');
+ assert.match(dashboard,/view==='paper-scalp'&&<PaperScalpReview/);
+ assert.match(worker,/return paperScalpReviewGateway\(request,env\)/);
+ assert.match(panel,/HALT_PAPER_ONLY/);
+ assert.match(panel,/request\.isCurrent\(\)/);
+ assert.match(panel,/Hypothetical realized net/);
+});
