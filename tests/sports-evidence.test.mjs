@@ -1,3 +1,4 @@
+import * as ingame from '../src/lib/intelligence-core/in-game-evidence.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -69,4 +70,62 @@ test('real archive identity and checksum gate the odds beside simulation columns
  const data=await check({});assert.equal(data.rows.length,1);assert.equal(data.rows[0].odds,-110);assert.equal(data.rows[0].monteCarlo,null);
  assert.equal((await check({sport:'tennis'})).rows.length,0);
  assert.equal((await check({payload_sha256:'0'.repeat(64)})).rows.length,0);
+});
+
+const scoreAt=(observed,patch={},rowPatch={})=>{
+ const id=rowPatch.event_id??'fixture-1';
+ const payload=JSON.stringify({sport:'nba',sourceEventId:id,status:'STATUS_IN_PROGRESS',eventDate:new Date(observed-3600000).toISOString(),teams:[{name:'Home',score:'91'},{name:'Away',score:'88'}],observationTimeIsCollectionTime:true,...patch});
+ return {source_id:'espn-scoreboard-nba',upstream_id:'site.api.espn.com',event_id:id,observation_kind:'score',observed_at:new Date(observed).toISOString(),payload_hash:crypto.createHash('sha256').update(payload).digest('hex'),payload,source_enabled:1,source_type:'scoreboard',...rowPatch};
+};
+test('scoreboard review preserves collection freshness, actual status, and source namespace',()=>{
+ const recent=scoreAt(now-1000),scheduled=scoreAt(now-5000,{status:'STATUS_SCHEDULED',eventDate:new Date(now-100000).toISOString()},{event_id:'scheduled'}),stale=scoreAt(now-181000,{}, {event_id:'old'});
+ const r=ingame.reviewScoreboardState([recent,scheduled,stale],{now});
+ assert.equal(r.status,'REFERENCE_SCORE_STATES');assert.equal(r.games.length,3);
+ assert.equal(r.games[0].reportedState,'IN_PROGRESS_REPORTED');assert.equal(r.games[0].freshness,'RECENT_COLLECTION');
+ assert.equal(r.games[1].reportedState,'SCHEDULED_REPORTED');assert.equal(r.games[1].teams[0].score,null);
+ assert.equal(r.games[2].freshness,'STALE_COLLECTION');
+ assert.equal(r.classification,'SCORES_NOT_ODDS');assert.equal(r.liveCoverageCertified,false);
+ assert.equal(r.sourceTimeBasis,'COLLECTOR_OBSERVATION_TIME');
+});
+test('latest conflicting or corrupt scoreboard observations never revive older scores',()=>{
+ const older=scoreAt(now-5000);
+ const newer=scoreAt(now-1000);
+ const conflicting=scoreAt(now-1000,{teams:[{name:'Home',score:'90'},{name:'Away',score:'88'}]});
+ const r=ingame.reviewScoreboardState([older,newer,conflicting],{now});
+ assert.equal(r.games.length,0);assert.equal(r.conflicts,1);
+ assert.equal(ingame.reviewScoreboardState([older,{...newer,payload_hash:'0'.repeat(64)}],{now}).games.length,0);
+ assert.equal(ingame.reviewScoreboardState([scoreAt(now-1000,{sourceEventId:'wrong'})],{now}).games.length,0);
+ assert.equal(ingame.reviewScoreboardState([scoreAt(now+1)],{now}).games.length,0);
+ assert.equal(ingame.reviewScoreboardState([scoreAt(now-1,{}, {source_enabled:0})],{now}).games.length,0);
+ assert.equal(ingame.reviewScoreboardState([older,newer],{now,maxRows:1}).status,'TRUNCATED_WINDOW');
+});
+test('legacy NFL collector evidence is accepted only with matching collection timestamp',()=>{
+ const t=now-1000;
+ const payload={sport:'NFL',sourceEventId:undefined,eventId:'fixture-1',source:'ESPN_PUBLIC_SCOREBOARD',observedAt:new Date(t).toISOString(),observationTimeIsCollectionTime:undefined,teams:[{team:'Home',score:'21'},{team:'Away',score:'14'}]};
+ const rowPatch={source_id:'espn-scoreboard-nfl'};
+ assert.equal(ingame.reviewScoreboardState([scoreAt(t,payload,rowPatch)],{now}).games.length,1);
+ assert.equal(ingame.reviewScoreboardState([scoreAt(t,{...payload,observedAt:new Date(t-1).toISOString()},rowPatch)],{now}).games.length,0);
+});
+const moveQuote=(observedAt,odds,extra={})=>({eventId:'fixture-1',marketKey:'moneyline',settlementKey:'NBA_FULL',sport:'nba',currency:'USD',venueType:'SPORTSBOOK',side:'BACK',outcomes:['Home','Away'],selection:'Home',bookmaker:'DraftKings',providerId:'p1',upstreamId:'u1',observedAt,odds,...extra});
+test('movement compares two distinct observations only within exact source and market identity',()=>{
+ const a=moveQuote(now-10000,100),b=moveQuote(now-1000,-150);
+ const r=ingame.reviewArchivedPriceMovement([a,b,moveQuote(now-1000,200,{providerId:'p2'}),moveQuote(now-1000,200,{currency:'EUR'})],{now});
+ assert.equal(r.series.length,1);assert.equal(r.series[0].observations,2);
+ assert.ok(Math.abs(r.series[0].movementPp-10)<1e-9);
+ assert.equal(r.series[0].gameStateJoined,false);assert.equal(r.fixtureMappingStatus,'NO_APPROVED_CROSS_PROVIDER_MAPPING');
+ assert.equal(ingame.reviewArchivedPriceMovement([a,a],{now}).series.length,0);
+ assert.equal(ingame.reviewArchivedPriceMovement([a,b,moveQuote(now-1000,-130)],{now}).conflicts,1);
+ assert.equal(ingame.reviewArchivedPriceMovement([a,b],{now,maxRows:1}).status,'TRUNCATED_WINDOW');
+});
+const {d1InGameReview}=load('worker/d1-in-game-review.ts',{'node:crypto':crypto,'./d1-sportsbook-opportunity-review':normalizer,'../src/lib/intelligence-core/in-game-evidence.mjs':ingame});
+test('in-game gateway authenticates first and handles missing score and odds lanes independently',async()=>{
+ const noAccess={prepare(){throw Error('must not read')}};
+ const req=new Request('https://example.test',{headers:{authorization:'Bearer '+token}});
+ assert.equal((await d1InGameReview(new Request('https://example.test'),{CRON_SECRET:token,SPORTS_NETWORK_DB:noAccess,INTELLIGENCE_DB:noAccess})).status,401);
+ const reads=[];
+ const scoreDb={prepare(sql){assert.match(sql,/^SELECT /);assert.match(sql,/LIMIT 301/);reads.push(sql);return {bind(){return {all:async()=>({results:[scoreAt(Date.now()-1000)]})}}}}};
+ const r=await (await d1InGameReview(req,{CRON_SECRET:token,SPORTS_NETWORK_DB:scoreDb})).json();
+ assert.equal(reads.length,1);assert.equal(r.scoreLane.report.games.length,1);
+ assert.equal(r.marketLane.status,'ODDS_ARCHIVE_UNAVAILABLE');assert.equal(r.joinedMarkets,0);
+ assert.equal(r.externalRequests,0);assert.equal(r.ordersPlaced,0);
 });
