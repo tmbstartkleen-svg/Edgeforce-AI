@@ -31,3 +31,10 @@ test('provider adapters consume strict evidence; title matching stays heuristic'
  assert.match(flow,/matchQuality:'HEURISTIC'/);
  assert.doesNotMatch(flow,/matchQuality:bestSim/);
 });
+
+test('observation timestamps reject impossible calendar dates and rollover hours',()=>{
+ for(const value of ['2026-02-29T00:00:00Z','2024-02-30T00:00:00Z','2026-04-31T12:00:00-05:00','1900-02-29T00:00:00Z','2026-11-29T24:00:00Z','2026-11-29T12:60:00Z','2026-11-29T12:00:60Z'])
+  assert.equal(observedTimestamp(value),undefined,value);
+ for(const value of ['2024-02-29T00:00:00Z','2000-02-29T12:00:00Z','2026-11-29T12:00-05:00','2026-11-29T12:00:00.123Z'])
+  assert.equal(observedTimestamp(value),value,value);
+});
