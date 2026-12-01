@@ -1,3 +1,4 @@
+import {replayObservedDipScenario} from '../src/lib/intelligence-core/prediction-dip-replay.mjs';
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';
 import {observedProbability,observedIdentity,observedTimestamp,referenceBook,explicitBinaryPrices,dedupeReferenceContracts,observedTradeTimestamp,observedTradeSize,observedKalshiPrice,binaryTradeEvidence,observedYesTradePrice,summarizeObservedDipPath} from '../src/lib/intelligence-core/prediction-observation-evidence.mjs';
 test('rejects missing, coerced and out-of-range price observations',()=>{
@@ -144,4 +145,38 @@ test('unmapped outcomes and future prices cannot become dip observations',()=>{
  assert.equal(r.excluded,2);assert.equal(r.samples,2);assert.equal(r.ambiguousTimes,0);
  assert.equal(r.yesDip,null);near(r.impliedNoDip.drawdown,.05);
  assert.throws(()=>summarizeObservedDipPath([],dipClock,0),/INVALID_DIP_PATH_INPUT/);
+});
+
+const replayScope={venue:'Kalshi',marketId:'match-1',outcome:'YES'};
+const replayPolicy={triggerDrop:.20,targetGain:.10,stopDrop:.10,entryCost:.01,exitCost:.02,maxGapMs:300000};
+const replayPrint=(minute,price,overrides={})=>({...replayScope,timestamp:new Date(dipClock+minute*60000).toISOString(),price,...overrides});
+test('chronological replay uses separate signal, entry and exit observations with assumed costs',()=>{
+ const r=replayObservedDipScenario([replayPrint(-3,.50),replayPrint(-6,.70),replayPrint(-4,.39),replayPrint(-5,.45),replayPrint(-2,.80)],replayScope,replayPolicy,dipClock);
+ assert.equal(r.status,'COMPLETED_REFERENCE_SCENARIO');
+ assert.equal(r.reason,'TARGET_OBSERVED');
+ near(r.signal.price,.45);near(r.entry.price,.39);near(r.exit.price,.50);
+ assert.ok(r.signal.timestamp<r.entry.timestamp&&r.entry.timestamp<r.exit.timestamp);
+ near(r.scenarioNetPerContract,.08);near(r.scenarioRoi,.08/.40);
+ assert.equal(r.executable,false);assert.equal(r.fillVerified,false);assert.equal(r.feeVerified,false);
+});
+test('replay does not fabricate an entry after a bounce or an exit across a tape gap',()=>{
+ const a=replayObservedDipScenario([replayPrint(-6,.70),replayPrint(-5,.45),replayPrint(-4,.50),replayPrint(-3,.90)],replayScope,replayPolicy,dipClock);
+ assert.equal(a.status,'ENTRY_NOT_OBSERVED');assert.equal(a.entry,null);assert.equal(a.scenarioRoi,null);
+ const b=replayObservedDipScenario([replayPrint(-12,.70),replayPrint(-11,.45),replayPrint(-10,.40),replayPrint(-1,.80)],replayScope,replayPolicy,dipClock);
+ assert.equal(b.status,'OPEN_UNRESOLVED');assert.equal(b.reason,'DATA_GAP');assert.equal(b.exit,null);assert.equal(b.scenarioRoi,null);
+});
+test('adverse observations include losses and fees; incomplete positions have no realized scenario ROI',()=>{
+ const tape=[replayPrint(-6,.70),replayPrint(-5,.45),replayPrint(-4,.40),replayPrint(-3,.27)];
+ const r=replayObservedDipScenario(tape,replayScope,replayPolicy,dipClock);
+ assert.equal(r.reason,'STOP_OBSERVED');near(r.scenarioNetPerContract,-.16);near(r.scenarioRoi,-.16/.41);
+ const open=replayObservedDipScenario(tape.slice(0,3),replayScope,replayPolicy,dipClock);
+ assert.equal(open.status,'OPEN_UNRESOLVED');assert.equal(open.scenarioNetPerContract,null);
+});
+test('scope isolation and timestamp ambiguity prevent fabricated price paths',()=>{
+ const tape=[replayPrint(-6,.70),replayPrint(-5,.45),replayPrint(-4,.40),replayPrint(-3,.90,{outcome:'NO'}),replayPrint(-3,.90,{marketId:'match-2'}),replayPrint(-3,.90,{venue:'Polymarket'}),replayPrint(1,.90)];
+ const r=replayObservedDipScenario(tape,replayScope,replayPolicy,dipClock);
+ assert.equal(r.status,'OPEN_UNRESOLVED');assert.equal(r.excluded,4);
+ const conflict=replayObservedDipScenario([...tape,replayPrint(-2,.35),replayPrint(-2,.60)],replayScope,replayPolicy,dipClock);
+ assert.equal(conflict.reason,'AMBIGUOUS_TIMESTAMP');assert.equal(conflict.exit,null);
+ assert.throws(()=>replayObservedDipScenario([],replayScope,{...replayPolicy,entryCost:-.01},dipClock),/INVALID_DIP_REPLAY_INPUT/);
 });
