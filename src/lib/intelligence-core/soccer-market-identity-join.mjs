@@ -1,10 +1,11 @@
+import {observedTimestamp} from './prediction-observation-evidence.mjs';
 // Join approved scoreboard fixtures with authorized sportsbook quotes by canonical competition+event IDs.
 // All three independent evidence objects must be present; no fuzzy team-name guessing.
 const nonempty=x=>typeof x==='string'&&x.trim().length>0;
 const key=x=>nonempty(x?.leagueId)&&nonempty(x?.eventId)?JSON.stringify([x.leagueId.trim().toLowerCase(),x.eventId.trim()]):null;
 const quoteKey=(provider,book,market)=>[provider,book,market].every(nonempty)?JSON.stringify([provider.trim(),book.trim().toLowerCase(),market.trim()]):null;
 // Reject timestamps without an explicit time zone rather than depending on the host's local time.
-const validDate=x=>typeof x==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/.test(x)&&Number.isFinite(Date.parse(x));
+const validDate=x=>observedTimestamp(x)!==undefined;
 const fresh=(x,now,maxAgeMs)=>validDate(x)&&Date.parse(x)<=now&&now-Date.parse(x)<=maxAgeMs;
 
 export function joinAuthorizedSoccerMarkets({markets=[],scores=[],quotes=[],now=Date.now(),maxAgeMs=180000}={}){
