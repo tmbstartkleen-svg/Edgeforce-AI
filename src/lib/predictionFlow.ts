@@ -1,5 +1,5 @@
 import type {PredictionContract} from './predictionMarkets';
-import {observedIdentity,observedProbability,observedTradeTimestamp,observedTradeSize,observedKalshiPrice,binaryTradeEvidence,observedYesTradePrice} from './intelligence-core/prediction-observation-evidence.mjs';
+import {observedIdentity,observedProbability,observedTradeTimestamp,observedTradeSize,observedKalshiPrice,binaryTradeEvidence,observedYesTradePrice,summarizeObservedDipPath,type ObservedDipPath} from './intelligence-core/prediction-observation-evidence.mjs';
 
 export type PredictionVenue='Kalshi'|'Polymarket';
 
@@ -206,6 +206,7 @@ export type MarketMover={
  latestYesProbability:number;
  probabilityChange:number;
  absoluteChange:number;
+ observedDipPath?:ObservedDipPath;
  lastTradeAt:string;
 };
 
@@ -240,6 +241,7 @@ export function marketMovers(trades:PredictionTrade[],window:FlowWindow='4H',lim
    latestYesProbability:latest,
    probabilityChange:delta,
    absoluteChange:Math.abs(delta),
+   observedDipPath:summarizeObservedDipPath(rows,now),
    lastTradeAt:last.timestamp
   });
  }
