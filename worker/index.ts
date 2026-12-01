@@ -10,6 +10,7 @@ import {predictionOrderbookGateway} from './prediction-orderbook-review';
 import {predictionWatchLedger} from './prediction-watch-ledger';
 import {predictionLaunchAudit} from './prediction-launch-audit';
 import {paperScalpReviewGateway} from './paper-scalp-review';
+import {persistedWagerReviewGateway} from '../src/lib/persistedWagerReview';
 export {AtlasMissionRoom} from './atlas-mission-room';
 import {kalshiConnectionDiagnostic} from './kalshi-connection-diagnostic';
 import {d1PilotReadiness} from './d1-pilot';
@@ -100,6 +101,7 @@ const worker={
  fetch(request:Request,env:EdgeforceEnv,ctx:ExecutionContextLike){
   const pathname=new URL(request.url).pathname;
   if(pathname==='/api/operations/sports-evidence')return d1SportsEvidence(request,env);
+  if(pathname==='/api/operations/portfolio-review')return withDatabaseScope(()=>persistedWagerReviewGateway(request,env.CRON_SECRET),env,ctx);
   if(pathname==='/api/operations/paper-scalp-review')return paperScalpReviewGateway(request,env);
   if(pathname==='/api/operations/prediction-launch-audit')return predictionLaunchAudit(request,env);
   if(pathname==='/api/operations/prediction-watches')return predictionWatchLedger(request,env);
