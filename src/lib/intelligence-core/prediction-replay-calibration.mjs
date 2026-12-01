@@ -1,14 +1,14 @@
-import {runWarehouseReplayBatch} from './prediction-dip-replay.mjs';
+import {runWarehouseReplayBatch,replayStoredTradeWindow} from './prediction-dip-replay.mjs';
 
 /** Chronological holdout research. Never changes a live policy or certifies fills.
  * Fixed, caller-supplied candidate policies; no tuning against holdout data.
  * Use a later, disjoint market sample to avoid fitting the same contracts.
  */
-export async function evaluateReplayCalibration(plan,load,now=Date.now()){
+export async function evaluateReplayCalibration(plan,loadRows,now=Date.now()){
  const {training,evaluation,candidates,minCompleted=6,minCoverage=.8}=plan??{};
  if(!training||!evaluation||!Array.isArray(training.scopes)||!Array.isArray(evaluation.scopes)||
   !Array.isArray(candidates)||candidates.length<1||candidates.length>6||
-  typeof load!=='function'||!Number.isSafeInteger(now)||now<=0||
+  typeof loadRows!=='function'||!Number.isSafeInteger(now)||now<=0||
   !Number.isInteger(minCompleted)||minCompleted<2||minCompleted>24||
   typeof minCoverage!=='number'||!Number.isFinite(minCoverage)||minCoverage<=0||minCoverage>1)
   throw new TypeError('INVALID_CALIBRATION_PLAN');
@@ -33,7 +33,7 @@ export async function evaluateReplayCalibration(plan,load,now=Date.now()){
  const train=freezeSample(training),test=freezeSample(evaluation);
  if(train.window.endMs>test.window.startMs)throw new TypeError('OVERLAPPING_CALIBRATION_WINDOWS');
  if([...train.seen].some(k=>test.seen.has(k)))throw new TypeError('OVERLAPPING_CALIBRATION_MARKETS');
- if(candidates.length*train.scopes.length*(train.window.maxRows+1)+test.scopes.length*(test.window.maxRows+1)>24000)
+ if(train.scopes.length*(train.window.maxRows+1)+test.scopes.length*(test.window.maxRows+1)>24000)
   throw new TypeError('CALIBRATION_READ_BUDGET_EXCEEDED');
  const ids=new Set(),signatures=new Set();
  const policies=candidates.map(c=>{
@@ -68,19 +68,33 @@ export async function evaluateReplayCalibration(plan,load,now=Date.now()){
   if(!Number.isFinite(t.completedOnlyRoi))reasons.push('RETURN_UNAVAILABLE');
   return {eligible:reasons.length===0,coverage,reasons};
  };
+ // Read each training scope once, freeze an isolated copy, and replay every
+ // candidate against that identical snapshot. Never retry missing scopes per candidate.
+ const cache=new Map();
+ async function load(scope,policy,window){
+  const key=JSON.stringify([scope.venue,scope.marketId,window.startMs,window.endMs,window.maxRows]);
+  if(!cache.has(key)){
+   let rows=null;
+   try{
+    const response=await loadRows(scope,window);
+    if(response?.status==='WAREHOUSE_READ'&&Array.isArray(response.rows)&&response.rows.length<=window.maxRows+1)
+     rows=structuredClone(response.rows);
+   }catch{/* Preserve unavailable evidence consistently across policies. */}
+   cache.set(key,rows);
+  }
+  const rows=cache.get(key);
+  return rows===null?{status:'WAREHOUSE_UNAVAILABLE',report:null}:
+   {status:'WAREHOUSE_READ',report:replayStoredTradeWindow(rows,scope,policy,window)};
+ }
  const trainingResults=[];
  for(const c of policies){
   const report=await runWarehouseReplayBatch(train.scopes,c.policy,train.window,load,now);
   trainingResults.push({id:c.id,policy:c.policy,report,...grade(report)});
  }
- // Identical validated row counts are necessary but not sufficient to establish
- // a frozen underlying tape. A changing sample prevents fair comparison.
- const fingerprint=r=>JSON.stringify(r.results.map(x=>[x.scope,x.status,x.report?.rowsRead??null,x.report?.eligible??null]));
- const stable=trainingResults.every(x=>fingerprint(x.report)===fingerprint(trainingResults[0].report));
  const ranked=trainingResults.filter(x=>x.eligible&&x.report.totals.completedOnlyRoi>0)
   .sort((a,b)=>b.report.totals.completedOnlyRoi-a.report.totals.completedOnlyRoi||
    b.report.totals.completed-a.report.totals.completed||a.id.localeCompare(b.id));
- if(!stable||!ranked.length)return {...base,status:stable?'NO_QUALIFYING_TRAINING_POLICY':'TRAINING_SAMPLE_CHANGED',
+ if(!ranked.length)return {...base,status:'NO_QUALIFYING_TRAINING_POLICY',
   training:trainingResults,selected:null,evaluation:null};
  const selected=Object.freeze({id:ranked[0].id,policy:ranked[0].policy});
  // The holdout is read once, AFTER selection. There is no re-selection.
