@@ -28,9 +28,9 @@ export function validatedQuote(quote,{now=Date.now(),maxAgeMs=1200000}={}){
 }
 
 /** Finds only matched exhaustive outcome sets, using distinct actual venues; no fabricated market availability. */
-export function scanArbitrage(quotes,{now=Date.now(),maxAgeMs=1200000,maxMarkets=1000,bankroll=100,includeLowHold=false}={}){
+export function scanArbitrage(quotes,{now=Date.now(),maxAgeMs=1200000,maxMarkets=1000,bankroll=100,includeLowHold=false,includeOddsScreen=false}={}){
  if(!Array.isArray(quotes)||!Number.isFinite(now)||!Number.isFinite(maxAgeMs)||maxAgeMs<=0||
-  !Number.isInteger(maxMarkets)||maxMarkets<0||maxMarkets>5000||!Number.isFinite(bankroll)||bankroll<=0||typeof includeLowHold!=='boolean')
+  !Number.isInteger(maxMarkets)||maxMarkets<0||maxMarkets>5000||!Number.isFinite(bankroll)||bankroll<=0||typeof includeLowHold!=='boolean'||typeof includeOddsScreen!=='boolean')
   throw new TypeError('INVALID_ARBITRAGE_SCAN');
  const rejected=[],groups=new Map();
  for(const raw of quotes.slice(0,10000)){
@@ -41,11 +41,11 @@ export function scanArbitrage(quotes,{now=Date.now(),maxAgeMs=1200000,maxMarkets
   const key=JSON.stringify([q.marketIdentity,q.sport??null,q.currency,q.venueType,q.side,q.outcomeSetType,[...q.outcomes].sort()]);
   if(!groups.has(key))groups.set(key,[]);groups.get(key).push(q);
  }
- const opportunities=[],lowHold=[],blocked=[];
+ const opportunities=[],lowHold=[],blocked=[],oddsRows=[];
  const bookIdentity=q=>q.bookmaker.trim().toLowerCase();
  const provenanceOrder=(a,b)=>JSON.stringify([bookIdentity(a),a.bookmaker,a.providerId,a.upstreamId])
   .localeCompare(JSON.stringify([bookIdentity(b),b.bookmaker,b.providerId,b.upstreamId]));
- for(const [,group] of [...groups].sort(([a],[b])=>a.localeCompare(b)).slice(0,maxMarkets)){
+ for(const [groupKey,group] of [...groups].sort(([a],[b])=>a.localeCompare(b)).slice(0,maxMarkets)){
   const required=[...group[0].outcomes].sort();
   const latestByBookSelection=new Map();
   for(const q of group){
@@ -54,7 +54,7 @@ export function scanArbitrage(quotes,{now=Date.now(),maxAgeMs=1200000,maxMarkets
    if(!previous||q.observedAt>previous[0].observedAt)latestByBookSelection.set(key,[q]);
    else if(q.observedAt===previous[0].observedAt)previous.push(q);
   }
-  const current=[];
+  const current=[],withheld=[];
   for(const [,latest] of [...latestByBookSelection].sort(([a],[b])=>a.localeCompare(b))){
    const representative=[...latest].sort(provenanceOrder)[0];
    // An old favorable price cannot replace a newer observation. If equally
@@ -66,9 +66,26 @@ export function scanArbitrage(quotes,{now=Date.now(),maxAgeMs=1200000,maxMarkets
      currency:representative.currency,venueType:representative.venueType,side:representative.side,
      bookmaker:bookIdentity(representative),selection:representative.selection,
      observedAt:representative.observedAt,reason:'CONFLICTING_LATEST_BOOKMAKER_QUOTES'});
+    if(includeOddsScreen)withheld.push(representative);
     continue;
    }
    current.push(representative);
+  }
+  if(includeOddsScreen&&group[0].venueType==='SPORTSBOOK'&&group[0].side==='BACK'){
+   const first=group[0];
+   for(const selection of required){
+    const cells=[...current.filter(q=>q.selection===selection).map(q=>({bookKey:bookIdentity(q),bookmaker:q.bookmaker,
+      odds:q.observedAt>now?null:q.odds,observedAt:q.observedAt,providerId:q.providerId,upstreamId:q.upstreamId,
+      status:q.observedAt>now?'FUTURE_TIMESTAMP_WITHHELD':'ARCHIVED_PRICE'})),
+     ...withheld.filter(q=>q.selection===selection).map(q=>({bookKey:bookIdentity(q),bookmaker:q.bookmaker,
+      odds:null,observedAt:q.observedAt,providerId:null,upstreamId:null,status:'CONFLICT_WITHHELD'}))]
+     .sort((a,b)=>a.bookKey.localeCompare(b.bookKey));
+    if(!cells.length)continue;
+    oddsRows.push({key:JSON.stringify([groupKey,selection]),eventId:first.eventId,marketKey:first.marketKey,
+     marketIdentity:first.marketIdentity,settlementKey:first.settlementKey,sport:first.sport??null,currency:first.currency,
+     lineKey:first.lineKey??null,periodKey:first.periodKey??null,playerId:first.playerId??null,statKey:first.statKey??null,
+     selection,outcomes:required,cells});
+   }
   }
   const top=[];
   for(const selection of required){
@@ -100,7 +117,10 @@ export function scanArbitrage(quotes,{now=Date.now(),maxAgeMs=1200000,maxMarkets
    notes:['Not executable verification: limits, suspensions, slippage, fees, liquidity, stake rounding and settlement differences require venue-specific checks.']};
   if(inverseSum>=1)lowHold.push(comparison);else opportunities.push(comparison);
  }
- return {mode:'SOURCE_QUOTE_ANALYSIS_ONLY',evaluatedGroups:groups.size,opportunities:opportunities.sort((a,b)=>b.theoreticalRoiPct-a.theoreticalRoiPct),lowHold:lowHold.sort((a,b)=>b.theoreticalRoiPct-a.theoreticalRoiPct),blocked,rejectedCount:rejected.length,externalRequests:0,ordersPlaced:0};
+ return {mode:'SOURCE_QUOTE_ANALYSIS_ONLY',evaluatedGroups:groups.size,opportunities:opportunities.sort((a,b)=>b.theoreticalRoiPct-a.theoreticalRoiPct),lowHold:lowHold.sort((a,b)=>b.theoreticalRoiPct-a.theoreticalRoiPct),blocked,rejectedCount:rejected.length,
+  ...(includeOddsScreen?{oddsScreen:{mode:'ARCHIVED_BOOK_COMPARISON',asOfMs:now,
+   rows:oddsRows,groupLimitReached:groups.size>maxMarkets,inputLimitReached:quotes.length>10000,
+   exhaustiveCoverage:false,executable:false,externalRequests:0}}:{}),externalRequests:0,ordersPlaced:0};
 }
 
 /** Screen for EV only when independent model probability and target bookmaker quote both exist. */
