@@ -22,7 +22,8 @@ export async function d1ProviderArchiveReview(request:Request,env:Env){
     WHERE source_type='ODDS' ORDER BY source_id LIMIT 201`).bind().all<Registry>(),
    db.prepare(`SELECT source_id,upstream_id,source_event_id,sport,league,home_team,away_team,start_time,
     market_key,selection_key,bookmaker,american_odds,source_observed_at,ingested_at,raw_json,payload_sha256
-    FROM sports_market_snapshots WHERE ingested_at>=? AND ingested_at<=?
+    FROM sports_market_snapshots WHERE source_id IN (SELECT source_id FROM intelligence_sources WHERE source_type='ODDS')
+    AND ingested_at>=? AND ingested_at<=?
     ORDER BY ingested_at DESC,snapshot_id DESC LIMIT 1001`)
     .bind(new Date(now-1200000).toISOString(),new Date(now+30000).toISOString()).all<Row>()
   ]);
