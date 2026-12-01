@@ -1,0 +1,13 @@
+export type BehaviorScope={venue:'kalshi'|'polymarket_us'|'polymarket_global';marketId:string;outcomeId:string};
+export type BehaviorSourceTime={source:string;observedAt:string;receivedAt:string};
+export type BehaviorMapping=BehaviorScope&BehaviorSourceTime&{fixtureId:string;sport:string;reviewed:boolean;settlementReviewed:boolean};
+export type BehaviorTrade=BehaviorScope&BehaviorSourceTime&{tradeId:string;directPrint:boolean;price:number|string;quantity:number|string;side:'BUY'|'SELL'};
+export type BehaviorBook=BehaviorScope&BehaviorSourceTime&{directBook:boolean;bid:number|string;ask:number|string;bidDepth:number|string;askDepth:number|string};
+export type BehaviorGameEvent=BehaviorSourceTime&{fixtureId:string;sport:string;eventId:string;kind:string;directGameEvent:boolean};
+export type BehaviorPublicCohort=BehaviorScope&BehaviorSourceTime&{tradeId:string;publicActivity:boolean;exactTradeLink:boolean;cohortMethod:'PREDECLARED_PUBLIC_PERFORMANCE_COHORT';cohortQualifiedAt:string;qualificationReceivedAt:string};
+export type BehaviorInput={scope:BehaviorScope;mapping?:BehaviorMapping;trades?:ReadonlyArray<BehaviorTrade>;books?:ReadonlyArray<BehaviorBook>;events?:ReadonlyArray<BehaviorGameEvent>;publicCohort?:ReadonlyArray<BehaviorPublicCohort>;approvedSources:Record<'mapping'|'trades'|'books'|'events'|'publicCohort',ReadonlyArray<string>>;asOfMs:number;lookbackMs?:number};
+export type BehaviorFlow={trades:number;contracts:number;notional:number;buyContracts:number;sellContracts:number;netContracts:number};
+export type BehaviorCoverage={tradePrints:number;publicLinkedPrints:number;unattributedPrints:number;bookSnapshots:number;gameEvents:number;excludedTradeRows:number;conflictingTradeIds:number;conflictingBookTimes:number;conflictingGameEventIds:number};
+export type BehaviorBookMovement={from:string;to:string;bidChange:number;askChange:number;spread:number;spreadChange:number;bidDepthChange:number;askDepthChange:number;depthImbalance:number;snapshots:number};
+export type BehaviorEvidence={scope:BehaviorScope;asOf:string;lookbackMs:number;executable:false;profitabilityCertified:false;fillVerified:false;identityInferenceUsed:false;causalityCertified:false;status:'MAPPING_REQUIRED'|'ALIGNED_REFERENCE_FEATURES'|'PARTIAL_REFERENCE_FEATURES';fixture:{sport:string;fixtureId:string}|null;coverage:BehaviorCoverage|null;marketFlow:BehaviorFlow;publicCohortFlow:BehaviorFlow;unattributedFlow:BehaviorFlow;bookMovement:BehaviorBookMovement|null;gameEvents:Array<{kind:string;observedAt:string;receivedAt:string}>};
+export function buildMarketBehaviorEvidence(input:BehaviorInput):BehaviorEvidence;
