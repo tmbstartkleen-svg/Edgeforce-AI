@@ -22,3 +22,17 @@ test('dashboard UI has distinct panels, responsive styles, and no token persiste
  assert.doesNotMatch(ui,/localStorage|sessionStorage|document\.cookie/);
  assert.match(ui,/setInterval/);
 });
+
+test('sportsbook trading workspace is default and consumes archived review rather than synthetic odds',()=>{
+ const panel=read('src/components/SportsbookTradingWorkspace.tsx');
+ const css=read('src/components/sportsbook-trading-workspace.css');
+ assert.match(ui,/'paper-scalp'>\('opportunities'\)/);
+ assert.match(ui,/<SportsbookTradingWorkspace arbs=\{opportunityData\?\.opportunities\?\.opportunities/);
+ assert.match(panel,/Arbs Only/);assert.match(panel,/Low Hold/);
+ assert.match(panel,/planSportsbookSlip/);assert.match(panel,/summarizeManualPlacements/);
+ assert.match(panel,/No certified bet-slip deep links/);
+ assert.match(panel,/Only enter a wager you have already placed independently/);
+ assert.doesNotMatch(panel,/fetch\(|localStorage|sessionStorage/);
+ assert.match(css,/\.eftrade-workspace\{display:grid/);
+ assert.match(css,/\.eftrade-slip\{[^}]*position:sticky/);
+});
