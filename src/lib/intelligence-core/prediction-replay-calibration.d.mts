@@ -1,0 +1,7 @@
+import type {ReplayPolicy,WarehouseReplayScope,WarehouseReplayWindow,WarehouseReplayRead,WarehouseReplayBatch} from './prediction-dip-replay.mjs';
+export type CalibrationSample={scopes:ReadonlyArray<WarehouseReplayScope>;window:WarehouseReplayWindow};
+export type CalibrationCandidate={id:string;policy:ReplayPolicy};
+export type CalibrationPlan={training:CalibrationSample;evaluation:CalibrationSample;candidates:ReadonlyArray<CalibrationCandidate>;minCompleted?:number;minCoverage?:number};
+export type CalibrationGrade={eligible:boolean;coverage:number;reasons:string[]};
+export type CalibrationResult={mode:'CHRONOLOGICAL_DISJOINT_MARKET_HOLDOUT';criteria:{minCompleted:number;minCoverage:number};trainingWindow:WarehouseReplayWindow;evaluationWindow:WarehouseReplayWindow;executable:false;fillVerified:false;feeVerified:false;portfolioReturnCertified:false;outOfSampleCertified:false;livePolicyChanged:false;status:'NO_QUALIFYING_TRAINING_POLICY'|'TRAINING_SAMPLE_CHANGED'|'HOLDOUT_INCONCLUSIVE'|'POSITIVE_REFERENCE_HOLDOUT'|'NONPOSITIVE_REFERENCE_HOLDOUT';training:Array<CalibrationCandidate&CalibrationGrade&{report:WarehouseReplayBatch}>;selected:CalibrationCandidate|null;evaluation:(CalibrationGrade&{report:WarehouseReplayBatch})|null};
+export function evaluateReplayCalibration(plan:CalibrationPlan,load:(scope:WarehouseReplayScope,policy:ReplayPolicy,window:WarehouseReplayWindow)=>Promise<WarehouseReplayRead>,now?:number):Promise<CalibrationResult>;
