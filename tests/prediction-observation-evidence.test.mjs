@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';
-import {observedProbability,observedIdentity,observedTimestamp,referenceBook,explicitBinaryPrices,dedupeReferenceContracts,observedTradeTimestamp,observedTradeSize,observedKalshiPrice} from '../src/lib/intelligence-core/prediction-observation-evidence.mjs';
+import {observedProbability,observedIdentity,observedTimestamp,referenceBook,explicitBinaryPrices,dedupeReferenceContracts,observedTradeTimestamp,observedTradeSize,observedKalshiPrice,binaryTradeEvidence,observedYesTradePrice} from '../src/lib/intelligence-core/prediction-observation-evidence.mjs';
 test('rejects missing, coerced and out-of-range price observations',()=>{
  for(const x of [null,undefined,'',false,true,NaN,Infinity,-.1,1.1,50,'50','not a price'])assert.equal(observedProbability(x),undefined);
  assert.equal(observedProbability('0.45'),.45);assert.equal(observedProbability(0),0);assert.equal(observedProbability(1),1);
@@ -91,4 +91,33 @@ test('prediction tape uses upstream evidence rather than fallback prices or coll
  assert.match(flow,/observedTradeTimestamp\(row\.timestamp/);
  assert.doesNotMatch(flow,/parseUnixOrIso|parseDollarProbability|asNum\(row\.price/);
  assert.equal((flow.match(/ts>now/g)||[]).length,2);
+});
+
+test('binary outcome prices remain independent of the buy or sell side',()=>{
+ for(const [outcome,side,expectedYes,expectedDirection,expectedFlow] of [
+  ['YES','BUY',.25,'YES',2.5],
+  ['YES','SELL',.25,'NO',-2.5],
+  ['NO','BUY',.75,'NO',-2.5],
+  ['NO','SELL',.75,'YES',2.5]
+ ]){
+  const r=binaryTradeEvidence(outcome,side,.25,10);
+  assert.equal(r.yesPrice,expectedYes);
+  assert.equal(r.direction,expectedDirection);
+  assert.equal(r.signedYesFlow,expectedFlow);
+  assert.equal(observedYesTradePrice(outcome,.25),expectedYes);
+ }
+ assert.equal(observedYesTradePrice('YES',0),0);
+ assert.equal(observedYesTradePrice('NO',0),1);
+ assert.equal(observedYesTradePrice('Team A',.25),undefined);
+ assert.equal(binaryTradeEvidence('Team A','BUY',.25,10),undefined);
+ assert.equal(binaryTradeEvidence('YES','UNKNOWN',.25,10),undefined);
+ assert.equal(binaryTradeEvidence('YES','BUY',null,10),undefined);
+});
+test('momentum uses explicit outcome rather than directional flow',()=>{
+ const flow=readFileSync(new URL('../src/lib/predictionFlow.ts',import.meta.url),'utf8');
+ assert.match(flow,/binaryTradeEvidence\(outcome,side,price,size\)/);
+ assert.match(flow,/observedYesTradePrice\(first\.outcome,first\.price\)/);
+ assert.match(flow,/observedYesTradePrice\(last\.outcome,last\.price\)/);
+ assert.match(flow,/if\(ordered\.length<2\)continue/);
+ assert.doesNotMatch(flow,/yesEquivalentPrice/);
 });
