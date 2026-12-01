@@ -9,3 +9,6 @@ export function observedTradeSize(value:unknown):number|undefined;
 export function observedKalshiPrice(dollars:unknown,cents:unknown):number|undefined;
 export function binaryTradeEvidence(outcome:unknown,side:unknown,price:unknown,size:unknown):{outcome:'YES'|'NO';side:'BUY'|'SELL';direction:'YES'|'NO';yesPrice:number;signedYesFlow:number}|undefined;
 export function observedYesTradePrice(outcome:unknown,price:unknown):number|undefined;
+export type ObservedDip={peakAt:string;peakPrice:number;troughAt:string;troughPrice:number;drawdown:number;postTroughHigh:number;recoveredFraction:number};
+export type ObservedDipPath={status:'OBSERVED_REFERENCE_PATH'|'INSUFFICIENT_CONTIGUOUS_OBSERVATIONS';samples:number;segments:number;excluded:number;ambiguousTimes:number;gapBreaks:number;maxGapMs:number;yesDip:ObservedDip|null;impliedNoDip:ObservedDip|null;executable:false};
+export function summarizeObservedDipPath(trades:ReadonlyArray<{outcome?:string;price:number;timestamp:string}>,now?:number,maxGapMs?:number):ObservedDipPath;
