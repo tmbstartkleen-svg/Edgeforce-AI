@@ -85,7 +85,7 @@ export async function d1SportsbookOpportunityReview(request:Request,env:Env):Pro
       ORDER BY created_at DESC,id DESC LIMIT 1000`).bind().all<Calibration>()
   ]);
   const verified=normalizeD1OpportunityQuotes(stored.results||[],sources.results||[],now);
-  const opportunities=scanArbitrage(verified.quotes,{now,maxAgeMs:20*60000,bankroll:100});
+  const opportunities=scanArbitrage(verified.quotes,{now,maxAgeMs:20*60000,bankroll:100,includeLowHold:true});
   const movement=lineMovementSeries(verified.quotes,{now,maxAgeMs:20*60000,maxRows:1000});
   const noVig=matchedNoVig(verified.quotes,{now,maxAgeMs:20*60000});
   const modelEdgeReview=reviewD1ModelEdges(verified.quotes,models.results||[],calibration.results||[],{now,targetBook:'DraftKings'});
