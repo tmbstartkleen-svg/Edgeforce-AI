@@ -1,7 +1,7 @@
 import {fetchWithFailover} from './providers/failover';
 import {fetchPublicKalshi} from './providers/kalshi';
 import {fetchPublicPolymarket} from './providers/polymarket';
-import {observedProbability,observedIdentity,observedTimestamp,referenceBook} from './intelligence-core/prediction-observation-evidence.mjs';
+import {observedProbability,observedIdentity,observedTimestamp,referenceBook,dedupeReferenceContracts} from './intelligence-core/prediction-observation-evidence.mjs';
 
 export type PredictionVenueType='PREDICTION_PROVIDER'|'PREDICTION_EXCHANGE';
 
@@ -79,22 +79,6 @@ export function normalizePredictionMarkets(payload:unknown,source='prediction-pr
   });
 }
 
-function dedupeContracts(rows:PredictionContract[]){
- const map=new Map<string,PredictionContract>();
- for(const row of rows){
-  const key=JSON.stringify([row.source.trim().toLowerCase(),row.id]);
-  const prior=map.get(key);
-  if(!prior){
-   map.set(key,row);
-   continue;
-  }
-  const priorDepth=(prior.volume??0)+(prior.liquidity??0);
-  const nextDepth=(row.volume??0)+(row.liquidity??0);
-  if(nextDepth>priorDepth)map.set(key,row);
- }
- return [...map.values()];
-}
-
 export async function fetchPredictionMarkets(options?:{maxContracts?:number}){
   const [configured,kalshi,polymarket]=await Promise.all([
     fetchWithFailover('PREDICTION_MARKETS'),
@@ -107,7 +91,7 @@ export async function fetchPredictionMarkets(options?:{maxContracts?:number}){
    ?normalizePredictionMarkets(configured.data,configuredSource)
    :[];
 
-  const contracts=dedupeContracts([
+  const {contracts,withheldGroups}=dedupeReferenceContracts<PredictionContract>([
    ...configuredContracts,
    ...(kalshi.ok?kalshi.contracts:[]),
    ...(polymarket.ok?polymarket.contracts:[])
@@ -144,6 +128,7 @@ export async function fetchPredictionMarkets(options?:{maxContracts?:number}){
   const warnings=sources
    .filter(x=>!x.ok)
    .map(x=>`${x.source}: ${x.error||'feed unavailable'}`);
+  if(withheldGroups)warnings.push(`${withheldGroups} prediction-market identity groups withheld: conflicting or future-dated evidence`);
   if(configured.ok&&!configuredContracts.length)warnings.push(`${configuredSource}: no valid identified binary observations with explicit 0–1 Yes and No prices`);
 
   return {
