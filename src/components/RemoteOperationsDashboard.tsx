@@ -9,6 +9,7 @@ import PaperScalpReview from './PaperScalpReview';
 import SportsbookTradingWorkspace from './SportsbookTradingWorkspace';
 import ArchivedOddsScreen from './ArchivedOddsScreen';
 import PortfolioReview from './PortfolioReview';
+import InGameReview from './InGameReview';
 import type {ArchivedOddsScreen as ArchivedOddsReport} from '@/lib/intelligence-core/market-opportunity-engine.mjs';
 import type {SlipMarket} from '@/lib/intelligence-core/sportsbook-slip.mjs';
 type Summary={total:number;recent:number;draftKingsRecent:number;independentProvidersRecent:number;mostRecentAt?:string|null};
@@ -34,7 +35,7 @@ export default function RemoteOperationsDashboard(){
  const [token,setToken]=useState('');const [snapshot,setSnapshot]=useState<Snapshot|null>(null);
  const [error,setError]=useState('');const [loading,setLoading]=useState(false);
  const [opportunityData,setOpportunityData]=useState<OpportunityReview|null>(null);const [opportunityError,setOpportunityError]=useState('');const [opportunityLoading,setOpportunityLoading]=useState(false);
- const [sport,setSport]=useState('ALL');const [view,setView]=useState<'overview'|'markets'|'agents'|'opportunities'|'prediction-arbs'|'odds-screen'|'paper-scalp'|'portfolio'>('opportunities');
+ const [sport,setSport]=useState('ALL');const [view,setView]=useState<'overview'|'markets'|'agents'|'opportunities'|'prediction-arbs'|'odds-screen'|'paper-scalp'|'in-game'|'portfolio'>('opportunities');
  const dashboardRequests=useRef(createOperationsRequestScope());
  const opportunityRequests=useRef(createOperationsRequestScope());
  const [autoRefresh,setAutoRefresh]=useState(false);
@@ -81,7 +82,7 @@ export default function RemoteOperationsDashboard(){
  return <div className="efops-app">
   <aside className="efops-side" aria-label="Operations navigation"><div className="efops-brand"><strong>EDGEFORCE</strong><span>INTELLIGENCE OPERATIONS</span></div>
    <div className="efops-side-caption">WORKSPACE</div>
-   {(['overview','markets','opportunities','odds-screen','portfolio','prediction-arbs','paper-scalp','agents'] as const).map(tab=><button key={tab} aria-current={view===tab?'page':undefined} className={view===tab?'efops-tab active':'efops-tab'} onClick={()=>{setView(tab);if((tab==='opportunities'||tab==='odds-screen')&&snapshot&&token.trim())void loadOpportunities()}}>{tab==='overview'?'▣  Command Center':tab==='markets'?'≡  Sportsbook Coverage':tab==='opportunities'?'◇  Arbitrage Finder / Opportunity Review':tab==='odds-screen'?'▥  Odds Screen':tab==='portfolio'?'▤  Portfolio EV':tab==='prediction-arbs'?'↔  Kalshi / Polymarket':tab==='paper-scalp'?'◈  Paper Scalping':'◈  Agent Monitoring'}</button>)}
+   {(['overview','markets','opportunities','odds-screen','in-game','portfolio','prediction-arbs','paper-scalp','agents'] as const).map(tab=><button key={tab} aria-current={view===tab?'page':undefined} className={view===tab?'efops-tab active':'efops-tab'} onClick={()=>{setView(tab);if((tab==='opportunities'||tab==='odds-screen')&&snapshot&&token.trim())void loadOpportunities()}}>{tab==='overview'?'▣  Command Center':tab==='markets'?'≡  Sportsbook Coverage':tab==='opportunities'?'◇  Arbitrage Finder / Opportunity Review':tab==='odds-screen'?'▥  Odds Screen':tab==='in-game'?'◉  In-Game Monitor':tab==='portfolio'?'▤  Portfolio EV':tab==='prediction-arbs'?'↔  Kalshi / Polymarket':tab==='paper-scalp'?'◈  Paper Scalping':'◈  Agent Monitoring'}</button>)}
    <div className="efops-side-caption">OTHER TOOLS</div>
    <Link className="efops-link" href="/">↗ EdgeForce Dashboard</Link>
    <Link className="efops-link" href="/network">↗ Agent Command Network</Link>
@@ -135,6 +136,7 @@ export default function RemoteOperationsDashboard(){
      </div></>}
     </div></>}
     {view==='odds-screen'&&<>{opportunityError&&<p className="efops-error" role="alert">{opportunityError}</p>}<ArchivedOddsScreen report={opportunityData?.opportunities?.oddsScreen} limits={opportunityData?.archiveReadLimits} loading={opportunityLoading} onRefresh={loadOpportunities}/></>}
+    {view==='in-game'&&<InGameReview operatorToken={token}/>}
     {view==='portfolio'&&<PortfolioReview operatorToken={token}/>}
     {view==='prediction-arbs'&&<PredictionArbitrageStudio operatorToken={token}/>}
      {view==='paper-scalp'&&<PaperScalpReview operatorToken={token}/>}
