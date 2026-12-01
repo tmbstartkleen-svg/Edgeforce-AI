@@ -1,0 +1,14 @@
+export type SlipLeg={selection:string;bookmaker:string;odds:number;observedAt:number;upstreamId?:string;stake?:number};
+export type SlipMarket={eventId:string;marketKey:string;marketIdentity:string;settlementKey:string;sport?:string|null;eventStartTime?:number|null;
+ currency:string;venueType:string;outcomes:string[];lineKey?:string|null;periodKey?:string|null;playerId?:string|null;statKey?:string|null;
+ theoreticalRoiPct:number;impliedProbabilitySum:number;status:string;blockers?:string[];stakes:SlipLeg[]};
+export type PlannedSlip={legs:Array<SlipLeg&{stakeCents:number;payoutCents:number}>;totalCents:number;minimumPayoutCents:number;minimumNetCents:number;minimumRoiPct:number;impliedProbabilitySum:number;preCostOnly:true;executable:false;ordersPlaced:0};
+export type ManualPlacement={selection:string;bookmaker:string;odds:number;stakeCents:number;confirmedByUser:true};
+export type ManualSummary={recordedLegs:number;requiredLegs:number;totalCents:number;outcomes:Array<{selection:string;payoutCents:number;netCents:number;recorded:boolean}>;minimumNetCents:number;fullyReported:boolean;receiptVerified:false;settlementVerified:false;preCostOnly:true;ordersPlaced:0};
+export function parseStakeCents(input:string):number|null;
+export function parseAmericanOdds(input:string):number|null;
+export function validateSlipMarket(m:unknown):m is SlipMarket;
+export function slipMarketKey(m:unknown):string|null;
+export function slipQuoteKey(m:unknown):string|null;
+export function planSportsbookSlip(m:SlipMarket,totalCents:number):PlannedSlip|null;
+export function summarizeManualPlacements(m:SlipMarket,records:ReadonlyArray<ManualPlacement>):ManualSummary|null;
