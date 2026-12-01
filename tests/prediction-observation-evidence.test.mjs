@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';
-import {observedProbability,observedIdentity,observedTimestamp,referenceBook,explicitBinaryPrices,dedupeReferenceContracts} from '../src/lib/intelligence-core/prediction-observation-evidence.mjs';
+import {observedProbability,observedIdentity,observedTimestamp,referenceBook,explicitBinaryPrices,dedupeReferenceContracts,observedTradeTimestamp,observedTradeSize,observedKalshiPrice} from '../src/lib/intelligence-core/prediction-observation-evidence.mjs';
 test('rejects missing, coerced and out-of-range price observations',()=>{
  for(const x of [null,undefined,'',false,true,NaN,Infinity,-.1,1.1,50,'50','not a price'])assert.equal(observedProbability(x),undefined);
  assert.equal(observedProbability('0.45'),.45);assert.equal(observedProbability(0),0);assert.equal(observedProbability(1),1);
@@ -60,4 +60,35 @@ test('newest dated observation wins; same-time conflicts and future timestamps f
  assert.equal(dedupeReferenceContracts([next,{...next,yesProbability:.8}],duplicateClock).withheldGroups,1);
  assert.equal(dedupeReferenceContracts([old,{...next,sourceObservedAt:undefined}],duplicateClock).withheldGroups,1);
  assert.equal(dedupeReferenceContracts([{...next,sourceObservedAt:'2026-11-29T12:06:00Z'}],duplicateClock).withheldGroups,1);
+});
+
+test('trade observations require valid upstream time and do not invent a recent timestamp',()=>{
+ const now=Date.parse('2026-11-29T12:05:00Z');
+ for(const value of [null,undefined,'',false,'not-a-date','2026-11-29T12:04:00','2026-02-29T00:00:00Z','2026-11-29T12:06:00Z',Infinity,0,-1,1e30]){
+  assert.equal(observedTradeTimestamp(value,now),undefined);
+ }
+ const expected='2026-11-29T12:04:00.000Z',ms=Date.parse(expected);
+ for(const value of [expected,ms,ms/1000,String(ms/1000)]){
+  assert.equal(observedTradeTimestamp(value,now),expected);
+ }
+});
+test('trade size and price evidence never coerces missing values or ambiguous units',()=>{
+ for(const value of [null,undefined,'',false,true,0,-1,Infinity,'Infinity','not-a-size'])assert.equal(observedTradeSize(value),undefined);
+ assert.equal(observedTradeSize('2.5'),2.5);
+ assert.equal(observedKalshiPrice(undefined,1),.01);
+ assert.equal(observedKalshiPrice('1.00',undefined),1);
+ assert.equal(observedKalshiPrice('0.01',50),.01);
+ assert.equal(observedKalshiPrice('invalid',50),undefined);
+ assert.equal(observedKalshiPrice(undefined,1.5),undefined);
+ assert.equal(observedKalshiPrice(undefined,101),undefined);
+ assert.equal(observedKalshiPrice(undefined,true),undefined);
+});
+test('prediction tape uses upstream evidence rather than fallback prices or collection timestamps',()=>{
+ const flow=readFileSync(new URL('../src/lib/predictionFlow.ts',import.meta.url),'utf8');
+ assert.match(flow,/observedKalshiPrice\(row\.yes_price_dollars/);
+ assert.match(flow,/observedProbability\(row\.price\)/);
+ assert.match(flow,/observedTradeSize\(row\.size\)/);
+ assert.match(flow,/observedTradeTimestamp\(row\.timestamp/);
+ assert.doesNotMatch(flow,/parseUnixOrIso|parseDollarProbability|asNum\(row\.price/);
+ assert.equal((flow.match(/ts>now/g)||[]).length,2);
 });
