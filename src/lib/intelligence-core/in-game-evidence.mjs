@@ -114,8 +114,15 @@ export function reviewArchivedPriceMovement(quotes,{now=Date.now(),maxRows=500}=
   const ordered=[...times.entries()].sort((a,b)=>a[0]-b[0]);
   if(ordered.length<2)continue;
   const q=group[0],first=ordered[0],last=ordered[ordered.length-1],opening=[...first[1]][0],latest=[...last[1]][0];
+  const fixtures=group.map(row=>{
+   const p=row.fixtureEvidence,start=time(p?.startAt);
+   if(!p||![p.league,p.home,p.away].every(validId)||p.home===p.away||start===null||
+    !Number.isSafeInteger(row.eventStartTime)||row.eventStartTime!==start)return null;
+   return {league:p.league,home:p.home,away:p.away,startAt:new Date(start).toISOString()};
+  });
+  const fixtureEvidence=fixtures.every(Boolean)&&new Set(fixtures.map(x=>JSON.stringify(x))).size===1?fixtures[0]:null;
   series.push({key,eventId:q.eventId,marketKey:q.marketKey,settlementKey:q.settlementKey,sport:q.sport??null,
-   currency:q.currency,selection:q.selection,bookmaker:q.bookmaker,providerId:q.providerId,upstreamId:q.upstreamId,
+   currency:q.currency,selection:q.selection,bookmaker:q.bookmaker,providerId:q.providerId,upstreamId:q.upstreamId,fixtureEvidence,
    lineKey:q.lineKey??null,periodKey:q.periodKey??null,playerId:q.playerId??null,statKey:q.statKey??null,
    observations:ordered.length,firstObservedAt:new Date(first[0]).toISOString(),lastObservedAt:new Date(last[0]).toISOString(),
    firstOdds:opening,latestOdds:latest,movementPp:100*(implied(latest)-implied(opening)),gameStateJoined:false});
