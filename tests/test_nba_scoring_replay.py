@@ -1,0 +1,48 @@
+import datetime as dt
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
+import nba_scoring_replay as r
+
+D=dt.date(2026,11,1)
+def row(g,p,d,q1=6,q2=2,q3=2,q4=2,ot=0):
+    bins=[q1,0,0,0,q2,0,0,0,q3,0,0,0,q4,0,0,0,ot]
+    return {"game_id":g,"player_id":p,"game_date":d.isoformat(),"metrics":{"points":{"bins":bins,"total":sum(bins)}}}
+class ReplayTests(unittest.TestCase):
+    def run_small(self,rows,before=D+dt.timedelta(days=10)):
+        with patch.object(r,"MIN_PLAYER",1),patch.object(r,"MIN_POPULATION",1):
+            return r.replay(rows,before)
+    def test_prior_date_only_and_same_cohort(self):
+        rows=[row(1,1,D),row(1,2,D,q1=0),row(2,1,D+dt.timedelta(days=1)),row(2,2,D+dt.timedelta(days=1),q1=0)]
+        out=self.run_small(rows);q=out["targets"]["q1_points_gt_5_5"]
+        self.assertEqual(q["evaluations"],2);self.assertEqual(q["excluded"],{"POPULATION_WARMUP":2})
+        self.assertAlmostEqual(q["scores"]["population"]["brier"],.25)
+        self.assertAlmostEqual(q["scores"]["personal_smoothed"]["brier"],1/9)
+        self.assertEqual(q["observed_rate"],.5)
+        self.assertEqual(out,self.run_small(list(reversed(rows))))
+        self.assertFalse(out["model_authorized"]);self.assertFalse(out["point_in_time_certified"])
+    def test_same_day_rows_never_train_each_other_and_future_excluded(self):
+        rows=[row(1,1,D),row(2,1,D,q1=0),row(3,1,D+dt.timedelta(days=1))]
+        out=self.run_small(rows,D+dt.timedelta(days=1))
+        q=out["targets"]["q1_points_gt_5_5"]
+        self.assertEqual(q["evaluations"],0);self.assertEqual(q["excluded"],{"POPULATION_WARMUP":2})
+        self.assertIsNone(q["scores"]["population"]["brier"])
+        self.assertEqual(out["date_excluded_rows"],1)
+    def test_overtime_in_full_game_only_and_zero_period_observed(self):
+        rows=[row(1,1,D,q1=0,q2=0,q3=0,q4=0),row(2,1,D+dt.timedelta(days=1),q1=0,q2=0,q3=0,q4=0,ot=15)]
+        t=self.run_small(rows)["targets"]
+        self.assertEqual(t["full_points_gt_14_5"]["observed_rate"],1)
+        self.assertEqual(t["q4_points_gt_5_5"]["observed_rate"],0)
+    def test_invalid_rows_and_duplicate_identity_rejected(self):
+        a=row(1,1,D)
+        with self.assertRaisesRegex(ValueError,"IDENTITY"):self.run_small([a,a])
+        with self.assertRaisesRegex(ValueError,"IDENTITY"):self.run_small([a,row(1,2,D+dt.timedelta(days=1))])
+        a["metrics"]["points"]["total"]+=1
+        with self.assertRaisesRegex(ValueError,"POINTS"):self.run_small([a])
+    def test_player_warmup_distinct_from_population(self):
+        rows=[row(1,1,D),row(2,2,D+dt.timedelta(days=1))]
+        q=self.run_small(rows)["targets"]["q1_points_gt_5_5"]
+        self.assertEqual(q["excluded"],{"PLAYER_WARMUP":1,"POPULATION_WARMUP":1})
+if __name__=="__main__":unittest.main()
