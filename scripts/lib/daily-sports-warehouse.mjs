@@ -71,6 +71,14 @@ function score(v){
  if(typeof v==='string'&&/^\d{1,4}$/.test(v))return Number(v);
  return Number.isInteger(v)&&v>=0&&v<=9999?v:null;
 }
+// ESPN soccer full time is a distinct terminal state. Do not infer regulation
+// results for extra-time, shootout, abandoned or other unknown status names.
+function finalName(type,feed){
+ return type?.name==='STATUS_FINAL'||(feed.path.startsWith('soccer/')&&type?.name==='STATUS_FULL_TIME');
+}
+function verifiedFinal(type,feed){
+ return type?.completed===true&&finalName(type,feed)&&(type.name!=='STATUS_FULL_TIME'||type.state==='post');
+}
 export function normalizeEvent(raw,feed,day,now){
  if(!id(raw?.id)||typeof raw.date!=='string'||!Number.isFinite(Date.parse(raw.date)))return null;
  const teams=raw.competitions?.[0]?.competitors;
@@ -79,11 +87,11 @@ export function normalizeEvent(raw,feed,day,now){
  if(!h||!a||!id(h.team?.id)||!id(a.team?.id)||h.team.id===a.team.id||!txt(h.team.displayName)||!txt(a.team.displayName))return null;
  const t=raw.status?.type??raw.competitions?.[0]?.status?.type;
  if(!t||typeof t.name!=='string')return null;
- const completed=t.completed===true&&t.name==='STATUS_FINAL'&&score(h.score)!==null&&score(a.score)!==null;
+ const completed=verifiedFinal(t,feed)&&score(h.score)!==null&&score(a.score)!==null;
  const start=new Date(raw.date).toISOString();
  const team=x=>({id:'espn:'+feed.id+':team:'+x.team.id,name:txt(x.team.displayName),score:completed||t.state==='in'?score(x.score):null});
  return {eventId:'espn:'+feed.id+':event:'+raw.id,sourceEventId:raw.id,league:feed.id,
-  gameDate:easternDay(new Date(start)),start,status:completed?'STATUS_FINAL':t.name==='STATUS_FINAL'?'FINAL_UNVERIFIED':t.name,
+  gameDate:easternDay(new Date(start)),start,status:completed?'STATUS_FINAL':finalName(t,feed)?'FINAL_UNVERIFIED':t.name,
   completed,home:team(h),away:team(a),source:feed.scoreSource,sourceUrl:scoreboardUrl(feed,day),observedAt:now};
 }
 const key=v=>String(v??'').toLowerCase().replace(/[^a-z0-9]+/g,'_').replace(/^_+|_+$/g,'').slice(0,80);
@@ -100,7 +108,7 @@ function numeric(v,label){
 export function normalizeBoxScore(raw,event,feed){
  const h=raw?.header,final=h?.competitions?.[0]?.status?.type;
  if(!event.completed||String(h?.id??h?.competitions?.[0]?.id??'')!==event.sourceEventId)return {status:'IDENTITY_UNVERIFIED',players:[]};
- if(final?.completed!==true||final?.name!=='STATUS_FINAL')return {status:'FINAL_UNVERIFIED',players:[]};
+ if(!verifiedFinal(final,feed))return {status:'FINAL_UNVERIFIED',players:[]};
  if(!Array.isArray(raw?.boxscore?.players))return {status:'UNSUPPORTED_BOXSCORE',players:[]};
  const players=new Map();let invalid=0;
  for(const team of raw.boxscore.players){
