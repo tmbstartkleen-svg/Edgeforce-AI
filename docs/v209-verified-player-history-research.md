@@ -1,0 +1,11 @@
+# V209 — Verified player history to Monte research
+
+This release connects the existing EdgeForce empirical Monte research engine to stored NFLverse player-game history on the isolated D1 Worker. It does not switch production predictions, odds, recommendations or execution to these records.
+
+Authenticated GET /api/operations/d1-pilot/player-history-research accepts an explicit provider-scoped NFL player_id, metric, as_of date, retention_days (365 or 730), window (5/10/20/50) and interval (full_game, q1-q4, first_half, second_half, regulation, overtime, or q1_bin1 through q4_bin3). An optional numeric line enables empirical threshold resampling for research only. It never fabricates a player identity, includes same-day/future games, or matches by player name. Credentials stay server-side.
+
+Verified weekly snapshots are required. Timed metrics must join a current matching weekly snapshot and reconcile all 13 bins to the weekly total. This Worker checks stored hash shape and lineage; it does not independently reproduce Python's canonical hash. It keeps missing values distinct from genuine zeroes. Games without valid time evidence are omitted from interval samples. Explicit counts, coverage, date bounds and exact historical threshold counts are reported. Empirical resampling is blocked with fewer than ten recorded samples or under 80% metric coverage of the available recorded window. These chosen thresholds are conservative research gates, not proof of predictive validity.
+
+The existing research engine is called with 10,000 reproducible trials and no minutes scaling. It is not a calibrated model, does not establish a betting edge, and does not adjust for current injuries, lineup or matchup. The existing public player UI and production forecast path are unchanged. The V208 Python descriptive profile reader remains independently available.
+
+Tests exercise actual SQLite joins, missing and stale evidence, same-day exclusion, duplicate protection, request authorization, reproducibility, and read-only SQL. The isolated pilot deployment workflow additionally tests unauthorized access and a real stored player-history read. No new paid infrastructure, deletion, production write binding, or execution permission is introduced.

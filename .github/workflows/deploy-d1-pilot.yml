@@ -5,6 +5,10 @@ on:
     branches: [main]
     paths:
       - 'worker/d1-standalone.ts'
+      - 'worker/d1-pilot-player-history-research.ts'
+      - 'src/lib/playerPropMonteResearch.ts'
+      - 'src/lib/playerPropResearch.ts'
+      - 'tests/d1-pilot-player-history-research.test.mjs'
       - 'worker/d1-pilot.ts'
       - 'worker/d1-gateway.ts'
       - 'worker/d1-observations.ts'
@@ -55,6 +59,7 @@ jobs:
       - name: Typecheck and validate D1 pilot
         run: |
           npm run typecheck
+          node --test tests/d1-pilot-player-history-research.test.mjs
           node --test tests/d1-pilot.test.mjs tests/d1-observations.test.mjs tests/d1-gateway.test.mjs tests/d1-persistence-cert.test.mjs tests/d1-workspaces.test.mjs tests/d1-sports-snapshots.test.mjs tests/d1-sports-ingest.test.mjs tests/d1-verified-sports-coverage.test.mjs tests/d1-score-collector.test.mjs tests/d1-multi-sport-collector.test.mjs tests/d1-score-coverage.test.mjs
       - name: Gate D1 collection activation on stable credentials
         env:
@@ -339,3 +344,24 @@ jobs:
           if ! jq -e '.baselineSchemaComplete==true' /tmp/d1-schema-coverage.json >/dev/null; then
             echo "::warning::Some D1 sports tables are absent on remote pilot; historical migration and cutover remain blocked."
           fi
+
+      - name: Verify authenticated player history route against persisted evidence
+        shell: bash
+        env:
+          WAREHOUSE_D1_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$WAREHOUSE_D1_TOKEN"
+          TODAY=$(TZ=America/New_York date +%F)
+          QUERY='SELECT p.player_id FROM nflverse_player_games p JOIN nflverse_games g ON p.game_id=g.game_id AND p.game_date=g.game_date WHERE g.verification='\''VERIFIED'\'' AND p.game_date < ? AND p.game_date >= date(?, '\''-730 days'\'') AND json_type(p.stats, '\''$.passing_yards'\'') IN ('\''integer'\'','\''real'\'') ORDER BY p.game_date DESC,p.player_id LIMIT 1'
+          BODY=$(jq -nc --arg sql "$QUERY" --arg day "$TODAY" '{sql:$sql,params:[$day,$day]}')
+          PID=$(curl -fsS --max-time 25 -H "Authorization: Bearer $WAREHOUSE_D1_TOKEN" -H 'Content-Type: application/json' --data "$BODY" "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database/a0a52a55-0e2e-42c5-b9c0-a2bc906bb32a/query" | jq -er 'select(.success==true)|.result[0].results[0].player_id')
+          [[ "$PID" =~ ^[0-9]{2}-[0-9]{7}$ ]]
+          URL="https://edgeforce-d1-pilot.tmbstartkleen.workers.dev/api/operations/d1-pilot/player-history-research"
+          CODE=$(curl -sS --max-time 15 -o /tmp/history-denied.json -w '%{http_code}' "$URL")
+          test "$CODE" = "401"
+          jq -e '.reason=="UNAUTHORIZED"' /tmp/history-denied.json >/dev/null
+          CODE=$(curl -sS --max-time 20 --get -H "Authorization: Bearer $D1_PILOT_CRON_SECRET" --data-urlencode "player_id=$PID" --data-urlencode "metric=passing_yards" --data-urlencode "as_of=$TODAY" --data-urlencode "window=20" -o /tmp/player-history.json -w '%{http_code}' "$URL")
+          test "$CODE" = "200"
+          jq -e '.ok==true and .observedGames>0 and .modelAuthorized==false and .forecastAuthorized==false and .simulation==null' /tmp/player-history.json >/dev/null
+          echo 'Verified stored NFL player history read; live forecast authorization remains false.' >> "$GITHUB_STEP_SUMMARY"
