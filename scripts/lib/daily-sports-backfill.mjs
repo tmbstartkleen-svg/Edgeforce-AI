@@ -10,9 +10,17 @@ export function historyReceiptQuery(league,window){
  if(typeof league!=='string'||!/^[a-z0-9-]{1,40}$/.test(league)||!validDay(window.from)||!validDay(window.to)||window.from>window.to||Date.parse(window.to)-Date.parse(window.from)>729*DAY)throw Error('INVALID_HISTORY_QUERY');
  return {sql:"SELECT game_date AS day,MAX(CASE WHEN status='OK' THEN 1 ELSE 0 END) AS ok,MAX(observed_at) AS lastAttempt FROM warehouse_day_receipts WHERE league=? AND game_date>=? AND game_date<=? GROUP BY game_date ORDER BY game_date DESC LIMIT 730",params:[league,window.from,window.to]};
 }
+// Only increase the number of planned partitions when the recent pass leaves
+// ample room under every existing run budget. Actual limits still apply.
+export function historyBatchSize({games,reads,writes,limits,scoreboardsOk,capacityStatus}){
+ if(!limits||![games,reads,writes].every(x=>Number.isSafeInteger(x)&&x>=0)||!['games','reads','writes'].every(k=>Number.isSafeInteger(limits[k])&&limits[k]>0)||typeof scoreboardsOk!=='boolean')throw Error('INVALID_HISTORY_BUDGET');
+ if(capacityStatus!=='OK'||!scoreboardsOk)return 0;
+ if(games>=limits.games||reads>=limits.reads||writes>=limits.writes)return 0;
+ return games<=limits.games/4&&reads<=limits.reads/4&&writes<=limits.writes/4?4:2;
+}
 export function planHistory({today,retentionDays,rows,asOf,maxDays=2}){
  const window=historyWindow(today,retentionDays),now=Date.parse(asOf);
- if(typeof asOf!=='string'||!Number.isFinite(now)||!Array.isArray(rows)||rows.length>retentionDays-3||!Number.isInteger(maxDays)||maxDays<1||maxDays>2)throw Error('INVALID_HISTORY_RECEIPTS');
+ if(typeof asOf!=='string'||!Number.isFinite(now)||!Array.isArray(rows)||rows.length>retentionDays-3||!Number.isInteger(maxDays)||maxDays<1||maxDays>4)throw Error('INVALID_HISTORY_RECEIPTS');
  const receipts=new Map();
  for(const row of rows){
   const last=Date.parse(row?.lastAttempt);
@@ -28,7 +36,7 @@ export function planHistory({today,retentionDays,rows,asOf,maxDays=2}){
  }
  retryDays.sort((a,b)=>a.last-b.last||b.day.localeCompare(a.day));
  // At most one retry when unseen partitions remain, so neither lane starves.
- const retryLimit=newDays.length?Math.max(0,maxDays-1):maxDays;
+ const retryLimit=newDays.length?Math.min(1,maxDays-1):maxDays;
  const retry=retryDays.slice(0,retryLimit).map(x=>x.day);
  const days=[...retry,...newDays.slice(0,maxDays-retry.length)];
  return {window,days,checkedOk:ok,unattempted:newDays.length,retryEligible:retryDays.length,attemptedWithoutOk:receipts.size-ok};

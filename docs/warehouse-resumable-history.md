@@ -7,3 +7,7 @@ A league-date is considered checked if it has an OK collection receipt; successf
 ## Bootstrap coordination
 
 The initial V205 activation has already populated the isolated pilot. Main pushes continue to validate the bootstrap contract, but its credentialed activation job runs only by explicit main-branch workflow dispatch. Routine collector releases and scheduled updates use the daily collector. Both operations retain the shared serialization group; manual recovery should not be dispatched while a daily collection is pending. This avoids routine bootstrap jobs replacing pending daily catch-up jobs in the concurrency queue.
+
+## Adaptive collection rate
+
+The first expanded run (46906363933) processed 484 games with 3,300 reads, 3,032 writes and 80 OK scoreboard receipts. Plan up to four older dates per league only when the current pass reports all OK scoreboard receipts, capacity is OK and games, reads and writes each consume at most one quarter of their existing run limits. Otherwise plan two dates if the current pass remains healthy and under its limits, or skip historical expansion if unhealthy or exhausted. At most one retry per league when new dates remain (unless maxDays is one, when new dates take priority). Stop starting historical partitions after 12 minutes elapsed. Existing hard budgets are unchanged; this is not a guarantee of total capacity or full coverage. No new schedule or sources.
