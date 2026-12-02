@@ -21,6 +21,13 @@ def omit_one_exchange(events, failure, pair):
 
 
 class SingleExchangeOmissionAudit:
+    VERSION = "nba-single-exchange-omission-audit-v1"
+    SCOPE = "ONE_OCCURRENCE_FROM_FIRST_FAILED_TEAM_AND_CLOCK_ONLY"
+    MAX_CANDIDATES = MAX_TEAM_CLOCK_EXCHANGES
+
+    def omission_candidates(self, events, failure):
+        return [(failure.clock, pair) for pair in sorted(set(failure.changes))]
+
     def __init__(self):
         self.counts = Counter(dict.fromkeys((
             "observed_games", "baseline_scoring_consistent_games", "unresolved_games",
@@ -50,14 +57,18 @@ class SingleExchangeOmissionAudit:
         if len(failure.changes) > MAX_TEAM_CLOCK_EXCHANGES:
             self.exclusions["BATCH_LIMIT"] += 1
             return
+        candidates = self.omission_candidates(events, failure)
+        if len(candidates) > self.MAX_CANDIDATES:
+            self.exclusions["CANDIDATE_LIMIT"] += 1
+            return
         self.counts["attempted_games"] += 1
         self.by_cause[failure.cause] += 1
         passing = Counter(dict.fromkeys(STAGES, 0))
         # Identical pairs produce the same adjusted input when one occurrence
         # is omitted. Count that hypothesis once; never infer record identity.
-        for pair in sorted(set(failure.changes)):
+        for clock, pair in candidates:
             self.counts["candidate_hypotheses"] += 1
-            adjusted = omit_one_exchange(events, failure, pair)
+            adjusted = omit_one_exchange(events, failure._replace(clock=clock), pair)
             trial, retry_reason = run_hypothesis(
                 players, starters, adjusted, periods, DIRECTION, closed_loop_trial=Counter(),
             )
@@ -92,16 +103,16 @@ class SingleExchangeOmissionAudit:
             or sum(self.histograms["box_within_60s"].values()) != self.counts["box_comparable_games"]
             or not 0 <= boxed <= scoring <= legal <= self.counts["candidate_hypotheses"]
             or scoring + sum(self.rejections.values()) != self.counts["candidate_hypotheses"]
-            or self.counts["candidate_hypotheses"] > MAX_TEAM_CLOCK_EXCHANGES * n
+            or self.counts["candidate_hypotheses"] > self.MAX_CANDIDATES * n
         ):
             raise ValueError("SINGLE_OMISSION_ACCOUNTING")
         return {
-            "version": "nba-single-exchange-omission-audit-v1",
+            "version": self.VERSION,
             "cohort": "SCORING_RECONCILED_GAMES_ONLY",
             "direction": DIRECTION,
-            "scope": "ONE_OCCURRENCE_FROM_FIRST_FAILED_TEAM_AND_CLOCK_ONLY",
+            "scope": self.SCOPE,
             "candidate_unit": "DISTINCT_ADJUSTED_INPUT_NOT_SOURCE_RECORD_IDENTITY",
-            "maximum_candidates_per_game": MAX_TEAM_CLOCK_EXCHANGES,
+            "maximum_candidates_per_game": self.MAX_CANDIDATES,
             "legal_closed_loops_allowed_in_audit": True,
             "research_only": True,
             "source_corrections_authorized": False,
