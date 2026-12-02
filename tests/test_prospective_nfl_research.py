@@ -102,12 +102,12 @@ class ProspectiveTests(unittest.TestCase):
             e=estimates(games,NOW)[0]
             # Seed a historical locked row; production insertion uses DB clock.
             g={**games[e["game_id"]],"score":[24,14]}
-            kickoff=p.parse_time(e["kickoff"])
             now=dt.datetime.now(p.UTC)
-            delta=now-kickoff+dt.timedelta(days=2)
-            e={**e,"kickoff":p.iso(kickoff-delta),"source_fetched_at":p.iso(kickoff-delta-dt.timedelta(days=2)),
-               "history_through":(kickoff-delta-dt.timedelta(days=3)).astimezone(p.ET).date().isoformat()}
-            g={**g,"kickoff":e["kickoff"]}
+            kickoff=now-dt.timedelta(days=2)
+            e={**e,"kickoff":p.iso(kickoff),"game_date":kickoff.astimezone(p.ET).date().isoformat(),
+               "source_fetched_at":p.iso(kickoff-dt.timedelta(days=2)),
+               "history_through":(kickoff-dt.timedelta(days=3)).astimezone(p.ET).date().isoformat()}
+            g={**g,"kickoff":e["kickoff"],"game_date":e["game_date"]}
             locked=p.iso(p.parse_time(e["source_fetched_at"])+dt.timedelta(minutes=1))
             row={"game_id":e["game_id"],"version":p.VERSION,"kickoff":e["kickoff"],"locked_at":locked,"payload_sha":p.w.digest(e),"payload":p.w.stable(e)}
             db.db.execute("INSERT INTO prospective_nfl_estimates VALUES(?,?,?,?,?,?)",tuple(row[k] for k in ("game_id","version","kickoff","locked_at","payload_sha","payload")));db.db.commit()
