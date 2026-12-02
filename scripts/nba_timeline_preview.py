@@ -10,7 +10,7 @@ import re
 import tempfile
 import urllib.request
 import urllib.parse
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -21,7 +21,7 @@ ASSETS={
     "plays":("espn_nba_pbp/play_by_play_{season}.parquet",["game_id","id","game_date","period_number","clock_display_value","team_id","athlete_id_1","scoring_play","score_value"])
 }
 METRICS=("points","three_point_field_goals_made","free_throws_made")
-VERSION="nba-clock-scoring-v1"
+VERSION="nba-clock-scoring-v2"
 
 def integer(v):
     if isinstance(v,bool) or v is None:
@@ -65,7 +65,11 @@ def slot(period,clock):
     return (q-1)*4+min(3,int((720-seconds)//180)) if q<=4 else 16
 
 def reconcile(schedules,boxes,plays,cutoff,today):
-    games={};bad=set()
+    games={};bad=set();reasons=defaultdict(set);diagnostics=Counter()
+    def reject(g,reason):
+        bad.add(g);reasons[g].add(reason)
+    def count(reason):
+        diagnostics[reason]+=1
     for row in schedules:
         g=identifier(row["game_id"]);d=day(row["game_date"])
         h=identifier(row["home_id"]);a=identifier(row["away_id"])
@@ -76,7 +80,7 @@ def reconcile(schedules,boxes,plays,cutoff,today):
             continue
         record=(d,h,a,hs,aws)
         if g in games and games[g]!=record:
-            bad.add(g)
+            reject(g,"SCHEDULE_CONFLICT")
         games[g]=record
     roster=defaultdict(dict)
     for row in boxes:
@@ -84,14 +88,24 @@ def reconcile(schedules,boxes,plays,cutoff,today):
         if g not in games:
             continue
         if row["did_not_play"] is True:
-            continue
+            count("DNP_ROWS_SKIPPED");continue
         pid=identifier(row["athlete_id"]);team=identifier(row["team_id"])
         totals=tuple(integer(row[k]) for k in METRICS)
-        if row["did_not_play"] is not False or not pid or team not in games[g][1:3] or day(row["game_date"])!=games[g][0] or any(n is None or n<0 for n in totals):
-            bad.add(g);continue
+        errors=[]
+        if row["did_not_play"] is not False: errors.append("BOX_PARTICIPATION_UNVERIFIED")
+        if not pid: errors.append("BOX_PLAYER_ID_INVALID")
+        if team not in games[g][1:3]: errors.append("BOX_TEAM_MISMATCH")
+        if day(row["game_date"])!=games[g][0]:
+            errors.append("BOX_DATE_MISMATCH")
+            observed=day(row["game_date"])
+            if observed: count("BOX_DATE_OFFSET_"+str((observed-games[g][0]).days))
+        if any(n is None or n<0 for n in totals): errors.append("BOX_TOTAL_INVALID")
+        if errors:
+            for reason in errors: reject(g,reason);count(reason+"_ROWS")
+            continue
         item=(team,totals)
         if pid in roster[g] and roster[g][pid]!=item:
-            bad.add(g)
+            reject(g,"BOX_PLAYER_CONFLICT")
         roster[g][pid]=item
     bins=defaultdict(lambda:[[0]*17 for _ in METRICS])
     seen={};game_plays=set()
@@ -100,27 +114,42 @@ def reconcile(schedules,boxes,plays,cutoff,today):
         if g not in games:
             continue
         if day(row["game_date"])!=games[g][0]:
-            bad.add(g);continue
+            reject(g,"PLAY_DATE_MISMATCH");count("PLAY_DATE_MISMATCH_ROWS")
+            observed=day(row["game_date"])
+            if observed: count("PLAY_DATE_OFFSET_"+str((observed-games[g][0]).days))
+            continue
         if row["scoring_play"] is not True:
             if row["scoring_play"] is None:
-                bad.add(g)
+                reject(g,"PLAY_SCORING_FLAG_MISSING");count("PLAY_SCORING_FLAG_MISSING_ROWS")
             continue
         game_plays.add(g)
         play=identifier(row["id"]);pid=identifier(row["athlete_id_1"]);team=identifier(row["team_id"])
         s=slot(row["period_number"],row["clock_display_value"]);points=integer(row["score_value"])
-        if not play or not pid or pid not in roster[g] or team!=roster[g][pid][0] or s is None or points not in (1,2,3):
-            bad.add(g);continue
+        errors=[]
+        if not play: errors.append("PLAY_ID_INVALID")
+        if not pid: errors.append("PLAY_PLAYER_ID_INVALID")
+        elif pid not in roster[g]: errors.append("PLAY_PLAYER_NOT_IN_BOX")
+        elif team!=roster[g][pid][0]: errors.append("PLAY_TEAM_MISMATCH")
+        if s is None: errors.append("PLAY_CLOCK_INVALID")
+        if points not in (1,2,3): errors.append("PLAY_SCORE_VALUE_INVALID")
+        if errors:
+            for reason in errors: reject(g,reason);count(reason+"_ROWS")
+            continue
         signature=(pid,team,s,points)
         if (g,play) in seen:
             if seen[g,play]!=signature:
-                bad.add(g)
+                reject(g,"PLAY_ID_CONFLICT");count("PLAY_ID_CONFLICT_ROWS")
             continue
         seen[g,play]=signature
         b=bins[g,pid];b[0][s]+=points;b[1][s]+=int(points==3);b[2][s]+=int(points==1)
     out=[];quality={"eligible_games":len(games),"verified_games":0,"quarantined_games":0,"timeline_rows":0,"mismatched_player_rows":0}
     for g,(d,h,a,hs,aws) in sorted(games.items()):
         p=roster[g]
-        if g in bad or g not in game_plays or not p or {v[0] for v in p.values()}!={h,a} or sum(v[1][0] for v in p.values() if v[0]==h)!=hs or sum(v[1][0] for v in p.values() if v[0]==a)!=aws:
+        if g not in game_plays: reject(g,"NO_SCORING_PLAYS")
+        if not p: reject(g,"NO_BOX_PLAYERS")
+        if {v[0] for v in p.values()}!={h,a}: reject(g,"BOX_TEAM_COVERAGE_INCOMPLETE")
+        if sum(v[1][0] for v in p.values() if v[0]==h)!=hs or sum(v[1][0] for v in p.values() if v[0]==a)!=aws: reject(g,"BOX_TEAM_SCORE_MISMATCH")
+        if g in bad:
             quality["quarantined_games"]+=1;continue
         rows=[];mismatch=0
         for pid,(team,totals) in sorted(p.items()):
@@ -130,9 +159,14 @@ def reconcile(schedules,boxes,plays,cutoff,today):
             rows.append({"game_id":g,"player_id":pid,"team_id":team,"game_date":d.isoformat(),"metrics":{k:{"bins":b,"total":total} for k,b,total in zip(METRICS,values,totals)}})
         quality["mismatched_player_rows"]+=mismatch
         if mismatch:
+            reject(g,"PLAYER_TIMELINE_TOTAL_MISMATCH")
             quality["quarantined_games"]+=1;continue
         out.extend(rows);quality["verified_games"]+=1
     quality["timeline_rows"]=len(out)
+    quality["rejection_reasons"]=dict(sorted(Counter(reason for g in games for reason in reasons[g]).items()))
+    quality["row_diagnostics"]=dict(sorted(diagnostics.items()))
+    quality["reason_combinations"]=dict(sorted(Counter("+".join(sorted(reasons[g])) for g in games if reasons[g]).items()))
+    if sum(quality["reason_combinations"].values())!=quality["quarantined_games"]: raise ValueError("REJECTION_ACCOUNTING_MISMATCH")
     return out,quality
 
 def download(kind,season,directory):
