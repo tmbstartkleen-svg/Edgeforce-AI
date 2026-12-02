@@ -146,7 +146,7 @@ async function main(){
  for(const day of [...days].reverse())for(const feed of feeds)await discover(feed,day,approved);
  if(mode==='collect')for(const feed of feeds)await collectPlayers(feed,approved,cutoff);
  else for(const feed of feeds)report.stats.push({league:feed.id,status:approved.has(feed.statSource)?'APPROVED_PREVIEW_ONLY':'STATS_SOURCE_NOT_APPROVED'});
- report.result=report.days.some(d=>!['OK','NOT_APPROVED'].includes(d.status))||report.stats.some(x=>!['COMPLETE','APPROVED_PREVIEW_ONLY','STATS_SOURCE_NOT_APPROVED'].includes(x.status))?'PARTIAL':'FINISHED';
+ report.result=report.days.some(d=>d.status!=='OK')||report.stats.some(x=>!['COMPLETE','APPROVED_PREVIEW_ONLY'].includes(x.status))?'PARTIAL':'FINISHED';
 }
 try{await main();}catch(e){report.result='STOPPED';report.errors.push(err(e));process.exitCode=1;}
 finally{
