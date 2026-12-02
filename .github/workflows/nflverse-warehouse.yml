@@ -5,6 +5,10 @@ on:
       - 'scripts/nflverse_warehouse.py'
       - 'tests/test_nflverse_warehouse.py'
       - '.github/workflows/nflverse-warehouse.yml'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/nflverse-warehouse.yml'
   schedule:
     - cron: '35 10 * * *'
   workflow_dispatch:
@@ -41,16 +45,16 @@ jobs:
           retention-days: 14
   collect:
     needs: validate
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push')
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     concurrency:
       group: edgeforce-isolated-daily-warehouse
       cancel-in-progress: false
     env:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
-      NFLVERSE_MODE: ${{ github.event_name == 'schedule' && 'collect' || inputs.mode || 'preview' }}
+      NFLVERSE_MODE: ${{ (github.event_name == 'schedule' || github.event_name == 'push') && 'collect' || inputs.mode || 'preview' }}
       WAREHOUSE_RETENTION_DAYS: ${{ vars.WAREHOUSE_RETENTION_DAYS || '730' }}
     steps:
       - uses: actions/checkout@v4
@@ -58,10 +62,24 @@ jobs:
         with:
           python-version: '3.12'
       - run: python scripts/nflverse_warehouse.py
+      - name: Bounded timeline catch-up after warehouse workflow release
+        if: github.event_name == 'push'
+        env:
+          NFL_TIMELINE_MODE: collect
+        run: |
+          python -m unittest discover -s tests -p test_nflverse_player_timelines.py -v
+          python scripts/nflverse_player_timelines.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: nflverse-ingestion-evidence
           path: nflverse-warehouse-report.json
+          if-no-files-found: warn
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'push'
+        with:
+          name: nflverse-catchup-timeline-evidence
+          path: nflverse-timeline-report.json
           if-no-files-found: warn
           retention-days: 14
