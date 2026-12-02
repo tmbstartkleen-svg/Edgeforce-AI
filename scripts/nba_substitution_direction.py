@@ -8,50 +8,71 @@ from collections import Counter, defaultdict
 from decimal import Decimal
 from nba_exposure_source_audit import minutes_seconds
 
-VERSION="nba-substitution-direction-probe-v2"
+VERSION="nba-substitution-direction-probe-v4"
 DIRECTIONS=("ATHLETE_1_IN","ATHLETE_2_IN")
 MAX_ROWS=30000
 MAX_EVENTS=1000000
 MAX_TEAM_CLOCK_EXCHANGES = 8
+EXCHANGE_REJECTION = {
+    "BATCH_LIMIT": "SIMULTANEOUS_EXCHANGE_LIMIT",
+    "REPEATED_PAIR": "SIMULTANEOUS_EXCHANGES_AMBIGUOUS",
+    "BRANCH_OR_JOIN": "SIMULTANEOUS_EXCHANGES_AMBIGUOUS",
+    "CLOSED_LOOP": "SIMULTANEOUS_EXCHANGES_AMBIGUOUS",
+    "LINEUP_MEMBERSHIP_CONFLICT": "IMPOSSIBLE_LINEUP_TRANSITION",
+}
 ZERO=Decimal(0)
 
 def period_length(q):
     return Decimal(720 if q<=4 else 300)
 
-def reconcile_exchanges(before, changes):
+def clock_window(period, clock):
+    opening = period_length(period)
+    if clock == opening:
+        return "PERIOD_START"
+    if clock == ZERO:
+        return "PERIOD_END"
+    if clock >= opening - 60:
+        return "OPENING_MINUTE"
+    if clock <= 60:
+        return "CLOSING_MINUTE"
+    return "INTERIOR"
+
+
+def reconcile_exchanges(before, changes, *, study_closed_loops=False):
     """Resolve a team's exchanges at one clock without using feed order."""
     if len(changes) > MAX_TEAM_CLOCK_EXCHANGES:
-        return None, "SIMULTANEOUS_EXCHANGE_LIMIT"
+        return None, "BATCH_LIMIT"
+    pending = set(changes)
+    if len(pending) != len(changes):
+        return None, "REPEATED_PAIR"
 
-    # One incoming and one outgoing edge per player at most. Distinct feed
-    # events with identical pairs count as repeated edges, as do forks/joins.
+    # One incoming and one outgoing edge per player at most.
     entrants = {incoming for incoming, _ in changes}
     successors = {outgoing: incoming for incoming, outgoing in changes}
     exits = successors.keys()
     if len(entrants) != len(changes) or len(exits) != len(changes):
-        return None, "SIMULTANEOUS_EXCHANGES_AMBIGUOUS"
+        return None, "BRANCH_OR_JOIN"
 
-    # Every edge must lie on an open path. A closed loop has no net change
-    # and supplies no evidence for a simultaneous exchange of lineup members.
+    # A closed component has no net membership change. Strict replay
+    # rejects it. In the study, every edge still needs a legal application.
     visited = set()
     for player in exits - entrants:
         while player in successors:
             visited.add(player)
             player = successors[player]
-    if len(visited) != len(changes):
-        return None, "SIMULTANEOUS_EXCHANGES_AMBIGUOUS"
+    if len(visited) != len(changes) and not study_closed_loops:
+        return None, "CLOSED_LOOP"
 
     # An enabled exchange requires its outgoing player on court and its
     # incoming player off court. Enabled exchanges cannot share a player:
     # the two edges at a shared player require opposite membership states.
     # Applying every enabled edge therefore preserves all feasible continuations.
     after = set(before)
-    pending = set(changes)
     while pending:
         ready = {(incoming, outgoing) for incoming, outgoing in pending
                  if outgoing in after and incoming not in after}
         if not ready:
-            return None, "IMPOSSIBLE_LINEUP_TRANSITION"
+            return None, "LINEUP_MEMBERSHIP_CONFLICT"
         after.difference_update(outgoing for _, outgoing in ready)
         after.update(incoming for incoming, _ in ready)
         pending.difference_update(ready)
@@ -61,7 +82,9 @@ def reconcile_exchanges(before, changes):
     return after, None
 
 
-def run_hypothesis(players,starters,events,periods,direction):
+def run_hypothesis(
+    players, starters, events, periods, direction, *, exchange_failures=None, closed_loop_trial=None
+):
     """Apply only defensible exchanges and check scorer and exposure evidence."""
     teams = set(players.values())
     if len(teams) != 2 or set(starters) != teams:
@@ -94,8 +117,16 @@ def run_hypothesis(players,starters,events,periods,direction):
                 by_team[team].append((incoming, outgoing))
             after = {}
             for team, changes in sorted(by_team.items()):
-                lineup, reason = reconcile_exchanges(active[team], changes)
-                if reason:
+                lineup, cause = reconcile_exchanges(active[team], changes)
+                if cause == "CLOSED_LOOP" and closed_loop_trial is not None:
+                    lineup, cause = reconcile_exchanges(active[team], changes, study_closed_loops=True)
+                    if cause is None:
+                        closed_loop_trial["legal_batches"] += 1
+                if cause:
+                    reason = EXCHANGE_REJECTION[cause]
+                    if exchange_failures is not None:
+                        key = (period, clock_window(period, clock), reason, cause)
+                        exchange_failures[key] += 1
                     return None, reason
                 if len(lineup) != 5:
                     return None, "LINEUP_SIZE_INVALID"
@@ -137,6 +168,37 @@ def run_hypothesis(players,starters,events,periods,direction):
         "scoring_mismatches": scoring_mismatch,
         "chain_batches": chain_batches,
     }, None
+
+
+def scoring_is_consistent(outcome):
+    return outcome["scoring_checked"] > 0 and outcome["scoring_mismatches"] == 0
+
+
+def max_box_delta(totals, box_records):
+    return max(abs(total - box_records[player][0][0]) for player, total in totals.items())
+
+
+def observe_closed_loop_study(players, starters, events, periods, comparable_boxes, counts, rejections):
+    """Replay one strict closed-loop failure under the fixed athlete-1 direction."""
+    counts["attempted_games"] += 1
+    trial = Counter()
+    outcome, reason = run_hypothesis(
+        players, starters, events, periods, "ATHLETE_1_IN", closed_loop_trial=trial
+    )
+    if trial["legal_batches"]:
+        counts["first_closed_loop_batch_legal_games"] += 1
+    if reason:
+        rejections[reason] += 1
+        return
+    counts["legal_transition_games"] += 1
+    if not scoring_is_consistent(outcome):
+        rejections["SCORER_NOT_ACTIVE_OR_NO_CHECKS"] += 1
+        return
+    counts["scoring_consistent_games"] += 1
+    if comparable_boxes is not None:
+        counts["scoring_consistent_box_comparable_games"] += 1
+        if max_box_delta(outcome["totals"], comparable_boxes) <= 60:
+            counts["scoring_and_box_within_60s_games"] += 1
 
 
 def probe(rows,boxes,plays,*,identifier,day,clock_seconds):
@@ -192,7 +254,14 @@ def probe(rows,boxes,plays,*,identifier,day,clock_seconds):
         else:events[g][q][clock]["scoring"].append((team,p1))
     stats={scope:{direction:Counter() for direction in DIRECTIONS} for scope in ("first_quarter","full_game_carry")}
     reasons={scope:{direction:Counter() for direction in DIRECTIONS} for scope in stats}
+    exchange_failures = {scope: {direction: Counter() for direction in DIRECTIONS} for scope in stats}
     eligibility=Counter();excluded=Counter();paired={scope:Counter() for scope in stats}
+    loop_study_counts = Counter(dict.fromkeys((
+        "attempted_games", "first_closed_loop_batch_legal_games", "legal_transition_games",
+        "scoring_consistent_games", "scoring_consistent_box_comparable_games",
+        "scoring_and_box_within_60s_games",
+    ), 0))
+    loop_study_rejections = Counter()
     for g,players in sorted(roster.items()):
         starts=defaultdict(set)
         for p,(_,starter) in boxes_by_game[g].items():
@@ -215,12 +284,26 @@ def probe(rows,boxes,plays,*,identifier,day,clock_seconds):
             verdicts={}
             for direction in DIRECTIONS:
                 c=stats[scope][direction];c["attempted_games"]+=1
-                out,reason=run_hypothesis(players,starts,events[g],qs,direction)
+                first_failure = Counter()
+                out,reason=run_hypothesis(
+                    players, starts, events[g], qs, direction, exchange_failures=first_failure
+                )
                 if reason:
-                    reasons[scope][direction][reason]+=1;verdicts[direction]=False;continue
+                    exchange_failures[scope][direction].update(first_failure)
+                    reasons[scope][direction][reason] += 1
+                    verdicts[direction] = False
+                    if scope == "full_game_carry" and direction == "ATHLETE_1_IN" and any(
+                        cause == "CLOSED_LOOP" for _, _, _, cause in first_failure
+                    ):
+                        comparable_boxes = boxes_by_game[g] if minute_complete else None
+                        observe_closed_loop_study(
+                            players, starts, events[g], qs, comparable_boxes, loop_study_counts,
+                            loop_study_rejections,
+                        )
+                    continue
                 c["legal_transition_games"]+=1
                 for k in ("swaps","scoring_checked","scoring_boundary_excluded","scoring_mismatches","chain_batches"):c[k]+=out[k]
-                clean=out["scoring_checked"]>0 and out["scoring_mismatches"]==0
+                clean=scoring_is_consistent(out)
                 if clean:
                     c["scoring_consistent_games"]+=1
                     if out["chain_batches"]:c["scoring_consistent_chain_games"]+=1
@@ -228,7 +311,7 @@ def probe(rows,boxes,plays,*,identifier,day,clock_seconds):
                 verdicts[direction]=clean
                 if scope=="full_game_carry" and minute_complete:
                     c["box_comparable_legal_games"]+=1
-                    delta=max(abs(out["totals"][p]-boxes_by_game[g][p][0][0]) for p in players)
+                    delta=max_box_delta(out["totals"], boxes_by_game[g])
                     # Whole-minute box stats have no verified rounding convention.
                     if delta<=30:c["all_players_within_30s_games"]+=1
                     if delta<=60:c["all_players_within_60s_games"]+=1
@@ -237,4 +320,54 @@ def probe(rows,boxes,plays,*,identifier,day,clock_seconds):
             paired[scope][label]+=1
     for scope in stats:
         if sum(paired[scope].values())!=eligibility["common_games"]:raise ValueError("DIRECTION_ACCOUNTING")
-    return {"version":VERSION,"scope":"SCORING_RECONCILED_GAMES_ONLY","games":len(roster),"common_eligible_games":eligibility["common_games"],"full_game_box_comparable_games":eligibility["full_game_box_comparable_games"],"excluded_game_reasons":dict(sorted(excluded.items())),"hypotheses":{scope:{d:{"counts":dict(sorted(stats[scope][d].items())),"rejections":dict(sorted(reasons[scope][d].items()))} for d in DIRECTIONS} for scope in stats},"paired_scoring_consistency":{scope:dict(sorted(c.items())) for scope,c in paired.items()},"minute_tolerance_seconds":[30,60],"same_clock_scoring_excluded":True,"same_clock_scorer_requires_boundary_membership":True,"max_exchanges_per_team_clock":MAX_TEAM_CLOCK_EXCHANGES,"period_boundary_carry_is_hypothesis":True,"direction_certified":False,"minutes_certified":False,"model_authorized":False,"persisted_rows":0}
+    strict_loop_games = sum(
+        games for (_, _, _, cause), games in exchange_failures["full_game_carry"]["ATHLETE_1_IN"].items()
+        if cause == "CLOSED_LOOP"
+    )
+    if (loop_study_counts["attempted_games"] != strict_loop_games
+            or loop_study_counts["scoring_consistent_games"] + sum(loop_study_rejections.values()) != strict_loop_games):
+        raise ValueError("CLOSED_LOOP_STUDY_ACCOUNTING")
+    hypotheses = {}
+    for scope in stats:
+        hypotheses[scope] = {}
+        for direction in DIRECTIONS:
+            first_failures = exchange_failures[scope][direction]
+            rejections = reasons[scope][direction]
+            detail_totals = Counter()
+            for (_, _, reason, _), games in first_failures.items():
+                detail_totals[reason] += games
+            if any(detail_totals[reason] != rejections[reason] for reason in set(EXCHANGE_REJECTION.values())):
+                raise ValueError("EXCHANGE_FAILURE_ACCOUNTING")
+            hypotheses[scope][direction] = {
+                "counts": dict(sorted(stats[scope][direction].items())),
+                "rejections": dict(sorted(rejections.items())),
+                "first_exchange_failures": [
+                    {"period": period, "clock_window": window, "rejection": reason, "cause": cause, "games": games}
+                    for (period, window, reason, cause), games in sorted(first_failures.items())
+                ],
+            }
+    return {
+        "version": VERSION,
+        "scope": "SCORING_RECONCILED_GAMES_ONLY",
+        "games": len(roster),
+        "common_eligible_games": eligibility["common_games"],
+        "full_game_box_comparable_games": eligibility["full_game_box_comparable_games"],
+        "excluded_game_reasons": dict(sorted(excluded.items())),
+        "hypotheses": hypotheses,
+        "closed_loop_study": {
+            "cohort": "ATHLETE_1_IN_FULL_GAME_FIRST_FAILURE_CLOSED_LOOP",
+            "research_only": True,
+            "counts": dict(sorted(loop_study_counts.items())),
+            "rejections": dict(sorted(loop_study_rejections.items())),
+        },
+        "paired_scoring_consistency": {scope: dict(sorted(c.items())) for scope, c in paired.items()},
+        "minute_tolerance_seconds": [30, 60],
+        "same_clock_scoring_excluded": True,
+        "same_clock_scorer_requires_boundary_membership": True,
+        "max_exchanges_per_team_clock": MAX_TEAM_CLOCK_EXCHANGES,
+        "period_boundary_carry_is_hypothesis": True,
+        "direction_certified": False,
+        "minutes_certified": False,
+        "model_authorized": False,
+        "persisted_rows": 0,
+    }
