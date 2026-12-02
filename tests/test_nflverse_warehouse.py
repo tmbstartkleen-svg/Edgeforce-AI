@@ -51,6 +51,25 @@ class WarehouseTest(unittest.TestCase):
         self.assertFalse(w.verify_rows(db.execute(w.READBACK_SQL,[GAME]).fetchall(),self.players))
         self.assertFalse(w.verify_rows(db.execute(w.READBACK_SQL,[GAME]).fetchall(),corrected[:1]))
         db.close()
+    def test_capacity_documented_pagination(self):
+        db=object.__new__(w.D1)
+        rows=[{"uuid":w.PILOT_DB,"file_size":360448},{"uuid":"other","file_size":500}]
+        db.request=lambda path:{"result":rows,"result_info":{"page":1,"count":2,"per_page":100,"total_count":2}}
+        self.assertEqual(db.capacity(),{"pilot_bytes":360448,"account_bytes":360948})
+        def multi(path):
+            page=int(path.split("page=")[-1])
+            return {"result":[rows[page-1]],"result_info":{"page":page,"count":1,"per_page":1,"total_count":2}}
+        db.request=multi
+        self.assertEqual(db.capacity()["account_bytes"],360948)
+    def test_capacity_rejects_incomplete_or_duplicate_inventory(self):
+        db=object.__new__(w.D1)
+        row={"uuid":w.PILOT_DB,"file_size":360448}
+        db.request=lambda path:{"result":[row],"result_info":{"page":1,"count":1,"per_page":100,"total_count":2}}
+        self.assertRaisesRegex(ValueError,"CAPACITY_PAGINATION_UNVERIFIED",db.capacity)
+        db.request=lambda path:{"result":[row,row],"result_info":{"page":1,"count":2,"per_page":100,"total_count":2}}
+        self.assertRaisesRegex(ValueError,"CAPACITY_UNVERIFIED",db.capacity)
+        db.request=lambda path:{"result":[{**row,"file_size":400000000}],"result_info":{"page":1,"count":1,"per_page":100,"total_count":1}}
+        self.assertRaisesRegex(ValueError,"CAPACITY_GUARDRAIL",db.capacity)
     def test_source_validation(self):
         self.assertRaises(ValueError,w.csv_rows,b"bad,header\n1,2",{"player_id"})
         self.assertRaises(ValueError,w.asset_url,2200)
