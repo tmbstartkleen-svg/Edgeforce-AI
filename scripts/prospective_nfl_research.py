@@ -9,6 +9,7 @@ from collections import Counter,defaultdict
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import nflverse_warehouse as w
+import prospective_nfl_scoreboard as scoreboard
 
 VERSION="nfl-prospective-elo-v1"
 ET=ZoneInfo("America/New_York")
@@ -73,7 +74,8 @@ def normalize(rows,now):
             check(local.utcoffset()==local.replace(fold=1).utcoffset() and local.astimezone(UTC).astimezone(ET).replace(tzinfo=None)==local.replace(tzinfo=None),"KICKOFF_AMBIGUOUS")
             check(gid not in seen,"DUPLICATE_FIXTURE");seen.add(gid)
             scores=[r.get(k) for k in ("home_score","away_score","result","total")]
-            g={"game_id":gid,"kickoff":iso(local),"game_date":day.isoformat(),"home_team":home,"away_team":away,"location":r["location"],"score":None}
+            g={"game_id":gid,"kickoff":iso(local),"game_date":day.isoformat(),"home_team":home,"away_team":away,"location":r["location"],"score":None,
+               "espn_reference":scoreboard.reference(r.get("espn"))}
             if all(missing(x) for x in scores):
                 check(local.astimezone(UTC)>now,"PAST_RESULT_MISSING")
             else:
@@ -213,7 +215,7 @@ def collect(db,games,proposals,source_sha,report):
         row=estimate_row(db,p)
         if row is None:report["lock_window_closed"]+=1;continue
         locked[row["game_id"]]=row;report["new_locked"]+=1
-    counts=Counter();pairs=[]
+    counts=Counter();pairs=[];evaluated=[]
     for gid,row in sorted(locked.items()):
         g=games.get(gid)
         if not g:counts["SOURCE_FIXTURE_MISSING_OR_OUT_OF_SCOPE"]+=1;continue
@@ -228,8 +230,10 @@ def collect(db,games,proposals,source_sha,report):
             new=publish_outcome(db,result);stored[key]=validate_outcome(new)
             report["new_outcomes"]+=1;report["corrected_outcomes"]+=int(correction)
         pairs.append((p,stored[key]["outcome"]))
+        evaluated.append((g,p,stored[key]["outcome"]))
     report.update(locked_total=len(locked),outcome_revisions_total=len(stored),unscored=dict(counts),
                   accuracy=summarize(pairs),reads=db.reads,writes=db.writes,capacity_after=db.capacity(enforce_guardrail=False))
+    return evaluated
 def main():
     mode=os.environ.get("PROSPECTIVE_NFL_MODE","preview")
     report={"version":VERSION,"mode":mode,"result":"STOPPED","research_only":True,
@@ -244,7 +248,13 @@ def main():
         proposals,q=candidates(games,sha_,fetched)
         check(q["history_games"]>=MIN_HISTORY,"INSUFFICIENT_SOURCE_HISTORY")
         report.update(source_sha=sha_,source_bytes=len(raw),source_fetched_at=fetched,source_quality=quality,**q)
-        if mode=="collect":collect(w.D1(),games,proposals,sha_,report)
+        if mode=="collect":
+            db=w.D1()
+            evaluated=collect(db,games,proposals,sha_,report)
+            # Secondary read-only audit: never replaces the source-ledger cohort.
+            audit,matched=scoreboard.audit(db,[g for g,_,_ in evaluated],list(games.values()))
+            report["scoreboard_reconciliation"]={**audit,"matched_accuracy":summarize([(p,y) for g,p,y in evaluated if g["game_id"] in matched])}
+            report.update(reads=db.reads,writes=db.writes)
         report["result"]="COLLECTED" if mode=="collect" else "SOURCE_PREVIEW_VERIFIED"
     except Exception as exc:
         report["error"]=str(exc)[:180];raise
