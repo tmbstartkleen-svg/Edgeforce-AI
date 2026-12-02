@@ -1,0 +1,9 @@
+# V214 — Player Intelligence Dashboard
+
+The existing Player Stats Explorer links to the isolated pilot's /player-intelligence dashboard. The static HTML shell serves no player data until the operator authenticates using the existing pilot token. The browser holds that token in tab memory only; requests are same-origin, GET-only and reject redirects. A restrictive CSP blocks third-party resources and framing. There is no new public data API, cross-origin proxy, credential copying, production database switch, or model authorization.
+
+The verified NFL directory queries a matching verified game/player snapshot within the prior 730 days (excluding the current Eastern date), counts only stored records, and searches the latest recorded name/team or provider-scoped player ID. Directory queries are capped at 50,001 scoped rows and return a maximum of 50 players. An exceeded scan limit fails rather than claiming complete coverage. Latest recorded team is not a current roster assertion. Search does not trigger on keystrokes; connect, search and history review are explicit actions. NBA/MLB source-preview counts are excluded.
+
+The research panel uses the existing V209 endpoint, with seven metrics, 5/10/20/50 game windows, 365/730 day lookback, full-game/half/quarter/five-minute/overtime intervals, and optional research threshold. It displays actual sample coverage and descriptive results, with empirical resampling only when the existing research gate passes. No missing data is imputed. This is not calibrated forecasting.
+
+Dedicated CI tests verify actual SQLite directory queries, exclusion of unverified and same-day rows, authentication, browser asset syntax, and existing history route behavior. Main pilot deployment verifies hosted shell, unauthorized denial and real stored directory coverage. No new paid infrastructure or deletion.
