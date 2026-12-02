@@ -22,7 +22,7 @@ METRICS={
     "rushing_tds":("rusher_player_id","rush_touchdown"),
     "receiving_tds":("receiver_player_id","pass_touchdown"),
 }
-REQUIRED={"game_id","play_id","drive","game_date","home_team","away_team","qtr","quarter_seconds_remaining","play_type","two_point_attempt","total_home_score","total_away_score"}|{x for pair in METRICS.values() for x in pair}
+REQUIRED={"game_id","play_id","drive","game_date","home_team","away_team","posteam","qtr","quarter_seconds_remaining","play_type","two_point_attempt","total_home_score","total_away_score"}|{x for pair in METRICS.values() for x in pair}
 SCHEMA=[
     """CREATE TABLE IF NOT EXISTS nflverse_timeline_games (game_id TEXT PRIMARY KEY, game_date TEXT NOT NULL, version TEXT NOT NULL, weekly_snapshot_hash TEXT NOT NULL, timeline_hash TEXT NOT NULL, source_url TEXT NOT NULL, source_sha TEXT NOT NULL, collected_at TEXT NOT NULL, row_count INTEGER NOT NULL, metric_count INTEGER NOT NULL, mismatched_metrics INTEGER NOT NULL, verification TEXT NOT NULL CHECK(verification IN ('PENDING','VERIFIED','MISMATCH')))""",
     "CREATE INDEX IF NOT EXISTS nflverse_timeline_game_date_idx ON nflverse_timeline_games(game_date,verification)",
@@ -64,6 +64,7 @@ def reconcile(rows,games,players):
     # Contributions only from provider-labelled, non-null values and explicit player IDs.
     # The same game/drive/play cannot contribute twice. Conflicting duplicates block the game.
     sums={};seen={};bad=set();last_score={};seen_games=set()
+    team_by_game={gid:{p["player_id"]:p["team"] for p in group} for gid,group in players.items()}
     for r in rows:
         gid=r.get("game_id")
         if gid not in players or gid not in games:
@@ -85,8 +86,10 @@ def reconcile(rows,games,players):
         for stat,(pid_key,value_key) in METRICS.items():
             pid=r.get(pid_key) or ""
             n=whole(r.get(value_key))
-            if not w.PLAYER_ID.fullmatch(pid) or n is None:
+            if not w.PLAYER_ID.fullmatch(pid) or n is None or pid not in team_by_game[gid]:
                 continue
+            if r.get("posteam")!=team_by_game[gid][pid]:
+                bad.add(gid);continue
             if stat.endswith("_tds") or stat=="receptions":
                 if n not in (0,1):
                     bad.add(gid);continue
@@ -117,7 +120,11 @@ def reconcile(rows,games,players):
             for stat in METRICS:
                 bins=sums.get((gid,p["player_id"],stat))
                 total=p["stats"].get(stat)
-                if bins is None or type(total) is not int:
+                if type(total) is not int:
+                    continue
+                if bins is None:
+                    if total!=0:
+                        mismatch+=1
                     continue
                 if sum(bins)!=total:
                     mismatch+=1;continue
