@@ -30,12 +30,12 @@ SCHEMA=[
  PRIMARY KEY(game_id,version))""",
 """CREATE TABLE IF NOT EXISTS prospective_nfl_outcomes(
  game_id TEXT NOT NULL,version TEXT NOT NULL,estimate_sha TEXT NOT NULL,outcome_sha TEXT NOT NULL,
- observed_at TEXT NOT NULL,payload TEXT NOT NULL CHECK(json_valid(payload)),
+ observed_at TEXT NOT NULL,payload_sha TEXT NOT NULL,payload TEXT NOT NULL CHECK(json_valid(payload)),
  PRIMARY KEY(game_id,version,estimate_sha,outcome_sha))""",
 "CREATE INDEX IF NOT EXISTS prospective_nfl_outcome_game ON prospective_nfl_outcomes(game_id,version,observed_at)",
 ]
 ESTIMATE_READ="SELECT game_id,version,kickoff,locked_at,payload_sha,payload FROM prospective_nfl_estimates WHERE version=? ORDER BY kickoff,game_id LIMIT 2001"
-OUTCOME_READ="SELECT game_id,version,estimate_sha,outcome_sha,observed_at,payload FROM prospective_nfl_outcomes WHERE version=? ORDER BY observed_at,game_id LIMIT 2001"
+OUTCOME_READ="SELECT game_id,version,estimate_sha,outcome_sha,observed_at,payload_sha,payload FROM prospective_nfl_outcomes WHERE version=? ORDER BY observed_at,game_id LIMIT 2001"
 REQUIRED={"game_id","season","week","game_type","gameday","gametime","home_team","away_team","location","home_score","away_score","result","total"}
 def sha(v):return isinstance(v,str) and re.fullmatch(r"[a-f0-9]{64}",v) is not None
 def iso(v):return v.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -169,17 +169,17 @@ def outcome_key(p):
     return w.digest({k:v for k,v in p.items() if k!="source_sha"})
 def validate_outcome(row):
     p=json.loads(row["payload"])
-    check(row["version"]==VERSION and p["version"]==VERSION and p["game_id"]==row["game_id"] and p["estimate_sha"]==row["estimate_sha"] and sha(p["source_sha"]) and p["independent_result_certification"] is False and outcome_key(p)==row["outcome_sha"],"OUTCOME_HASH_OR_LINEAGE")
+    check(row["version"]==VERSION and sha(row["payload_sha"]) and w.digest(p)==row["payload_sha"] and p["version"]==VERSION and p["game_id"]==row["game_id"] and p["estimate_sha"]==row["estimate_sha"] and sha(p["source_sha"]) and p["independent_result_certification"] is False and outcome_key(p)==row["outcome_sha"],"OUTCOME_HASH_OR_LINEAGE")
     check(isinstance(p["score"],list) and len(p["score"])==2 and all(type(x) is int and 0<=x<=100 for x in p["score"]) and outcome(p["score"])==p["outcome"] and parse_time(row["observed_at"])>parse_time(p["kickoff"]),"OUTCOME_TEMPORAL_OR_SCORE_GATE")
     return p
 def publish_outcome(db,p):
     digest=outcome_key(p)
     key=[p["game_id"],VERSION,p["estimate_sha"],digest]
-    db.sql([("""INSERT INTO prospective_nfl_outcomes(game_id,version,estimate_sha,outcome_sha,observed_at,payload)
-                SELECT ?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?
+    db.sql([("""INSERT INTO prospective_nfl_outcomes(game_id,version,estimate_sha,outcome_sha,observed_at,payload_sha,payload)
+                SELECT ?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?
                 WHERE strftime('%Y-%m-%dT%H:%M:%SZ','now')>?
-                ON CONFLICT(game_id,version,estimate_sha,outcome_sha) DO NOTHING""",key+[w.stable(p),p["kickoff"]])],estimate=10)
-    rows=db.sql([("SELECT game_id,version,estimate_sha,outcome_sha,observed_at,payload FROM prospective_nfl_outcomes WHERE game_id=? AND version=? AND estimate_sha=? AND outcome_sha=?",key)])[0]["results"]
+                ON CONFLICT(game_id,version,estimate_sha,outcome_sha) DO NOTHING""",key+[w.digest(p),w.stable(p),p["kickoff"]])],estimate=10)
+    rows=db.sql([("SELECT game_id,version,estimate_sha,outcome_sha,observed_at,payload_sha,payload FROM prospective_nfl_outcomes WHERE game_id=? AND version=? AND estimate_sha=? AND outcome_sha=?",key)])[0]["results"]
     check(len(rows)==1,"OUTCOME_READBACK_COUNT")
     stored=validate_outcome(rows[0])
     check(outcome_key(stored)==digest,"OUTCOME_READBACK_MISMATCH")
@@ -206,7 +206,7 @@ def collect(db,games,proposals,source_sha,report):
     stored={}
     for row in outcomes:
         p=validate_outcome(row);gid=row["game_id"]
-        check(gid in locked and locked[gid]["payload_sha"]==row["estimate_sha"],"OUTCOME_ORPHAN")
+        check(gid in locked and locked[gid]["payload_sha"]==row["estimate_sha"] and locked[gid]["kickoff"]==p["kickoff"],"OUTCOME_ORPHAN")
         key=(gid,row["outcome_sha"]);check(key not in stored,"DUPLICATE_OUTCOME");stored[key]=p
     report.update(new_locked=0,lock_window_closed=0,new_outcomes=0,corrected_outcomes=0)
     for p in [p for p in proposals if p["game_id"] not in locked][:MAX_NEW]:
@@ -242,6 +242,7 @@ def main():
         raw,sha_=w.download(w.SCHEDULE_URL);now=dt.datetime.now(UTC);fetched=iso(now)
         games,quality=normalize(w.csv_rows(raw,REQUIRED),now)
         proposals,q=candidates(games,sha_,fetched)
+        check(q["history_games"]>=MIN_HISTORY,"INSUFFICIENT_SOURCE_HISTORY")
         report.update(source_sha=sha_,source_bytes=len(raw),source_fetched_at=fetched,source_quality=quality,**q)
         if mode=="collect":collect(w.D1(),games,proposals,sha_,report)
         report["result"]="COLLECTED" if mode=="collect" else "SOURCE_PREVIEW_VERIFIED"
