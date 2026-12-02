@@ -1,0 +1,23 @@
+name: V208 NFL player distributions
+on:
+  pull_request:
+    paths:
+      - 'scripts/nfl_player_profiles.py'
+      - 'scripts/nflverse_warehouse.py'
+      - 'scripts/nflverse_player_timelines.py'
+      - 'tests/test_nfl_player_profiles.py'
+      - '.github/workflows/nfl-player-profiles.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate profile distributions and verified SQLite lineage
+        run: python -m unittest discover -s tests -p test_nfl_player_profiles.py -v
