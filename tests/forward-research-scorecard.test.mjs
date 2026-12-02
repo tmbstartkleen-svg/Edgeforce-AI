@@ -44,3 +44,37 @@ test('negative skill is preserved; many correlated selections never imply promot
  const many=score(Array.from({length:200},(_,i)=>row(i)));
  assert.equal(many.sampleStatus,'DESCRIPTIVE_REVIEW_ONLY');assert.equal(many.modelAuthorized,false);
 });
+
+const dateRow=(n,week,patch={})=>{
+ const start=Date.UTC(2026,0,5,14)+week*7*86400000;
+ const t=h=>new Date(start+h*3600000).toISOString();
+ return row(n,{scheduledStart:t(0),trainedThrough:t(-26),lockedAt:t(-2),benchmarkObservedAt:t(-3),resultObservedAt:t(4),...patch});
+};
+const weeklyRows=()=>Array.from({length:200},(_,i)=>dateRow(i,Math.floor(i/10),{modelProbability:Math.floor(i/10)%2===0?.7:.3,benchmarkProbability:.5}));
+test('whole-week resampling is deterministic, paired, and descriptive only',()=>{
+ const rows=weeklyRows(),a=score(rows),b=score([...rows].reverse());
+ const u=a.pairedBrierUncertainty;
+ assert.equal(u.status,'DESCRIPTIVE_INTERVAL_ONLY');assert.equal(u.observedWeeks,20);
+ assert.equal(u.replicates,2000);assert.equal(u.maxWeekShare,.05);
+ assert.ok(Math.abs(a.pairedBrierImprovement+.04)<1e-12);
+ assert.ok(u.interval.lower<a.pairedBrierImprovement&&u.interval.upper>a.pairedBrierImprovement);
+ assert.ok(u.interval.lower<0&&u.interval.upper>0);
+ assert.deepEqual(u,b.pairedBrierUncertainty);
+ assert.equal(a.modelAuthorized,false);assert.equal(a.profitabilityCertified,false);
+});
+test('many predictions on few dates do not manufacture an interval',()=>{
+ const rows=Array.from({length:200},(_,i)=>row(i));
+ const u=score(rows).pairedBrierUncertainty;
+ assert.equal(u.observedWeeks,1);assert.equal(u.status,'INSUFFICIENT_BLOCK_SAMPLE');assert.equal(u.interval,null);
+});
+test('one dominant week and degenerate weekly differences withhold the interval',()=>{
+ const rows=Array.from({length:400},(_,i)=>dateRow(i,i<210?0:1+Math.floor((i-210)/10)));
+ const u=score(rows).pairedBrierUncertainty;
+ assert.equal(u.observedWeeks,20);assert.equal(u.status,'CONCENTRATED_BLOCK_SAMPLE');assert.equal(u.interval,null);
+ const constant=weeklyRows().map(r=>({...r,modelProbability:.6}));
+ assert.equal(score(constant).pairedBrierUncertainty.status,'DEGENERATE_BLOCK_VARIATION');
+});
+test('same event cannot be split into different temporal blocks by changing its start',()=>{
+ const rows=[dateRow(1,0),dateRow(2,1,{eventId:'e1',selectionId:'s2'})];
+ assert.throws(()=>score(rows),/CONFLICTING_EVENT_START/);
+});

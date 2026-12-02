@@ -22,9 +22,44 @@ function metrics(rows,key){
  }
  return {brier:brier/rows.length,logLoss:logLoss/rows.length,meanProbability:mean/rows.length,observedRate:wins/rows.length};
 }
+// Prespecified descriptive paired bootstrap. Resample whole observed UTC
+// calendar weeks, never individual selections. Cross-week dependence, selection
+// bias and missing observations are not removed by this calculation.
+const DAY=86400000,WEEK=7*DAY,REPLICATES=2000;
+function weekUncertainty(rows,eventCount){
+ const blocks=new Map();
+ // Canonical order makes resampling reproducible even if input rows are shuffled.
+ for(const r of [...rows].sort((a,b)=>a.predictionId<b.predictionId?-1:a.predictionId>b.predictionId?1:0)){
+  const week=Math.floor((time(r.scheduledStart)+3*DAY)/WEEK);
+  const y=r.result==='WIN'?1:0;
+  const d=(r.benchmarkProbability-y)**2-(r.modelProbability-y)**2;
+  const block=blocks.get(week)||{sum:0,n:0};
+  block.sum+=d;block.n++;blocks.set(week,block);
+ }
+ const observed=[...blocks].sort((a,b)=>a[0]-b[0]).map(x=>x[1]);
+ const k=observed.length,largest=rows.length?Math.max(...observed.map(b=>b.n))/rows.length:null;
+ const result={method:'UTC_WEEK_PAIRED_CLUSTER_BOOTSTRAP_V1',status:'INSUFFICIENT_BLOCK_SAMPLE',observedWeeks:k,maxWeekShare:largest,nominalLevel:.95,replicates:0,interval:null};
+ if(rows.length<200||eventCount<100||k<20)return result;
+ if(k>520)return {...result,status:'BLOCK_COUNT_LIMIT'};
+ if(largest>.2)return {...result,status:'CONCENTRATED_BLOCK_SAMPLE'};
+ const blockMeans=observed.map(b=>b.sum/b.n);
+ if(Math.max(...blockMeans)-Math.min(...blockMeans)<1e-12)return {...result,status:'DEGENERATE_BLOCK_VARIATION'};
+ // Fixed seed, bounded work, ratio of sums to keep the observation-weighted estimand.
+ let seed=0x2c9277b5;
+ const next=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)/4294967296};
+ const draws=[];
+ for(let i=0;i<REPLICATES;i++){
+  let sum=0,n=0;
+  for(let j=0;j<k;j++){const b=observed[Math.floor(next()*k)];sum+=b.sum;n+=b.n;}
+  draws.push(sum/n);
+ }
+ draws.sort((a,b)=>a-b);
+ const q=p=>{const i=(draws.length-1)*p,lo=Math.floor(i),hi=Math.ceil(i);return draws[lo]+(draws[hi]-draws[lo])*(i-lo)};
+ return {...result,status:'DESCRIPTIVE_INTERVAL_ONLY',replicates:REPLICATES,interval:{lower:q(.025),upper:q(.975)}};
+}
 export function scoreForwardResearch({scope,asOf,expectedLocks,rows}){
  if(!scope||!keys.every(k=>nonblank(scope[k]))||!Array.isArray(rows)||!Number.isSafeInteger(expectedLocks)||expectedLocks<0||expectedLocks>20000||rows.length!==expectedLocks)throw Error('INCOMPLETE_OR_INVALID_COHORT');
- const end=time(asOf),ids=new Set(),selections=new Set(),scored=[],paired=[];
+ const end=time(asOf),ids=new Set(),selections=new Set(),eventStarts=new Map(),scored=[],paired=[];
  let pending=0,voided=0;
  for(const r of rows){
   if(!r||!keys.every(k=>r[k]===scope[k])||!nonblank(r.predictionId)||!nonblank(r.eventId)||!nonblank(r.selectionId)||!sha(r.lockDigest)||!probability(r.modelProbability))throw Error('INVALID_FORECAST_IDENTITY');
@@ -33,6 +68,8 @@ export function scoreForwardResearch({scope,asOf,expectedLocks,rows}){
   ids.add(r.predictionId);selections.add(selection);
   const locked=time(r.lockedAt),trained=time(r.trainedThrough),start=time(r.scheduledStart);
   if(trained>=locked||locked>=start||locked>end)throw Error('FORECAST_TIME_ORDER');
+  if(eventStarts.has(r.eventId)&&eventStarts.get(r.eventId)!==start)throw Error('CONFLICTING_EVENT_START');
+  eventStarts.set(r.eventId,start);
   const hasBenchmark=r.benchmarkProbability!==null;
   if(hasBenchmark){
    if(!probability(r.benchmarkProbability)||!sha(r.benchmarkDigest)||time(r.benchmarkObservedAt)>locked)throw Error('INVALID_BENCHMARK');
@@ -59,6 +96,7 @@ export function scoreForwardResearch({scope,asOf,expectedLocks,rows}){
   pairedBrierImprovement:modelPaired&&benchmark?benchmark.brier-modelPaired.brier:null,
   pairedLogLossImprovement:modelPaired&&benchmark?benchmark.logLoss-modelPaired.logLoss:null,
   brierSkill:modelPaired&&benchmark&&benchmark.brier>0?1-modelPaired.brier/benchmark.brier:null,
+  pairedBrierUncertainty:weekUncertainty(paired,pairedEventCount),
   // Same-event selections may be correlated. Counts do not establish independence.
   sampleStatus:paired.length>=200&&pairedEventCount>=100?'DESCRIPTIVE_REVIEW_ONLY':'INSUFFICIENT_PAIRED_SAMPLE',
   provenanceCertified:false,profitabilityCertified:false,modelAuthorized:false
