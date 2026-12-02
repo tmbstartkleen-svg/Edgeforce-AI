@@ -1,0 +1,14 @@
+export function observedProbability(value:unknown):number|undefined;
+export function observedIdentity(value:unknown):string|undefined;
+export function observedTimestamp(value:unknown):string|undefined;
+export function referenceBook(bidValue:unknown,askValue:unknown):{bid:number|undefined;ask:number|undefined};
+export function explicitBinaryPrices(outcomesValue:unknown,pricesValue:unknown):{yes:number;no:number}|null;
+export function dedupeReferenceContracts<T extends {source:string;id:string;title:string;venueType?:string;sourceEventId?:string;sourceObservedAt?:string;yesProbability:number;noProbability:number;noProbabilityKind?:string;bidProbability?:number;askProbability?:number;modelProbability:number;volume?:number;liquidity?:number}>(rows:T[],now?:number):{contracts:T[];withheldGroups:number};
+export function observedTradeTimestamp(value:unknown,now?:number):string|undefined;
+export function observedTradeSize(value:unknown):number|undefined;
+export function observedKalshiPrice(dollars:unknown,cents:unknown):number|undefined;
+export function binaryTradeEvidence(outcome:unknown,side:unknown,price:unknown,size:unknown):{outcome:'YES'|'NO';side:'BUY'|'SELL';direction:'YES'|'NO';yesPrice:number;signedYesFlow:number}|undefined;
+export function observedYesTradePrice(outcome:unknown,price:unknown):number|undefined;
+export type ObservedDip={peakAt:string;peakPrice:number;troughAt:string;troughPrice:number;drawdown:number;postTroughHigh:number;recoveredFraction:number};
+export type ObservedDipPath={status:'OBSERVED_REFERENCE_PATH'|'INSUFFICIENT_CONTIGUOUS_OBSERVATIONS';samples:number;segments:number;excluded:number;ambiguousTimes:number;gapBreaks:number;maxGapMs:number;yesDip:ObservedDip|null;impliedNoDip:ObservedDip|null;executable:false};
+export function summarizeObservedDipPath(trades:ReadonlyArray<{outcome?:string;price:number;timestamp:string}>,now?:number,maxGapMs?:number):ObservedDipPath;

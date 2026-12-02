@@ -1,6 +1,7 @@
 import {fetchWithFailover} from './providers/failover';
 import {fetchPublicKalshi} from './providers/kalshi';
 import {fetchPublicPolymarket} from './providers/polymarket';
+import {observedProbability,observedIdentity,observedTimestamp,referenceBook,dedupeReferenceContracts} from './intelligence-core/prediction-observation-evidence.mjs';
 
 export type PredictionVenueType='PREDICTION_PROVIDER'|'PREDICTION_EXCHANGE';
 
@@ -21,6 +22,7 @@ export type PredictionContract={
   venueType?:PredictionVenueType;
   sourceObservedAt?:string;
   sourceEventId?:string;
+  noProbabilityKind?:'OBSERVED_REFERENCE'|'IMPLIED_COMPLEMENT';
 };
 
 export type PredictionSourceStatus={
@@ -33,11 +35,6 @@ export type PredictionSourceStatus={
 const obj=(v:unknown):Record<string,unknown>=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,unknown>:{};
 const str=(v:unknown,fallback='')=>typeof v==='string'?v:fallback;
 const num=(v:unknown,fallback=0)=>typeof v==='number'&&Number.isFinite(v)?v:fallback;
-const probability=(v:unknown,fallback=.5)=>{
-  const n=num(v,fallback);
-  if(n>1&&n<=100)return n/100;
-  return Math.max(.001,Math.min(.999,n));
-};
 
 function rows(payload:unknown):unknown[]{
   if(Array.isArray(payload))return payload;
@@ -50,49 +47,36 @@ function rows(payload:unknown):unknown[]{
 }
 
 export function normalizePredictionMarkets(payload:unknown,source='prediction-provider'):PredictionContract[]{
-  return rows(payload).map((value,index)=>{
+  return rows(payload).flatMap(value=>{
     const row=obj(value);
-    const yes=probability(row.yesProbability ?? row.yes_probability ?? row.yesPrice ?? row.yes_price ?? row.probability,.5);
-    const model=probability(row.modelProbability ?? row.model_probability,yes);
-    const bidRaw=num(row.bidProbability ?? row.bid_probability ?? row.bid,Number.NaN);
-    const askRaw=num(row.askProbability ?? row.ask_probability ?? row.ask,Number.NaN);
+    const id=observedIdentity(row.id),title=observedIdentity(row.title??row.question??row.name);
+    const yes=observedProbability(row.yesProbability ?? row.yes_probability ?? row.yesPrice ?? row.yes_price ?? row.probability);
+    const no=observedProbability(row.noProbability ?? row.no_probability ?? row.noPrice ?? row.no_price);
+    // A configured adapter must supply an actual binary pair on the 0–1 scale.
+    if(!id||!title||yes===undefined||no===undefined)return [];
+    const model=observedProbability(row.modelProbability ?? row.model_probability)??yes;
+    const {bid,ask}=referenceBook(row.bidProbability ?? row.bid_probability ?? row.bid,row.askProbability ?? row.ask_probability ?? row.ask);
     const volume=num(row.volume,0);
     const liquidity=num(row.liquidity,0);
-    return {
-      id:str(row.id,source+'-'+index),
-      title:str(row.title,str(row.question,str(row.name,'Contract '+(index+1)))),
+    return [{
+      id,title,
       category:str(row.category,str(row.group,'Prediction Market')),
       yesProbability:yes,
-      noProbability:1-yes,
+      noProbability:no,
+      noProbabilityKind:'OBSERVED_REFERENCE' as const,
       modelProbability:model,
       probabilityDifference:model-yes,
       volume:volume>0?volume:undefined,
       liquidity:liquidity>0?liquidity:undefined,
-      bidProbability:Number.isFinite(bidRaw)?probability(bidRaw,yes):undefined,
-      askProbability:Number.isFinite(askRaw)?probability(askRaw,yes):undefined,
+      bidProbability:bid,
+      askProbability:ask,
       expiresAt:str(row.expiresAt,str(row.expires_at,str(row.closeTime,str(row.close_time,''))))||undefined,
       source,
-      sourceObservedAt:str(row.observedAt,str(row.updatedAt,str(row.timestamp,'')))||undefined,
+      sourceObservedAt:observedTimestamp(row.observedAt??row.updatedAt??row.timestamp),
       sourceEventId:str(row.eventId,str(row.gameId,''))||undefined,
-      venueType:'PREDICTION_PROVIDER'
-    };
+      venueType:'PREDICTION_PROVIDER' as const
+    }];
   });
-}
-
-function dedupeContracts(rows:PredictionContract[]){
- const map=new Map<string,PredictionContract>();
- for(const row of rows){
-  const key=[row.source,row.id].join('|').toLowerCase();
-  const prior=map.get(key);
-  if(!prior){
-   map.set(key,row);
-   continue;
-  }
-  const priorDepth=(prior.volume??0)+(prior.liquidity??0);
-  const nextDepth=(row.volume??0)+(row.liquidity??0);
-  if(nextDepth>priorDepth)map.set(key,row);
- }
- return [...map.values()];
 }
 
 export async function fetchPredictionMarkets(options?:{maxContracts?:number}){
@@ -107,7 +91,7 @@ export async function fetchPredictionMarkets(options?:{maxContracts?:number}){
    ?normalizePredictionMarkets(configured.data,configuredSource)
    :[];
 
-  const contracts=dedupeContracts([
+  const {contracts,withheldGroups}=dedupeReferenceContracts<PredictionContract>([
    ...configuredContracts,
    ...(kalshi.ok?kalshi.contracts:[]),
    ...(polymarket.ok?polymarket.contracts:[])
@@ -144,6 +128,8 @@ export async function fetchPredictionMarkets(options?:{maxContracts?:number}){
   const warnings=sources
    .filter(x=>!x.ok)
    .map(x=>`${x.source}: ${x.error||'feed unavailable'}`);
+  if(withheldGroups)warnings.push(`${withheldGroups} prediction-market identity groups withheld: conflicting or future-dated evidence`);
+  if(configured.ok&&!configuredContracts.length)warnings.push(`${configuredSource}: no valid identified binary observations with explicit 0–1 Yes and No prices`);
 
   return {
    mode:ranked.length?'live':configured.attempts.length?'failed':'unconfigured',

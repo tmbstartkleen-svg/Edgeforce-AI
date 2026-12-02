@@ -26,3 +26,14 @@ This checklist is for simulated single-market trading only. No parlays, exchange
 ## Release gates
 All checks require recorded evidence. Passing unit tests alone is not certification.
 No production deployment or live order execution is authorized by this checklist.
+
+## Remote paper-session review (V215)
+The remote operations workspace has a dedicated Paper Scalping tab. The worker route is `/api/operations/paper-scalp-review`. It requires the existing operator bearer token and exact venue, market and outcome IDs.
+
+- `PAPER_SCALP_DB`: dedicated, isolated D1 database binding. Never reuse the production intelligence database. Apply the reviewed `PAPER_SCALP_LEDGER_SQL` schema explicitly to a disposable staging database before enabling review.
+- `PAPER_SCALP_REVIEW_ENABLED`: absent/false by default; required for authenticated GET requests.
+- `PAPER_SCALP_HALT_ENABLED`: absent/false by default; required for an explicitly confirmed POST halt. A halt cancels resting paper orders but does not liquidate inventory.
+- The panel displays persisted capital, assumed fees, inventory, order/fill history, risk limits, and processing timestamps. Missing/invalid sessions are errors, not zero-valued evidence.
+- Session creation and observation ingestion are not exposed by this route. No cron, exchange polling, actual order endpoints, paid provider requests or live-trading permissions are introduced.
+
+Before release: certify the isolated binding, initialize a funded test session through the reviewed internal initializer, replay recorded exchange observations, verify restart and concurrent-write behavior against actual staging D1, inspect the rendered remote panel, and confirm the halt survives reload. Verify market behavior data collection and portfolio-level risk independently. Unit-test coverage does not prove deployed readiness.

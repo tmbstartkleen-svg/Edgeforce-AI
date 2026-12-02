@@ -1,3 +1,4 @@
+import {explicitBinaryPrices,observedIdentity,referenceBook} from '../intelligence-core/prediction-observation-evidence.mjs';
 type GammaMarket={
  id?:string;
  question?:string;
@@ -16,14 +17,6 @@ type GammaMarket={
  active?:boolean;
 };
 
-const parseArray=(value:unknown):unknown[]=>{
- if(Array.isArray(value))return value;
- if(typeof value==='string'){
-  try{const parsed=JSON.parse(value);return Array.isArray(parsed)?parsed:[]}catch{return []}
- }
- return [];
-};
-
 export async function fetchPublicPolymarket(){
  if(process.env.POLYMARKET_ENABLED==='false')return {ok:false,source:'Polymarket',contracts:[],error:'Polymarket public feed disabled'};
  const controller=new AbortController();
@@ -33,29 +26,30 @@ export async function fetchPublicPolymarket(){
   const res=await fetch(url,{headers:{Accept:'application/json'},cache:'no-store',signal:controller.signal});
   if(!res.ok)return {ok:false,source:'Polymarket',contracts:[],error:`HTTP ${res.status}`};
   const rows=await res.json() as GammaMarket[];
-  const contracts=(Array.isArray(rows)?rows:[]).map((row,index)=>{
-   const outcomes=parseArray(row.outcomes).map(String);
-   const prices=parseArray(row.outcomePrices).map(Number);
-   const yesIndex=Math.max(0,outcomes.findIndex(x=>x.toLowerCase()==='yes'));
-   const yes=Number.isFinite(prices[yesIndex])?Math.max(.001,Math.min(.999,prices[yesIndex])):.5;
+  const contracts=(Array.isArray(rows)?rows:[]).flatMap(row=>{
+   if(!row||row.closed===true||row.active===false)return [];
+   const id=observedIdentity(row.id),title=observedIdentity(row.question??row.title);
+   const prices=explicitBinaryPrices(row.outcomes,row.outcomePrices);
+   if(!id||!title||!prices)return [];
+   const {yes,no}=prices;
    const volume=Number(row.volumeNum??row.volume??0);
    const liquidity=Number(row.liquidity??0);
-   const bid=Number(row.bestBid);
-   const ask=Number(row.bestAsk);
-   return {
-    id:String(row.id||`polymarket-${index}`),
-    title:String(row.question||row.title||`Polymarket ${index+1}`),
+   // Gamma bid/ask orientation is not certified for reversed outcome order.
+   // Keep the observed pair as a reference; do not attach an ambiguous book.
+   const {bid,ask}=referenceBook(undefined,undefined);
+   return [{
+    id,title,
     category:String(row.category||'Polymarket'),
-    yesProbability:yes,noProbability:1-yes,modelProbability:yes,probabilityDifference:0,
+    yesProbability:yes,noProbability:no,noProbabilityKind:'OBSERVED_REFERENCE' as const,modelProbability:yes,probabilityDifference:0,
     volume:Number.isFinite(volume)&&volume>0?volume:undefined,
     liquidity:Number.isFinite(liquidity)&&liquidity>0?liquidity:undefined,
-    bidProbability:Number.isFinite(bid)&&bid>0?Math.max(.001,Math.min(.999,bid)):undefined,
-    askProbability:Number.isFinite(ask)&&ask>0?Math.max(.001,Math.min(.999,ask)):undefined,
+    bidProbability:bid,
+    askProbability:ask,
     expiresAt:String(row.endDate||row.end_date_iso||'')||undefined,
     source:'Polymarket',
     venueType:'PREDICTION_EXCHANGE' as const
-   };
-  }).filter(x=>x.title&&x.yesProbability>0&&x.yesProbability<1);
+   }];
+  });
   return {ok:contracts.length>0,source:'Polymarket',contracts,error:contracts.length?undefined:'No public markets returned'};
  }catch(error){
   return {ok:false,source:'Polymarket',contracts:[],error:error instanceof Error?error.message:'Polymarket request failed'};

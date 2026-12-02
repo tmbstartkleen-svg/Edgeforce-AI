@@ -1,3 +1,9 @@
+import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {spawnSync} from 'node:child_process';
+import {verifyLockedWorkspacePreview,protectedWorkspaceRoutes} from '../scripts/workspace-preview-check.mjs';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFileSync} from 'node:fs';
@@ -124,4 +130,55 @@ test('Cloudflare deployment primes real core automations and topology only after
  assert.match(topologyBody,/\.ready==true/);
  assert.match(topologyBody,/\.primaryCurrent==true/);
  assert.match(topologyBody,/\.currentCommit==\$commit/);
+});
+
+test('derived preview configs omit production data bindings and stamp the candidate SHA',()=>{
+ const dir=mkdtempSync(join(tmpdir(),'edgeforce-preview-'));
+ try{
+  mkdirSync(join(dir,'dist/server'),{recursive:true});
+  const original={name:'edgeforce-ai',main:'index.js',account_id:'test-account',vars:{DEFAULT_BANKROLL:'1000',CRON_SECRET:'not-for-preview'},d1_databases:[{binding:'INTELLIGENCE_DB',database_id:'production-db'}],durable_objects:{bindings:[{name:'ROOM',class_name:'Room'}]},migrations:[{tag:'v1',new_sqlite_classes:['Room']}],triggers:{crons:['* * * * *']},routes:['production.test/*'],previews:{vars:{CRON_SECRET:'old-secret'}}};
+  const source=join(dir,'dist/server/wrangler.json');writeFileSync(source,JSON.stringify(original));
+  const sha='b'.repeat(40);
+  const result=spawnSync(process.execPath,[fileURLToPath(new URL('../scripts/prepare-cloudflare-temporary-preview.mjs',import.meta.url))],{cwd:dir,env:{...process.env,GITHUB_SHA:sha,CI:'true'},encoding:'utf8'});
+  assert.equal(result.status,0,result.stderr);
+  const temp=JSON.parse(readFileSync(join(dir,'dist/server/wrangler.temporary.json'),'utf8'));
+  const named=JSON.parse(readFileSync(join(dir,'dist/server/wrangler.preview.json'),'utf8'));
+  assert.equal(temp.vars.DEPLOYMENT_COMMIT,sha);
+  assert.equal(named.previews.vars.DEPLOYMENT_COMMIT,sha);
+  for(const c of [temp,named]){
+   assert.equal(c.d1_databases,undefined);assert.equal(c.triggers,undefined);assert.equal(c.routes,undefined);assert.equal(c.vars.CRON_SECRET,undefined);
+  }
+  assert.equal(temp.durable_objects,undefined);assert.equal(temp.migrations,undefined);assert.equal(temp.previews,undefined);
+  assert.equal(named.previews.d1_databases,undefined);assert.equal(named.previews.vars.CRON_SECRET,undefined);
+  assert.deepEqual(JSON.parse(readFileSync(source,'utf8')),original);
+ }finally{rmSync(dir,{recursive:true,force:true})}
+});
+const previewShell='<html><input type="password">Operator authentication Arbitrage Finder Odds Screen In-Game Monitor Portfolio EV Paper Scalping Sportsbook Coverage Release Readiness Connect to view your operational data</html>';
+function previewFetch(override){
+ const paths=[];
+ return {paths,fetchImpl:async(url,init)=>{
+  assert.equal(url.origin,'https://preview.example.test');assert.equal(init.method,'GET');
+  assert.equal(init.redirect,'error');assert.equal(init.headers,undefined);
+  paths.push(url.pathname);
+  const custom=override?.(url.pathname);if(custom)return custom;
+  if(url.pathname==='/operations/dashboard')return new Response(previewShell,{headers:{'content-type':'text/html'}});
+  const entry=protectedWorkspaceRoutes.find(([p])=>p===url.pathname);
+  assert.ok(entry);
+  return Response.json({ok:false,error:entry[1]||'UNAUTHORIZED'},{status:entry[1]?503:401,headers:{'cache-control':'private, no-store'}});
+ }};
+}
+test('hosted workspace smoke checks actual locked navigation and every protected GET route without credentials',async()=>{
+ const stub=previewFetch();
+ const r=await verifyLockedWorkspacePreview('https://preview.example.test',{fetchImpl:stub.fetchImpl});
+ assert.equal(stub.paths.length,13);assert.equal(r.checks.length,12);assert.equal(r.shellHttpStatus,200);
+ assert.equal(r.authenticatedDataVerified,false);assert.equal(r.visualRenderingVerified,false);assert.equal(r.productionPromotionAuthorized,false);
+});
+test('hosted workspace smoke fails on missing shell, exposed data, generic 503 or cacheable auth refusal',async()=>{
+ const first=protectedWorkspaceRoutes[0][0];
+ for(const override of [
+  p=>p==='/operations/dashboard'?new Response('<html>Unrelated page</html>',{headers:{'content-type':'text/html'}}):null,
+  p=>p===first?Response.json({ok:true},{headers:{'cache-control':'no-store'}}):null,
+  p=>p===first?Response.json({ok:false,error:'DATABASE_FAILURE'},{status:503,headers:{'cache-control':'no-store'}}):null,
+  p=>p===first?Response.json({ok:false,error:'UNAUTHORIZED'},{status:401}):null
+ ])await assert.rejects(verifyLockedWorkspacePreview('https://preview.example.test',{fetchImpl:previewFetch(override).fetchImpl}));
 });

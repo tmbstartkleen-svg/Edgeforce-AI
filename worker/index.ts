@@ -1,4 +1,7 @@
 import {d1SportsEvidence} from './d1-sports-evidence';
+import {d1InGameReview} from './d1-in-game-review';
+import {d1ProviderArchiveReview} from './d1-provider-archive-review';
+import {workspaceReleaseReview} from './workspace-release-review';
 import handler from 'vinext/server/fetch-handler';
 import {atlasGateway} from './atlas-mission-gateway';
 import {d1CoverageGateway} from './d1-coverage';
@@ -9,6 +12,8 @@ import {predictionCatalogGateway} from './prediction-public-catalog';
 import {predictionOrderbookGateway} from './prediction-orderbook-review';
 import {predictionWatchLedger} from './prediction-watch-ledger';
 import {predictionLaunchAudit} from './prediction-launch-audit';
+import {paperScalpReviewGateway} from './paper-scalp-review';
+import {persistedWagerReviewGateway} from '../src/lib/persistedWagerReview';
 export {AtlasMissionRoom} from './atlas-mission-room';
 import {kalshiConnectionDiagnostic} from './kalshi-connection-diagnostic';
 import {d1PilotReadiness} from './d1-pilot';
@@ -98,7 +103,12 @@ async function runDailyShard(controller:ScheduledControllerLike,env:EdgeforceEnv
 const worker={
  fetch(request:Request,env:EdgeforceEnv,ctx:ExecutionContextLike){
   const pathname=new URL(request.url).pathname;
+  if(pathname==='/api/operations/workspace-release-review')return withDatabaseScope(()=>workspaceReleaseReview(request,env),env,ctx);
+  if(pathname==='/api/operations/provider-archive-review')return d1ProviderArchiveReview(request,env);
+  if(pathname==='/api/operations/in-game-review')return d1InGameReview(request,env);
   if(pathname==='/api/operations/sports-evidence')return d1SportsEvidence(request,env);
+  if(pathname==='/api/operations/portfolio-review')return withDatabaseScope(()=>persistedWagerReviewGateway(request,env.CRON_SECRET),env,ctx);
+  if(pathname==='/api/operations/paper-scalp-review')return paperScalpReviewGateway(request,env);
   if(pathname==='/api/operations/prediction-launch-audit')return predictionLaunchAudit(request,env);
   if(pathname==='/api/operations/prediction-watches')return predictionWatchLedger(request,env);
   if(pathname==='/api/operations/prediction-orderbooks')return predictionOrderbookGateway(request,env);

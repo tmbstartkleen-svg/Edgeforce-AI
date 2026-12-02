@@ -1,4 +1,5 @@
 import type {PredictionContract} from './predictionMarkets';
+import {observedIdentity,observedProbability,observedTradeTimestamp,observedTradeSize,observedKalshiPrice,binaryTradeEvidence,observedYesTradePrice,summarizeObservedDipPath,type ObservedDipPath} from './intelligence-core/prediction-observation-evidence.mjs';
 
 export type PredictionVenue='Kalshi'|'Polymarket';
 
@@ -8,6 +9,7 @@ export type PredictionTrade={
  marketId:string;
  title:string;
  outcome?:string;
+ side?:'BUY'|'SELL';
  direction:'YES'|'NO'|'BUY'|'SELL'|'UNKNOWN';
  price:number;
  size:number;
@@ -15,6 +17,7 @@ export type PredictionTrade={
  signedYesFlow:number;
  timestamp:string;
  traderId?:string;
+ referenceEvidenceVersion?:'V209_DIRECT_TRADE';
 };
 
 export type FlowWindow='1H'|'4H'|'12H'|'24H';
@@ -47,35 +50,8 @@ export type CrossVenueGap={
 };
 
 const clamp=(n:number,min=0,max=1)=>Math.max(min,Math.min(max,n));
-const asNum=(value:unknown,fallback=0)=>{
- const n=Number(value);
- return Number.isFinite(n)?n:fallback;
-};
 const asStr=(value:unknown,fallback='')=>typeof value==='string'?value:fallback;
 const obj=(value:unknown):Record<string,unknown>=>value&&typeof value==='object'&&!Array.isArray(value)?value as Record<string,unknown>:{};
-
-function parseDollarProbability(value:unknown,fallback=0){
- const n=asNum(value,NaN);
- if(!Number.isFinite(n))return fallback;
- return clamp(n>1?n/100:n,.001,.999);
-}
-
-function parseUnixOrIso(value:unknown){
- if(typeof value==='number'&&Number.isFinite(value)){
-  const ms=value>1e12?value:value*1000;
-  return new Date(ms).toISOString();
- }
- if(typeof value==='string'&&value){
-  const n=Number(value);
-  if(Number.isFinite(n)&&/^\d+(\.\d+)?$/.test(value.trim())){
-   const ms=n>1e12?n:n*1000;
-   return new Date(ms).toISOString();
-  }
-  const d=new Date(value);
-  if(!Number.isNaN(d.getTime()))return d.toISOString();
- }
- return new Date().toISOString();
-}
 
 async function fetchJson(url:string,timeoutMs=8000){
  const controller=new AbortController();
@@ -101,22 +77,27 @@ export async function fetchKalshiTrades(limit=500):Promise<{ok:boolean;trades:Pr
  const rows=Array.isArray(result.data)?result.data:Array.isArray(root.trades)?root.trades:[];
  const trades=rows.map((value,index):PredictionTrade|null=>{
   const row=obj(value);
-  const ticker=asStr(row.ticker,asStr(row.market_ticker,asStr(row.marketTicker,'')));
+  const ticker=observedIdentity(row.ticker??row.market_ticker??row.marketTicker);
   if(!ticker)return null;
   const taker=asStr(row.taker_side,asStr(row.takerSide,'')).toLowerCase();
-  const yes=parseDollarProbability(row.yes_price_dollars ?? row.yes_price ?? row.yesPriceDollars ?? row.yesPrice,.5);
-  const no=parseDollarProbability(row.no_price_dollars ?? row.no_price ?? row.noPriceDollars ?? row.noPrice,1-yes);
-  const size=Math.max(0,asNum(row.count_fp ?? row.count ?? row.size ?? row.quantity,0));
-  const direction=taker==='yes'?'YES':taker==='no'?'NO':'UNKNOWN';
+  const yes=observedKalshiPrice(row.yes_price_dollars??row.yesPriceDollars,row.yes_price??row.yesPrice);
+  const no=observedKalshiPrice(row.no_price_dollars??row.noPriceDollars,row.no_price??row.noPrice);
+  const size=observedTradeSize(row.count_fp??row.count??row.size??row.quantity);
+  if(taker!=='yes'&&taker!=='no')return null;
+  const direction=taker==='yes'?'YES':'NO';
   const price=direction==='NO'?no:yes;
+  const timestamp=observedTradeTimestamp(row.created_time??row.createdTime??row.ts??row.timestamp);
+  if(price===undefined||size===undefined||!timestamp)return null;
   const notional=size*price;
-  const signedYesFlow=direction==='YES'?notional:direction==='NO'?-notional:0;
-  const timestamp=parseUnixOrIso(row.created_time ?? row.createdTime ?? row.ts ?? row.timestamp);
+  if(!Number.isFinite(notional))return null;
+  const signedYesFlow=direction==='YES'?notional:-notional;
   return {
    id:asStr(row.trade_id,asStr(row.tradeId,`kalshi-${ticker}-${timestamp}-${index}`)),
    venue:'Kalshi',
    marketId:ticker,
    title:ticker,
+   outcome:direction,
+   referenceEvidenceVersion:observedIdentity(row.trade_id??row.tradeId)?'V209_DIRECT_TRADE':undefined,
    direction,
    price,size,notional,signedYesFlow,timestamp
   };
@@ -135,27 +116,28 @@ export async function fetchPolymarketTrades(limit=500):Promise<{ok:boolean;trade
  const rows=Array.isArray(result.data)?result.data:Array.isArray(root.data)?root.data:[];
  const trades=rows.map((value,index):PredictionTrade|null=>{
   const row=obj(value);
-  const marketId=asStr(row.conditionId,asStr(row.condition_id,asStr(row.market,'')));
+  const marketId=observedIdentity(row.conditionId??row.condition_id??row.market);
   if(!marketId)return null;
   const outcome=asStr(row.outcome,'');
   const side=asStr(row.side,'').toUpperCase();
-  const price=clamp(asNum(row.price,.5),.001,.999);
-  const size=Math.max(0,asNum(row.size,0));
+  const price=observedProbability(row.price);
+  const size=observedTradeSize(row.size);
+  const timestamp=observedTradeTimestamp(row.timestamp??row.created_at??row.createdAt);
+  if(price===undefined||size===undefined||!timestamp||(side!=='BUY'&&side!=='SELL'))return null;
   const notional=size*price;
-  const out=outcome.toLowerCase();
-  const isYes=out==='yes'||out==='y'||out==='true';
-  const isNo=out==='no'||out==='n'||out==='false';
-  let signedYesFlow=0;
-  if(isYes)signedYesFlow=side==='BUY'?notional:side==='SELL'?-notional:0;
-  else if(isNo)signedYesFlow=side==='BUY'?-notional:side==='SELL'?notional:0;
-  const label:PredictionTrade['direction']=isYes?(side==='BUY'?'YES':'NO'):isNo?(side==='BUY'?'NO':'YES'):(side==='BUY'?'BUY':side==='SELL'?'SELL':'UNKNOWN');
-  const timestamp=parseUnixOrIso(row.timestamp ?? row.created_at ?? row.createdAt);
+  if(!Number.isFinite(notional))return null;
+  const binary=binaryTradeEvidence(outcome,side,price,size);
+  const signedYesFlow=binary?.signedYesFlow??0;
+  const label:PredictionTrade['direction']=binary?.direction??'UNKNOWN';
   return {
    id:asStr(row.transactionHash,asStr(row.id,`poly-${marketId}-${timestamp}-${index}`)),
    venue:'Polymarket',
    marketId,
    title:asStr(row.title,asStr(row.question,marketId)),
-   outcome:outcome||undefined,
+   outcome:binary?.outcome??(outcome||undefined),
+   // A transaction hash alone is not a unique fill identifier.
+   referenceEvidenceVersion:binary&&observedIdentity(row.id)&&!observedIdentity(row.transactionHash)?'V209_DIRECT_TRADE':undefined,
+   side,
    direction:label,
    price,size,notional,signedYesFlow,timestamp,
    traderId:asStr(row.proxyWallet,asStr(row.user,''))||undefined
@@ -188,13 +170,14 @@ export function summarizeFlow(trades:PredictionTrade[],window:FlowWindow,now=Dat
  const groups=new Map<string,PredictionTrade[]>();
  for(const trade of trades){
   const ts=new Date(trade.timestamp).getTime();
-  if(!Number.isFinite(ts)||ts<cutoff)continue;
+  if(!Number.isFinite(ts)||ts<cutoff||ts>now)continue;
   const key=[trade.venue,trade.marketId].join('|');
   groups.set(key,[...(groups.get(key)||[]),trade]);
  }
  const out:FlowSummary[]=[];
  for(const [key,rows] of groups){
   const grossNotional=rows.reduce((s,x)=>s+x.notional,0);
+  const binaryNotional=rows.filter(x=>observedYesTradePrice(x.outcome,x.price)!==undefined).reduce((s,x)=>s+x.notional,0);
   const netYesFlow=rows.reduce((s,x)=>s+x.signedYesFlow,0);
   const traderIds=new Set(rows.map(x=>x.traderId).filter(Boolean));
   const lastTradeAt=[...rows].sort((a,b)=>new Date(b.timestamp).getTime()-new Date(a.timestamp).getTime())[0]?.timestamp||new Date().toISOString();
@@ -208,7 +191,7 @@ export function summarizeFlow(trades:PredictionTrade[],window:FlowWindow,now=Dat
    uniqueTraders:traderIds.size,
    grossNotional,
    netYesFlow,
-   yesShare:grossNotional?clamp(.5+netYesFlow/(2*grossNotional)):0.5,
+   yesShare:binaryNotional?clamp(.5+netYesFlow/(2*binaryNotional)):0.5,
    lastTradeAt
   });
  }
@@ -227,30 +210,28 @@ export type MarketMover={
  latestYesProbability:number;
  probabilityChange:number;
  absoluteChange:number;
+ observedDipPath?:ObservedDipPath;
  lastTradeAt:string;
 };
 
-function yesEquivalentPrice(trade:PredictionTrade){
- if(trade.direction==='NO')return clamp(1-trade.price,.001,.999);
- return clamp(trade.price,.001,.999);
-}
 
 export function marketMovers(trades:PredictionTrade[],window:FlowWindow='4H',limit=40,now=Date.now()):MarketMover[]{
  const cutoff=now-windowMs(window);
  const groups=new Map<string,PredictionTrade[]>();
  for(const trade of trades){
   const ts=new Date(trade.timestamp).getTime();
-  if(!Number.isFinite(ts)||ts<cutoff)continue;
+  if(!Number.isFinite(ts)||ts<cutoff||ts>now)continue;
   const key=[trade.venue,trade.marketId].join('|');
   groups.set(key,[...(groups.get(key)||[]),trade]);
  }
  const movers:MarketMover[]=[];
  for(const rows of groups.values()){
-  const ordered=[...rows].sort((a,b)=>new Date(a.timestamp).getTime()-new Date(b.timestamp).getTime());
-  if(!ordered.length)continue;
+  const ordered=rows.filter(x=>observedYesTradePrice(x.outcome,x.price)!==undefined).sort((a,b)=>new Date(a.timestamp).getTime()-new Date(b.timestamp).getTime());
+  if(ordered.length<2)continue;
   const first=ordered[0],last=ordered[ordered.length-1];
-  const start=yesEquivalentPrice(first);
-  const latest=yesEquivalentPrice(last);
+  const start=observedYesTradePrice(first.outcome,first.price);
+  const latest=observedYesTradePrice(last.outcome,last.price);
+  if(start===undefined||latest===undefined)continue;
   const delta=latest-start;
   movers.push({
    venue:last.venue,
@@ -264,6 +245,7 @@ export function marketMovers(trades:PredictionTrade[],window:FlowWindow='4H',lim
    latestYesProbability:latest,
    probabilityChange:delta,
    absoluteChange:Math.abs(delta),
+   observedDipPath:summarizeObservedDipPath(rows,now),
    lastTradeAt:last.timestamp
   });
  }
@@ -319,7 +301,8 @@ export function crossVenueGaps(contracts:PredictionContract[],limit=30):CrossVen
    higherVenue:gap<=0?'Polymarket':'Kalshi',
    lowerProbability:Math.min(k.yesProbability,best.yesProbability),
    higherProbability:Math.max(k.yesProbability,best.yesProbability),
-   matchQuality:bestSim>=.72?'STRONG':'HEURISTIC'
+   // Title overlap is discovery evidence only; exact fixture and settlement mapping is not established.
+   matchQuality:'HEURISTIC'
   });
  }
  const seen=new Set<string>();

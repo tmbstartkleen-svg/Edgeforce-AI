@@ -13,8 +13,8 @@ export default function PredictionArbitrageStudio({operatorToken}:{operatorToken
  const [yesExchange,setYesExchange]=useState('Kalshi');
  const [noExchange,setNoExchange]=useState('Polymarket');
  const [yes,setYes]=useState('44');const [no,setNo]=useState('52');
- const [size,setSize]=useState('100');const [yesFee,setYesFee]=useState('0');const [noFee,setNoFee]=useState('0');
- const [otherFee,setOtherFee]=useState('0');const [yesLiquidity,setYesLiquidity]=useState('0');const [noLiquidity,setNoLiquidity]=useState('0');
+ const [size,setSize]=useState('100');const [yesFee,setYesFee]=useState('');const [noFee,setNoFee]=useState('');
+ const [otherFee,setOtherFee]=useState('');const [yesLiquidity,setYesLiquidity]=useState('0');const [noLiquidity,setNoLiquidity]=useState('0');
  const [resolution,setResolution]=useState('2028-12-31');const [matched,setMatched]=useState(false);
  const [threshold,setThreshold]=useState('2');const [alertsEnabled,setAlertsEnabled]=useState(false);
  const [watched,setWatched]=useState<{event:string;roi:number;at:string}[]>([]);
@@ -43,11 +43,11 @@ export default function PredictionArbitrageStudio({operatorToken}:{operatorToken
   <PredictionLaunchReadiness operatorToken={operatorToken}/>
   <PredictionWatchLedger operatorToken={operatorToken}/>
   <section className="efops-panel"><div className="efops-panel-head"><h2>Live public market discovery</h2><button className="efops-action" disabled={catalogLoading||!operatorToken} onClick={()=>void loadPublicCatalog()}>{catalogLoading?"Loading…":"Load exchange catalogs"}</button></div><p>Browse a bounded set of currently listed Kalshi and Polymarket contracts, including future years where available. These are public catalog listings, <b>not certified tradeable arbitrage</b>; do not use indicative bid/ask snapshots as executable prices.</p>{catalogError&&<p className="efops-error" role="alert">{catalogError}</p>}{catalog&&<><p>Observed: {catalog.asOf?new Date(catalog.asOf).toLocaleString():"Unavailable"} · Kalshi: {catalog.upstreamStatus?.Kalshi||"Unknown"} · Polymarket: {catalog.upstreamStatus?.Polymarket||"Unknown"} · Bounded sample: up to 200 per exchange</p><label className="efops-field">Search title or exchange<input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search markets, seasons or future years"/></label><div className="efops-tablebox"><table><thead><tr><th>Exchange</th><th>Market</th><th>Closing date</th><th>Indicative YES ask</th><th>Open</th></tr></thead><tbody>{filtered.slice(0,100).map(m=><tr key={m.exchange+m.id}><td>{m.exchange}</td><td>{m.title}</td><td>{m.closesAt?new Date(m.closesAt).toLocaleDateString():"Unknown"}</td><td>{m.yesAskCents===null?"Unavailable":m.yesAskCents.toFixed(2)+"¢"}</td><td><a href={m.url} target="_blank" rel="noopener noreferrer">Exchange</a></td></tr>)}</tbody></table>{!filtered.length&&<p>No matching markets in the bounded catalog sample.</p>}</div></>}</section>
-  <p>Compare buying YES on one exchange against buying NO on the other. Enter the current executable <b>ask prices in cents</b>, not headline probabilities. The example values below are hypothetical until you replace them with observed quotes.</p>
+  <p>Compare buying YES on one exchange against buying NO on the other. Enter the current executable <b>ask prices in cents</b>, not headline probabilities. The example prices below are hypothetical until you replace them with observed quotes. Fee fields start blank: enter explicit total fees and other costs, including zero only if reviewed. Global Polymarket and Polymarket US fee schedules are different.</p>
   <div className="efops-grid">
    <div className="efops-stat"><span>Combined price</span><strong>{valid?(Number(yes)+Number(no)).toFixed(2)+'¢':'—'}</strong><small>Before fees</small></div>
-   <div className="efops-stat"><span>Net profit</span><strong>{usd(quote?.netProfit??null)}</strong><small>Assumes full paired fills</small></div>
-   <div className="efops-stat"><span>Net ROI</span><strong>{percent(quote?.netRoiPct??null)}</strong><small>After entered fees</small></div>
+   <div className="efops-stat"><span>Scenario net profit</span><strong>{usd(quote?.netProfit??null)}</strong><small>Assumes full paired fills</small></div>
+   <div className="efops-stat"><span>Scenario net ROI</span><strong>{percent(quote?.netRoiPct??null)}</strong><small>After entered fees</small></div>
    <div className="efops-stat"><span>Capital lock</span><strong>{quote?.daysUntilResolution==null?'—':Math.ceil(quote.daysUntilResolution)+' days'}</strong><small>Resolution date, not guaranteed payout date</small></div>
   </div>
   <div className="efops-grid">
@@ -64,7 +64,7 @@ export default function PredictionArbitrageStudio({operatorToken}:{operatorToken
    <div className="efops-stat"><span>Maximum paired depth</span><strong>{quote?.maxFills??'—'}</strong></div>
    <div className="efops-stat"><span>Illustrative annualized ROI</span><strong>{percent(quote?.illustrativeAnnualizedRoiPct??null)}</strong><small>Not a forecast; assumes hypothetical reinvestment</small></div>
   </div>
-  {quote?.barriers.length?<p className="efops-error">Not eligible: {quote.barriers.join(' · ').replaceAll('_',' ')}</p>:<p>Mathematically positive from entered inputs, but executable prices, fees, fillability and platform access remain independently unverified.</p>}
+  {quote?.barriers.length?<p className="efops-error">Not eligible: {quote.barriers.join(' · ').replaceAll('_',' ')}</p>:<p>{quote?'Mathematically positive from entered inputs, but executable prices, fees, fillability and platform access remain independently unverified.':'Complete all price, quantity and cost inputs before evaluating a hypothetical return.'}</p>}
   <div className="efops-panel-head"><h2>In-dashboard alert screening</h2><label className="efops-field">Minimum net ROI (%)<input type="number" value={threshold} min="0" step=".1" onChange={e=>setThreshold(e.target.value)}/></label></div>
   <label className="efops-check"><input type="checkbox" checked={alertsEnabled} onChange={e=>setAlertsEnabled(e.target.checked)}/> Enable on-screen screening for this comparison</label>
   <p>Alerts here require the dashboard to be open and a user-supplied price review. Background push, SMS, and continuous exchange order-book polling are <b>not enabled</b>. A threshold hit is not a guaranteed arbitrage fill.</p>

@@ -1,0 +1,14 @@
+export type PlayerSourceKey={sourceId:string;upstreamId:string;sport:string;identityNamespace:string;vendorPlayerId:string};
+export type PlayerTimelineScope=PlayerSourceKey&{profileId:string;league:string;sourceEventId:string};
+export type PlayerIdentityReview=PlayerSourceKey&{profileId:string;revision:number;status:'REVIEWED'|'REVOKED';reviewerRef:string;evidenceRef:string;reviewedAt:string;recordedAt:string};
+export type PlayerTimelineMetric={key:string;unit:string;semantics:'DELTA'|'CUMULATIVE'|'PERIOD_TOTAL'|'GAME_TOTAL'|'RATE'|'GAUGE'|'UNCLASSIFIED';value:number|null};
+export type PlayerTimelinePhase={type:'QUARTER'|'HALF'|'PERIOD'|'INNING'|'SET'|'ROUND'|'MATCH'|'DRIVE'|'GAME'|'OTHER';ordinal:number;clockBasis:'PERIOD_ELAPSED_MS'|'SEQUENCE_ONLY';elapsedMs:number|null;durationMs:number|null};
+export type PlayerTimelineKind='ACTION'|'PERIOD_TOTAL'|'GAME_TOTAL'|'PARTICIPATION_ENTER'|'PARTICIPATION_EXIT'|'PARTICIPATION_SNAPSHOT'|'STAT_SNAPSHOT'|'RETRACTION';
+export type PlayerTimelineEnvelope=Omit<PlayerTimelineScope,'profileId'>&{version:1;sourceObservationId:string;sourceRevision:number;sourcePublishedAt:string;sourceEvidenceRef:string;kind:PlayerTimelineKind;sequence:number;phase:PlayerTimelinePhase|null;stats:PlayerTimelineMetric[]};
+export type PlayerTimelineReceipt=Omit<PlayerTimelineScope,'profileId'>&{sourceObservationId:string;sourceRevision:number;sourcePublishedAt:string;receivedAt:string;payloadJson:string;payloadSha256:string};
+export type ReviewedPlayerObservation={sourceObservationId:string;sourceRevision:number;sourcePublishedAt:string;receivedAt:string;payloadSha256:string;sourceEvidenceRef:string;kind:PlayerTimelineKind;sequence:number;phase:PlayerTimelinePhase|null;stats:PlayerTimelineMetric[]};
+export type PlayerTimelineReport={mode:'PLAYER_TIMELINE_REFERENCE';scope:PlayerTimelineScope;asOf:string;rowsRead:number;
+ status:'TRUNCATED_INPUT'|'SOURCE_NOT_APPROVED'|'INVALID_IDENTITY_REVIEW'|'IDENTITY_NOT_REVIEWED'|'CONFLICTING_IDENTITY_REVIEW'|'UNKEYED_RECEIPT_WITHIN_SCOPE'|'REFERENCE_OBSERVATIONS_ONLY'|'NO_ACCEPTED_OBSERVATIONS';
+ observations:ReviewedPlayerObservation[];withheldChains:number;retractedChains:number;rejections:Record<string,number>;
+ identityReview?:{revision:number;evidenceRef:string;recordedAt:string};sourceAuthenticityCertified:false;receiptClockCertified:false;completeGameCertified:false;modelCalibrationCertified:false;executable:false};
+export function reviewPlayerTimeline(input:{scope:PlayerTimelineScope;approvedSources:ReadonlyArray<unknown>;identityReviews:ReadonlyArray<unknown>;rows:ReadonlyArray<unknown>;asOfMs:number;maxRows?:number}):PlayerTimelineReport;
