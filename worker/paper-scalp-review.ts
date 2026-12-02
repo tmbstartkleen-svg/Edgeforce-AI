@@ -2,7 +2,7 @@ import {scopedPaperKey,type PaperScope} from '../src/lib/scopedPaperScalpSession
 import {validateFundedPaperSession,reportFundedPaperCapital,haltFundedPaperSession} from '../src/lib/fundedPaperScalpSession';
 import {createPaperScalpSqlStorage,type PaperScalpSqlDatabase} from '../src/lib/paperScalpSqlStorage';
 
-type Env={CRON_SECRET?:unknown;PAPER_SCALP_DB?:unknown;PAPER_SCALP_REVIEW_ENABLED?:unknown;PAPER_SCALP_HALT_ENABLED?:unknown};
+type Env={CRON_SECRET?:unknown;PAPER_SCALP_DB?:unknown;INTELLIGENCE_DB?:unknown;SPORTS_NETWORK_DB?:unknown;PAPER_SCALP_REVIEW_ENABLED?:unknown;PAPER_SCALP_HALT_ENABLED?:unknown};
 const headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'};
 const reply=(body:unknown,status=200)=>Response.json(body,{status,headers});
 const unavailable=(error:string,status=503)=>reply({ok:false,error},status);
@@ -25,6 +25,8 @@ export async function paperScalpReviewGateway(request:Request,env:Env):Promise<R
  const scope={venue:params.get('venue'),marketId:params.get('marketId'),outcomeId:params.get('outcomeId')};
  let key:string;
  try{key=scopedPaperKey(scope as PaperScope)}catch{return unavailable('INVALID_PAPER_SCOPE',400);}
+ // Reject obvious binding aliases. Physical isolation still requires independent deployment evidence.
+ if(env.PAPER_SCALP_DB&&(env.PAPER_SCALP_DB===env.INTELLIGENCE_DB||env.PAPER_SCALP_DB===env.SPORTS_NETWORK_DB))return unavailable('PAPER_BINDING_ALIAS_BLOCKED');
  const db=env.PAPER_SCALP_DB as PaperScalpSqlDatabase|undefined;
  if(!db||typeof db.prepare!=='function')return unavailable('ISOLATED_PAPER_DB_UNAVAILABLE');
  try{
