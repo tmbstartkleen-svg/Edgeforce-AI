@@ -69,7 +69,7 @@ def workflow_health(spec,fetch,now):
         target=[j for j in jobs if j.get("name")==job_name]
         check(len(target)<=1,"DUPLICATE_TARGET_JOB")
         j=target[0] if target else None
-        if j and j.get("conclusion")=="skipped" and r["event"]=="workflow_dispatch":
+        if j and j.get("conclusion")=="skipped" and r["event"]=="workflow_dispatch" and r.get("conclusion")=="success":
             preview_count+=1;continue
         if j:check(j.get("status") in STATES and (j.get("conclusion") is None or j["conclusion"] in CONCLUSIONS),"JOB_STATE")
         attempt={"run_id":r["id"],"event":r["event"],"created_at":r["created_at"],"run_status":r["status"],"run_conclusion":r.get("conclusion"),
