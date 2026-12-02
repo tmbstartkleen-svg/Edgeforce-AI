@@ -86,13 +86,16 @@ class DirectionTests(unittest.TestCase):
 
     def test_rejects_repeated_edges_forks_joins_and_closed_components(self):
         before = {1, 2, 3, 4, 5}
-        for changes in ([(6, 1), (6, 1)], [(6, 1), (7, 1)], [(6, 1), (6, 2)],
-                        [(6, 1), (7, 6), (1, 7), (8, 2)]):
+        cases = (
+            ([(6, 1), (6, 1)], "REPEATED_PAIR"),
+            ([(6, 1), (7, 1)], "BRANCH_OR_JOIN"),
+            ([(6, 1), (6, 2)], "BRANCH_OR_JOIN"),
+            ([(6, 1), (7, 6), (1, 7), (8, 2)], "CLOSED_LOOP"),
+            ([(7, 6), (8, 7)], "LINEUP_MEMBERSHIP_CONFLICT"),
+        )
+        for changes, cause in cases:
             for order in permutations(changes):
-                self.assertEqual(s.reconcile_exchanges(before, order),
-                                 (None, "SIMULTANEOUS_EXCHANGES_AMBIGUOUS"))
-        self.assertEqual(s.reconcile_exchanges(before, [(7, 6), (8, 7)]),
-                         (None, "IMPOSSIBLE_LINEUP_TRANSITION"))
+                self.assertEqual(s.reconcile_exchanges(before, order), (None, cause))
 
     def test_exchanges_have_an_explicit_batch_limit(self):
         before = {1, 2, 3, 4, 5}
@@ -100,7 +103,7 @@ class DirectionTests(unittest.TestCase):
         self.assertEqual(s.reconcile_exchanges(before, edges),
                          ({1, 2, 3, 4, 5+s.MAX_TEAM_CLOCK_EXCHANGES}, None))
         self.assertEqual(s.reconcile_exchanges(before, edges + [(6, 1)]),
-                         (None, "SIMULTANEOUS_EXCHANGE_LIMIT"))
+                         (None, "BATCH_LIMIT"))
 
     def test_rejects_scorer_available_only_in_a_transient_lineup(self):
         players = {p: team for team in (1, 2) for p in range(team*100, team*100+7)}
@@ -128,6 +131,36 @@ class DirectionTests(unittest.TestCase):
         result = probe(rows, boxes, plays)
         self.assertEqual(result["common_eligible_games"], 0)
         self.assertEqual(result["excluded_game_reasons"], {"RELEVANT_PLAY_IDENTITY_OR_CLOCK": 1})
+
+    def test_first_exchange_failure_uses_clock_order_and_aggregate_fields_only(self):
+        rows, boxes, plays = fixture()
+        # Quarter one is legal. At the start of quarter two, distinct event
+        # IDs report the same exchange. A later impossible swap also exists.
+        duplicate = {**plays[0], "period_number": 2, "clock_display_value": "12:00",
+                     "athlete_id_1": 100, "athlete_id_2": 105}
+        later = {**plays[0], "period_number": 2, "clock_display_value": "0:00", "id": 902}
+        plays.extend([later, {**duplicate, "id": 900}, {**duplicate, "id": 901}])
+        result = probe(rows, boxes, plays)
+        self.assertEqual(result, probe(rows[::-1], boxes[::-1], plays[::-1]))
+        self.assertEqual(result["hypotheses"]["first_quarter"]["ATHLETE_1_IN"]["first_exchange_failures"], [])
+        full = result["hypotheses"]["full_game_carry"]["ATHLETE_1_IN"]
+        self.assertEqual(full["rejections"], {"SIMULTANEOUS_EXCHANGES_AMBIGUOUS": 1})
+        self.assertEqual(full["first_exchange_failures"], [{
+            "period": 2, "clock_window": "PERIOD_START",
+            "rejection": "SIMULTANEOUS_EXCHANGES_AMBIGUOUS",
+            "cause": "REPEATED_PAIR", "games": 1,
+        }])
+
+    def test_clock_windows_include_regulation_and_overtime_boundaries(self):
+        for period, opening in ((1, 720), (5, 300)):
+            cases = (
+                (opening, "PERIOD_START"), (opening - 60, "OPENING_MINUTE"),
+                (Decimal(opening - 60) - Decimal("0.1"), "INTERIOR"),
+                (Decimal("60.1"), "INTERIOR"),
+                (60, "CLOSING_MINUTE"), (0, "PERIOD_END"),
+            )
+            for clock, window in cases:
+                self.assertEqual(s.clock_window(period, clock), window)
 
     def test_same_clock_scoring_is_unordered(self):
         rows,boxes,plays=fixture()
