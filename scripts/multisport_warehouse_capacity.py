@@ -14,8 +14,10 @@ import retrosheet_history_preview as r
 import retrosheet_warehouse as m
 import retrosheet_inning_preview as it
 import warehouse_capacity as c
+import openfootball_warehouse as soccer
+import cricsheet_warehouse as cricket
 
-VERSION="multisport-capacity-v221"
+VERSION="multisport-capacity-v232"
 SCAN_LIMIT=12000
 GAME_LIMIT=5000
 LANES={
@@ -35,7 +37,20 @@ LANES={
         JOIN retrosheet_game_revisions g ON a.game_id=g.game_id AND a.snapshot_hash=g.snapshot_hash AND a.game_date=g.game_date
         JOIN retrosheet_inning_revisions i ON v.game_id=i.game_id AND v.parent_snapshot_hash=i.parent_snapshot_hash AND v.timeline_hash=i.timeline_hash AND i.game_date=a.game_date
         WHERE i.verification='VERIFIED' AND g.verification='VERIFIED' AND i.version='retrosheet-innings-v1'"""),
+    "soccer_matches":("openfootball_match_revisions","match_json",{"openfootball_active_matches","openfootball_match_revisions"},
+        """SELECT g.game_date,0 AS declared_rows FROM openfootball_active_matches a
+        JOIN openfootball_match_revisions g ON a.game_id=g.game_id AND a.snapshot_hash=g.snapshot_hash AND a.game_date=g.game_date
+        WHERE g.verification='VERIFIED'"""),
+    "cricket_matches":("cricsheet_match_revisions","game_json",{"cricsheet_active_matches","cricsheet_match_revisions"},
+        """SELECT g.game_date,0 AS declared_rows FROM cricsheet_active_matches a
+        JOIN cricsheet_match_revisions g ON a.game_id=g.game_id AND a.snapshot_hash=g.snapshot_hash AND a.game_date=g.game_date
+        WHERE g.verification='VERIFIED'"""),
+    "cricket_players":("cricsheet_player_revisions","roles",{"cricsheet_active_matches","cricsheet_match_revisions"},
+        """SELECT g.game_date,g.player_count AS declared_rows FROM cricsheet_active_matches a
+        JOIN cricsheet_match_revisions g ON a.game_id=g.game_id AND a.snapshot_hash=g.snapshot_hash AND a.game_date=g.game_date
+        WHERE g.verification='VERIFIED'"""),
 }
+MATCH_LANES={"soccer_matches","cricket_matches"}
 FACTORS=(1,2,3)
 WINDOWS=(365,730)
 
@@ -48,7 +63,7 @@ def status(pilot,account):
 def measure(db,tables):
     out={}
     for key,(table,column,parents,coverage_sql) in LANES.items():
-        lane={"table":table,"payload_column":column,"physical_status":"MISSING_TABLE","physical_rows":None,
+        lane={"table":table,"payload_column":column,"row_unit":"MATCH_HEADER" if key in MATCH_LANES else "PLAYER_GAME_OR_TIMELINE","physical_status":"MISSING_TABLE","physical_rows":None,
               "physical_rows_at_least":None,"json_payload_bytes":None,"json_payload_bytes_at_least":None,
               "active_coverage_status":"MISSING_TABLES","active_verified_games":None,"active_declared_player_rows":None}
         if table in tables:
@@ -80,7 +95,8 @@ def add_game(targets,lane,day,rows,field,today):
     date=w.date_value(day)
     if date is None or date>=today:raise ValueError("SOURCE_DATE_INVALID")
     if not rows:return
-    n=len(rows);size=sum(bytes_of(p[field]) for p in rows)
+    n=0 if lane in MATCH_LANES else len(rows);size=sum(bytes_of(p[field]) for p in rows)
+    if lane in MATCH_LANES and len(rows)!=1:raise ValueError("MATCH_PAYLOAD_COUNT")
     for days in WINDOWS:
         if date>=today-dt.timedelta(days=days-1):
             result=targets[days][lane]
@@ -119,7 +135,35 @@ def source_targets(today):
     quality["mlb"]={"source_season":r.SEASON,"full_game_quality":mq,"inning_quality":iq,
                     "current_season_feed":False,"available_source_only":True}
     if parents and not innings:raise ValueError("MLB_INNING_SOURCE_SCOPE_EMPTY")
+    extend_sources(today,targets,assets,quality)
     return targets,assets,quality
+
+def extend_sources(today,targets,assets,quality):
+    """Match headers and player-role JSON are disjoint measured payloads."""
+    cutoff=today-dt.timedelta(days=729)
+    seen=set();soccer_quality=[]
+    for year in soccer.seasons(cutoff,today):
+        for league in soccer.LEAGUES:
+            raw,sha,size=soccer.download(year,league)
+            matches,q=soccer.normalize(raw,year,league,cutoff,today)
+            url=soccer.source_url(year,league)
+            assets.append({"url":url,"sha256":sha,"bytes":size})
+            soccer_quality.append(q)
+            for match,_ in matches:
+                gid=match["game_id"]
+                if gid in seen:raise ValueError("DUPLICATE_SOCCER_MATCH")
+                seen.add(gid)
+                add_game(targets,"soccer_matches",match["game_date"],[{"match_json":match}],"match_json",today)
+    if not seen:raise ValueError("SOCCER_SOURCE_SCOPE_EMPTY")
+    quality["soccer"]={"classification":"HISTORICAL_TEAM_RESULTS_ONLY","assets":soccer_quality}
+    items,reports=cricket.load_sources(cutoff,today)
+    for league,r in reports.items():
+        assets.append({"url":r["url"],"sha256":r["archive_sha256"],"bytes":r["archive_bytes"]})
+    for game,players,_,_ in items:
+        add_game(targets,"cricket_matches",game["date"],[{"game_json":game}],"game_json",today)
+        add_game(targets,"cricket_players",game["date"],players,"roles",today)
+    if not items:raise ValueError("CRICKET_SOURCE_SCOPE_EMPTY")
+    quality["cricket"]={"classification":"HISTORICAL_OBSERVED_ROLES_ONLY","assets":reports}
 
 def scenarios(pilot,account,targets):
     status(pilot,account);out=[]
@@ -157,7 +201,7 @@ def main():
         lanes=measure(db,tables)
         known_bytes=sum(x["json_payload_bytes_at_least"] or 0 for x in lanes.values())
         report.update(lanes=lanes,observed_json_payload_bytes_at_least=known_bytes,
-                      all_four_payload_scans_complete=all(x["physical_status"]=="MEASURED" for x in lanes.values()),
+                      all_payload_scans_complete=all(x["physical_status"]=="MEASURED" for x in lanes.values()),
                       inventory_payload_comparison="ALLOCATED_FILE_SIZE_IS_API_REPORTED_AND_CAN_LAG; PAYLOAD_MEASUREMENT_IS_NOT_FILE_ALLOCATION")
         report["archive_test"]=c.sample_archive(db,tables)
         if mode=="source":
@@ -165,7 +209,8 @@ def main():
             report.update(source_targets=targets,source_assets=assets,source_quality=quality,
                           scenarios=scenarios(inv["pilot_bytes"],inv["account_bytes"],targets),
                           scenario_basis="CURRENT_ALLOCATED_BYTES_PLUS_ALL_AVAILABLE_SOURCE_JSON_TIMES_ASSUMED_MULTIPLIER; NO_CREDIT_FOR_EXISTING_ROWS",
-                          scenario_is_upper_bound=False,scenario_includes_unknown_future_sources=False)
+                          scenario_is_upper_bound=False,scenario_includes_unknown_future_sources=False,
+                          scenario_excluded_payloads=["other match headers","indexes and row overhead","calibration receipts","prospective ledgers","future source additions","superseded revisions"])
         report.update(reads=db.reads,writes=db.writes,result="AUDITED")
         if db.writes:raise ValueError("READ_ONLY_VIOLATION")
     except Exception as exc:
