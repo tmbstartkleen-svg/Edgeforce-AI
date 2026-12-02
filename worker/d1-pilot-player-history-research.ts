@@ -116,10 +116,11 @@ export async function d1PilotPlayerHistoryResearch(request:Request,env:Env):Prom
   if(inventory.success===false||!Array.isArray(inventory.results))throw Error('WAREHOUSE_INVENTORY_FAILED');
   const tables=new Set(inventory.results.map(r=>r.name));
   if(!tables.has('nflverse_games')||!tables.has('nflverse_player_games'))return json({ok:false,reason:'WAREHOUSE_NOT_INITIALIZED'},503);
-  const timed=p.interval!=='full_game'&&tables.has('nflverse_timeline_games')&&tables.has('nflverse_player_timeline');
+  const timelineTablesAvailable=tables.has('nflverse_timeline_games')&&tables.has('nflverse_player_timeline');
+  const timed=p.interval!=='full_game'&&timelineTablesAvailable;
   const params=[p.playerId,shift(p.asOf,-p.retention),p.asOf,p.window];
   const result=await db.prepare(timed?TIMED_SQL:WEEKLY_SQL).bind(...(timed?[VERSION,...params]:params)).all();
   if(result.success===false||!Array.isArray(result.results))throw Error('HISTORY_QUERY_FAILED');
-  return json({ok:true,timelineTablesAvailable:timed||p.interval==='full_game',...buildHistoryResearch(result.results,p)});
+  return json({ok:true,timelineTablesAvailable,...buildHistoryResearch(result.results,p)});
  }catch{return json({ok:false,reason:'VERIFIED_HISTORY_READ_FAILED'},503);}
 }
