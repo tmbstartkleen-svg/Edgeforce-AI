@@ -1,0 +1,31 @@
+name: V217 MLB inning timeline preview
+on:
+  pull_request:
+    paths:
+      - 'scripts/retrosheet_inning_preview.py'
+      - 'scripts/retrosheet_warehouse.py'
+      - 'scripts/retrosheet_history_preview.py'
+      - 'tests/test_retrosheet*.py'
+      - '.github/workflows/retrosheet-inning-preview.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p 'test_retrosheet*.py' -v
+      - name: Reconcile actual 2025 innings against verified full-game totals
+        run: python scripts/retrosheet_inning_preview.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: retrosheet-inning-source-preview
+          path: retrosheet-inning-preview.json
+          if-no-files-found: warn
+          retention-days: 14
