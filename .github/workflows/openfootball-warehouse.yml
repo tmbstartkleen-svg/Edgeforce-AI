@@ -1,0 +1,82 @@
+name: V224 openfootball historical results
+on:
+  pull_request:
+    paths:
+      - 'scripts/openfootball_warehouse.py'
+      - 'scripts/nflverse_warehouse.py'
+      - 'tests/test_openfootball_warehouse.py'
+      - '.github/workflows/openfootball-warehouse.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/openfootball_warehouse.py'
+      - '.github/workflows/openfootball-warehouse.yml'
+  schedule:
+    - cron: '20 17 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [preview, collect]
+        default: preview
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      OPENFOOTBALL_MODE: preview
+      WAREHOUSE_RETENTION_DAYS: '730'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_openfootball_warehouse.py -v
+      - name: Validate available source results without credentials
+        run: python scripts/openfootball_warehouse.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: openfootball-source-preview
+          path: openfootball-warehouse-report.json
+          if-no-files-found: warn
+          retention-days: 14
+  collect:
+    needs: validate
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'collect'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: edgeforce-isolated-daily-warehouse
+      cancel-in-progress: false
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+      OPENFOOTBALL_MODE: collect
+      WAREHOUSE_RETENTION_DAYS: ${{ vars.WAREHOUSE_RETENTION_DAYS || '730' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python scripts/openfootball_warehouse.py
+      - name: Report historical collection status
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          r=json.load(open("openfootball-warehouse-report.json"))
+          print("## Openfootball historical results")
+          for k in ("result","source_games","source_half_time_games","latest_source_game","active_after","newly_published","remaining_source_matches"):
+              print(k,":",r.get(k,"N/A"))
+          print("Source-reported scores; not a live feed, independent score certification or player data.")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: openfootball-warehouse-receipt
+          path: openfootball-warehouse-report.json
+          if-no-files-found: warn
+          retention-days: 30
