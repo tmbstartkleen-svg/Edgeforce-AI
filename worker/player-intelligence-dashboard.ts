@@ -14,13 +14,13 @@ button{background:#165e54;border-color:#268c78;cursor:pointer;font-weight:600}bu
 button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #55d7bc;outline-offset:2px}
 table{width:100%;border-collapse:collapse}th,td{text-align:left;border-bottom:1px solid #2a394b;padding:10px;white-space:nowrap}th{font-size:12px;color:#a5b4c6}
 .scroll{overflow-x:auto;max-height:430px}a{color:#7bd9cf}#message{min-height:22px;color:#f0c987}
-#pattern-summary,#calibration-status,#prospective-status{white-space:pre-wrap}#profile-title{margin-top:12px}#research{white-space:pre-wrap;line-height:1.6}.hide{display:none}.chip{color:#e9c98c;border:1px solid #755f38;padding:6px 10px;border-radius:6px;font-size:12px}
+#pattern-summary,#calibration-status,#prospective-status,#soccer-status{white-space:pre-wrap}#profile-title{margin-top:12px}#research{white-space:pre-wrap;line-height:1.6}.hide{display:none}.chip{color:#e9c98c;border:1px solid #755f38;padding:6px 10px;border-radius:6px;font-size:12px}
 `;
 const js=String.raw`
 'use strict';
 const $=id=>document.getElementById(id);
 const root='/api/operations/d1-pilot/';
-let token='',selected=null,sequence=0,controller=null,prospectiveController=null,prospectiveSequence=0;
+let token='',selected=null,sequence=0,controller=null,prospectiveController=null,prospectiveSequence=0,soccerController=null,soccerSequence=0,soccerEvidence=null;
 const sport=()=>$('sport').value;
 const directory=()=>sport()==='mlb'?'mlb-history':'player-directory';
 for(let q=1;q<=4;q++)for(let b=1;b<=3;b++){const o=document.createElement('option');o.value='q'+q+'_bin'+b;o.textContent='Q'+q+' · '+(15-(b-1)*5)+'–'+(15-b*5)+' min remaining';$('interval').append(o)}
@@ -41,7 +41,71 @@ function configureSport(){
  text('coverage-note',mlb?'Stored verified Retrosheet history through the 2025 season only. Name directory and current rosters are not available.':'Only stored verified NFL rows are counted. Historical backfill is incomplete.');
 }
 function text(id,v){$(id).textContent=v===null||v===undefined?'Unavailable':String(v)}
-function clearData(){clearProspective();clearCalibration();selected=null;$('rows').replaceChildren();$('profile').classList.add('hide');for(const k of ['games','players','records','range'])text(k,'—');text('profile-title','Select a recorded player');text('research','');clearPattern();$('run').disabled=true}
+function clearData(){clearSoccer();clearProspective();clearCalibration();selected=null;$('rows').replaceChildren();$('profile').classList.add('hide');for(const k of ['games','players','records','range'])text(k,'—');text('profile-title','Select a recorded player');text('research','');clearPattern();$('run').disabled=true}
+const soccerLeagues=[['EPL','Premier League'],['BUNDESLIGA','Bundesliga'],['LALIGA','La Liga'],['SERIE_A','Serie A'],['LIGUE_1','Ligue 1']];
+const soccerTargets=[['full_time','Full time'],['half_time','First half'],['second_half','Second half'],['halftime_conditional_full_time','Final result given halftime score']];
+function clearSoccer(){
+ if(soccerController)soccerController.abort();
+ soccerSequence++;soccerEvidence=null;
+ $('soccer-refresh').disabled=true;$('soccer-league').disabled=true;
+ $('soccer-coverage').replaceChildren();$('soccer-results').replaceChildren();
+ for(const id of ['soccer-stored','soccer-halves','soccer-source','soccer-source-date'])text(id,'—');
+ text('soccer-status','Connect to load historical soccer evidence.');
+}
+function soccerRow(id,values){
+ const tr=document.createElement('tr');
+ for(const v of values){const td=document.createElement('td');td.textContent=String(v??'—');tr.append(td)}
+ $(id).append(tr);
+}
+function renderSoccer(){
+ if(!soccerEvidence)return;
+ const d=soccerEvidence,r=d.receipt,s=d.stored;
+ const f=v=>typeof v==='number'&&Number.isFinite(v)?v.toFixed(4):'—';
+ const n=v=>typeof v==='number'?v.toLocaleString():'—';
+ const pct=v=>typeof v==='number'?(100*v).toFixed(1)+'%':'—';
+ $('soccer-coverage').replaceChildren();$('soccer-results').replaceChildren();
+ text('soccer-stored',n(s.storedMatches));text('soccer-halves',n(s.storedHalftime));
+ text('soccer-source',n(r?.sourceMatches));text('soccer-source-date',r?.latestSourceGame??'—');
+ for(const [code,label] of soccerLeagues){
+  const x=s.leagues?.[code],y=r?.sourceByLeague?.[code];
+  soccerRow('soccer-coverage',[label,n(x?.matches),n(x?.halftime),x?.newest,n(y?.matches),n(y?.halftime)]);
+ }
+ if(r){
+  const league=$('soccer-league').value;
+  for(const [key,label] of soccerTargets){
+   const t=r.targets[key],m=league==='all'?t.overall:t.byLeague[league];
+   soccerRow('soccer-results',[label,key==='halftime_conditional_full_time'?'At observed halftime':'Pregame replay',n(m.evaluated),pct(m.coverage),
+     f(m.models.team_goals.multiclassBrier),f(m.models.league_goals.multiclassBrier),f(m.models.league_frequency.multiclassBrier),
+     f(m.models.team_goals.logLoss),f(m.models.team_goals.classwiseEce),m.status.replace(/_/g,' ').toLowerCase()]);
+  }
+ }
+ const notes=['Warehouse: '+s.status.replace(/_/g,' ').toLowerCase()+' · UTC dates '+s.cutoff+' to before '+s.before,
+  'Calibration: '+d.status.replace(/_/g,' ').toLowerCase()];
+ if(r)notes.push('Replay completed '+r.finishedAt+' · source dates '+r.cutoff+' to before '+r.before+' · newest source '+r.latestSourceGame+' ('+d.sourceAgeDays+' days old).',
+    'Receipt '+r.receiptSha.slice(0,12)+'… · run '+r.runId);
+ notes.push(d.warning);
+ text('soccer-status',notes.join('\n'));
+ $('soccer-league').disabled=!r;
+}
+async function loadSoccer(){
+ if(!token)return;
+ if(soccerController)soccerController.abort();
+ soccerController=new AbortController();
+ const scope={id:++soccerSequence,signal:soccerController.signal};
+ const current=()=>scope.id===soccerSequence&&!scope.signal.aborted;
+ soccerEvidence=null;$('soccer-refresh').disabled=true;$('soccer-league').disabled=true;
+ $('soccer-coverage').replaceChildren();$('soccer-results').replaceChildren();
+ for(const id of ['soccer-stored','soccer-halves','soccer-source','soccer-source-date'])text(id,'—');
+ text('soccer-status','Reading stored soccer coverage and calibration evidence…');
+ try{
+  const d=await get('soccer-intelligence',scope);
+  if(!current())return;
+  soccerEvidence=d;renderSoccer();
+ }catch(e){if(current())text('soccer-status','Soccer evidence unavailable: '+(e instanceof Error?e.message:'Request failed'))}
+ finally{if(current())$('soccer-refresh').disabled=!token}
+}
+$('soccer-refresh').addEventListener('click',()=>{if(token)loadSoccer()});
+$('soccer-league').addEventListener('change',renderSoccer);
 function clearProspective(){
  if(prospectiveController)prospectiveController.abort();
  prospectiveSequence++;
@@ -165,7 +229,7 @@ async function loadSummary(){
  text('message','Reading verified stored records…');
  try{const d=await get(directory()+'?mode=summary',scope);if(!active(scope))return;
  text('games',d.verifiedGamesWithPlayerRows.toLocaleString());text('players',d.uniquePlayers.toLocaleString());text('records',d.playerGameRows.toLocaleString());text('range',d.oldest&&d.newest?d.oldest+' to '+d.newest:'No recorded games');
- $('search-button').disabled=false;$('calibration-refresh').disabled=false;loadCalibration(scope);loadProspective();text('message',sport()==='mlb'?'Connected to verified historical MLB records. Incomplete backfill; no current-season feed.':'Connected to verified NFL history. Backfill is incomplete.');
+ $('search-button').disabled=false;$('calibration-refresh').disabled=false;loadCalibration(scope);loadProspective();loadSoccer();text('message',sport()==='mlb'?'Connected to verified historical MLB records. Incomplete backfill; no current-season feed.':'Connected to verified NFL history. Backfill is incomplete.');
  }catch(e){error(e,scope);if(active(scope)&&['UNAUTHORIZED','AUTH_NOT_CONFIGURED'].includes(e.message))token=''}
 }
 $('connect').addEventListener('submit',async e=>{
@@ -216,7 +280,7 @@ const html=String.raw`<!doctype html><html lang="en"><head><meta charset="utf-8"
 <header><div><div class="eyebrow">EdgeForce / Historical intelligence</div><h1>Player Intelligence</h1><div class="muted">Verified NFL &amp; MLB warehouse · Operator research</div></div><span class="chip">No live forecast authorization</span></header>
 <section class="panel"><h2>Connect to stored history</h2><p class="muted">Use your existing pilot operator token. It stays in this tab's memory and is sent only to this same-origin, authenticated read endpoint. No token is stored in browser storage.</p><form id="connect" class="controls"><label>Sport<select id="sport"><option value="nfl">NFL</option><option value="mlb">MLB historical</option></select></label><label>Operator token<input id="token" type="password" autocomplete="off" required minlength="32"></label><button type="submit">Connect</button><button id="disconnect" type="button">Disconnect</button></form><p id="message" role="status" aria-live="polite">Connect to load actual records.</p></section>
 <section class="panel"><h2>Verified stored coverage</h2><div class="grid"><div class="stat"><span id="game-label">NFL games</span><strong id="games">—</strong></div><div class="stat">Players<strong id="players">—</strong></div><div class="stat">Player-game records<strong id="records">—</strong></div><div class="stat">Recorded dates<p id="range">—</p></div></div><p id="coverage-note" class="muted">Only stored verified NFL rows are counted. Historical backfill is incomplete.</p></section>
-<section class="panel"><header><h2>Prospective NFL accuracy</h2><button id="prospective-refresh" type="button" disabled>Refresh prospective evidence</button></header><p class="muted">Previously locked research estimates compared against later source-reported outcomes. No individual estimates, picks or market prices shown.</p><div class="grid"><div class="stat">Locked estimates<strong id="prospective-locked">—</strong></div><div class="stat">Evaluated games<strong id="prospective-evaluated">—</strong></div><div class="stat">Awaiting result<strong id="prospective-awaiting">—</strong></div><div class="stat">Outcome revisions<strong id="prospective-revisions">—</strong></div></div><p id="prospective-status" role="status" aria-live="polite">Connect to load stored prospective evidence.</p><div class="scroll"><table><thead><tr><th>Research method</th><th>Games evaluated</th><th>Three-class Brier (0–2)</th><th>Log loss</th></tr></thead><tbody id="prospective-rows"></tbody></table></div></section><section class="panel"><header><h2>Historical calibration evidence</h2><button id="calibration-refresh" type="button" disabled>Refresh evidence</button></header><p class="muted">Lower Brier is better. NFL uses a neutral baseline and MLB uses a strictly prior population baseline; compare methods within the same target only. No live forecast or profitability certification.</p><p id="calibration-status" role="status" aria-live="polite">Connect to load stored calibration evidence.</p><div class="scroll"><table><thead><tr><th>Sport</th><th>Target</th><th>Evaluations</th><th>Games</th><th>Observed coverage</th><th>Personal Brier</th><th>Smoothed Brier</th><th>Baseline Brier</th><th>Population-shrunk Brier</th><th>Personal ECE</th><th>Research status</th></tr></thead><tbody id="calibration-rows"></tbody></table></div></section><section class="panel"><h2>Player directory</h2><form class="controls" id="lookup"><label><span id="search-label">Search recorded player name, team code or source ID</span><input id="search" minlength="2" maxlength="64" required placeholder="Search NFL players"></label><button id="search-button" type="submit" disabled>Search</button></form><div class="scroll"><table><thead><tr><th>Player</th><th>Last recorded team</th><th>Position</th><th>Recorded games</th><th>Latest game</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+<section class="panel"><header><h2>Prospective NFL accuracy</h2><button id="prospective-refresh" type="button" disabled>Refresh prospective evidence</button></header><p class="muted">Previously locked research estimates compared against later source-reported outcomes. No individual estimates, picks or market prices shown.</p><div class="grid"><div class="stat">Locked estimates<strong id="prospective-locked">—</strong></div><div class="stat">Evaluated games<strong id="prospective-evaluated">—</strong></div><div class="stat">Awaiting result<strong id="prospective-awaiting">—</strong></div><div class="stat">Outcome revisions<strong id="prospective-revisions">—</strong></div></div><p id="prospective-status" role="status" aria-live="polite">Connect to load stored prospective evidence.</p><div class="scroll"><table><thead><tr><th>Research method</th><th>Games evaluated</th><th>Three-class Brier (0–2)</th><th>Log loss</th></tr></thead><tbody id="prospective-rows"></tbody></table></div></section><section class="panel"><header><h2>Soccer historical intelligence</h2><button id="soccer-refresh" type="button" disabled>Refresh soccer evidence</button></header><p class="muted">Stored historical match results are separate from source replay coverage. No live scores or individual player data.</p><div class="grid"><div class="stat">Stored matches<strong id="soccer-stored">—</strong></div><div class="stat">Stored halftime records<strong id="soccer-halves">—</strong></div><div class="stat">Replay source matches<strong id="soccer-source">—</strong></div><div class="stat">Newest replay source date<p id="soccer-source-date">—</p></div></div><p id="soccer-status" role="status" aria-live="polite">Connect to load historical soccer evidence.</p><div class="scroll"><table><thead><tr><th>League</th><th>Stored matches</th><th>Stored halftime</th><th>Newest stored date</th><th>Replay source matches</th><th>Replay source halftime</th></tr></thead><tbody id="soccer-coverage"></tbody></table></div><h2>Historical outcome calibration</h2><div class="controls"><label>Evaluation cohort<select id="soccer-league" disabled><option value="all">All five leagues</option><option value="EPL">Premier League</option><option value="BUNDESLIGA">Bundesliga</option><option value="LALIGA">La Liga</option><option value="SERIE_A">Serie A</option><option value="LIGUE_1">Ligue 1</option></select></label></div><p class="muted">Three-class Brier (0–2), lower is better within a target. Halftime-conditioned replay is not a pregame result.</p><div class="scroll"><table><thead><tr><th>Target</th><th>Timing</th><th>Evaluations</th><th>Observed coverage</th><th>Team goals Brier</th><th>League goals Brier</th><th>League frequency Brier</th><th>Team log loss</th><th>Team classwise ECE</th><th>Research status</th></tr></thead><tbody id="soccer-results"></tbody></table></div><p class="muted">Source: <a href="https://github.com/openfootball/football.json" rel="noreferrer">Openfootball</a> · <a href="https://creativecommons.org/publicdomain/zero/1.0/" rel="noreferrer">CC0</a>.</p></section><section class="panel"><header><h2>Historical calibration evidence</h2><button id="calibration-refresh" type="button" disabled>Refresh evidence</button></header><p class="muted">Lower Brier is better. NFL uses a neutral baseline and MLB uses a strictly prior population baseline; compare methods within the same target only. No live forecast or profitability certification.</p><p id="calibration-status" role="status" aria-live="polite">Connect to load stored calibration evidence.</p><div class="scroll"><table><thead><tr><th>Sport</th><th>Target</th><th>Evaluations</th><th>Games</th><th>Observed coverage</th><th>Personal Brier</th><th>Smoothed Brier</th><th>Baseline Brier</th><th>Population-shrunk Brier</th><th>Personal ECE</th><th>Research status</th></tr></thead><tbody id="calibration-rows"></tbody></table></div></section><section class="panel"><h2>Player directory</h2><form class="controls" id="lookup"><label><span id="search-label">Search recorded player name, team code or source ID</span><input id="search" minlength="2" maxlength="64" required placeholder="Search NFL players"></label><button id="search-button" type="submit" disabled>Search</button></form><div class="scroll"><table><thead><tr><th>Player</th><th>Last recorded team</th><th>Position</th><th>Recorded games</th><th>Latest game</th></tr></thead><tbody id="rows"></tbody></table></div></section>
 <form class="panel hide" id="profile"><h2 id="profile-title">Select a recorded player</h2><p id="profile-meta" class="muted"></p><div class="controls"><label>Statistic<select id="metric"><option value="passing_yards">Passing yards</option><option value="rushing_yards">Rushing yards</option><option value="receiving_yards">Receiving yards</option><option value="receptions">Receptions</option><option value="passing_tds">Passing touchdowns</option><option value="rushing_tds">Rushing touchdowns</option><option value="receiving_tds">Receiving touchdowns</option></select></label>
 <label>Game interval<select id="interval"><option value="full_game">Full game</option><option value="q1">First quarter</option><option value="q2">Second quarter</option><option value="q3">Third quarter</option><option value="q4">Fourth quarter</option><option value="first_half">First half</option><option value="second_half">Second half</option><option value="regulation">Regulation</option><option value="overtime">Overtime</option></select></label>
 <label>Recent games<select id="window"><option>5</option><option>10</option><option selected>20</option><option>50</option></select></label><label>Lookback days<select id="retention"><option>365</option><option selected>730</option></select></label><label id="threshold-label">Optional research threshold<input id="threshold" type="number" step="0.0001"></label><button id="run" type="submit" disabled>Review history</button></div><p id="research" role="status" aria-live="polite"></p><section id="pattern-panel" class="hide"><h2>Historical performance checkpoints</h2><p id="pattern-explanation" class="muted"></p><p id="pattern-summary" role="status" aria-live="polite"></p><div class="scroll"><table><thead><tr><th id="checkpoint-label">Elapsed clock</th><th>Games</th><th>Interval mean</th><th>Cumulative mean</th><th>10th percentile</th><th>Median</th><th>90th percentile</th></tr></thead><tbody id="pattern-rows"></tbody></table></div></section></form>

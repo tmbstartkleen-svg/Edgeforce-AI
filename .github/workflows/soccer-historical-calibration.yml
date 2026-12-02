@@ -3,15 +3,18 @@ on:
   pull_request:
     paths:
       - 'scripts/soccer_historical_calibration.py'
+      - 'scripts/soccer_calibration_receipt.py'
       - 'scripts/openfootball_warehouse.py'
       - 'scripts/nflverse_warehouse.py'
       - 'tests/test_soccer_historical_calibration.py'
+      - 'tests/test_soccer_calibration_receipt.py'
       - 'tests/test_openfootball_warehouse.py'
       - '.github/workflows/soccer-historical-calibration.yml'
   push:
     branches: [main]
     paths:
       - 'scripts/soccer_historical_calibration.py'
+      - 'scripts/soccer_calibration_receipt.py'
       - '.github/workflows/soccer-historical-calibration.yml'
   workflow_dispatch:
 permissions:
@@ -29,6 +32,7 @@ jobs:
           python-version: '3.12'
       - run: python -m unittest discover -s tests -p test_openfootball_warehouse.py -v
       - run: python -m unittest discover -s tests -p test_soccer_historical_calibration.py -v
+      - run: python -m unittest discover -s tests -p test_soccer_calibration_receipt.py -v
       - name: Replay actual source results without credentials
         run: python scripts/soccer_historical_calibration.py
       - name: Validate retrospective evidence and sample accounting
@@ -52,6 +56,15 @@ jobs:
               print(f"| {key} | {m['evaluated_matches']} | {m['models']['team_goals']['multiclass_brier']:.4f} | {m['models']['league_goals']['multiclass_brier']:.4f} | {m['models']['league_frequency']['multiclass_brier']:.4f} | {m['evaluation_coverage']:.1%} |")
           print("Halftime-conditional results are not pregame estimates. No live or production authorization.")
           PY
+      - name: Validate compact receipt against the actual source replay
+        run: |
+          PYTHONPATH=scripts python - <<'PY'
+          import json,os
+          import soccer_calibration_receipt as r
+          data=r.normalize(json.load(open("soccer-historical-calibration.json")),os.environ["GITHUB_RUN_ID"],os.environ["GITHUB_SHA"])
+          assert len(r.w.stable(data).encode())<=r.MAX_BYTES
+          print("Verified compact aggregate receipt schema, source and cohort accounting; no database writes.")
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -59,3 +72,24 @@ jobs:
           path: soccer-historical-calibration.json
           if-no-files-found: warn
           retention-days: 30
+
+  publish:
+    needs: evaluate
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    concurrency:
+      group: edgeforce-isolated-daily-warehouse
+      cancel-in-progress: false
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: soccer-historical-calibration-evidence
+      - run: python scripts/soccer_calibration_receipt.py
