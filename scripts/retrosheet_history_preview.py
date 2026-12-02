@@ -20,7 +20,7 @@ NOTICE=("The information used here was obtained free of charge from and is copyr
 BAT=("b_pa","b_ab","b_r","b_h","b_d","b_t","b_hr","b_rbi","b_w","b_k","b_sb","b_cs")
 PITCH=("p_ipouts","p_bfp","p_h","p_hr","p_r","p_er","p_w","p_k","p_hbp")
 TEAM=re.compile(r"[A-Z0-9]{3}")
-PID=re.compile(r"[a-z0-9]{8}")
+PID=re.compile(r"[a-z-]{5}[0-9]{3}")
 GID=re.compile(r"[A-Z0-9]{3}\d{9}")
 SCHEMAS={
     "gameinfo.csv":{"gid","date","season","visteam","hometeam","vruns","hruns","wteam","lteam","gametype","forfeit","suspend"},
@@ -44,7 +44,9 @@ def archive_members(raw):
     out={}
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
         for name,fields in SCHEMAS.items():
-            members=[i for i in z.infolist() if Path(i.filename).name==name and not i.is_dir()]
+            stem=Path(name).stem
+            candidates={name,f"{stem}{SEASON}.csv",f"{stem}_{SEASON}.csv",f"{stem}-{SEASON}.csv",f"{SEASON}{stem}.csv",f"{SEASON}_{stem}.csv",f"{SEASON}-{stem}.csv"}
+            members=[i for i in z.infolist() if Path(i.filename).name.lower() in candidates and not i.is_dir()]
             if len(members)!=1 or members[0].file_size>120_000_000:raise ValueError("ZIP_MEMBER_UNVERIFIED:"+name)
             with z.open(members[0]) as file,io.TextIOWrapper(file,encoding="utf-8-sig",newline="") as stream:
                 reader=csv.DictReader(stream)
@@ -157,6 +159,8 @@ def main():
     try:
         raw=download()
         report["asset_bytes"]=len(raw);report["sha256"]=hashlib.sha256(raw).hexdigest()
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            report["archive_members"]=[{"name":Path(i.filename).name[:120],"bytes":i.file_size} for i in z.infolist()[:30] if not i.is_dir()]
         data=archive_members(raw)
         verified,quality=reconcile(data,today-dt.timedelta(days=729),today)
         report["quality"]=quality
