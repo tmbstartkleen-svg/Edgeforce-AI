@@ -14,6 +14,7 @@ from collections import Counter, defaultdict
 from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
+from nba_scoring_replay import replay
 
 BASE="https://github.com/sportsdataverse/sportsdataverse-data/releases/download/"
 ASSETS={
@@ -252,10 +253,11 @@ def main():
             datasets={}
             for kind in ASSETS:
                 datasets[kind],asset=download(kind,season,d);report["assets"].append({"kind":kind,**asset})
-            _,quality=reconcile(datasets["schedule"],datasets["box"],datasets["plays"],today-dt.timedelta(days=729),today)
+            rows,quality=reconcile(datasets["schedule"],datasets["box"],datasets["plays"],today-dt.timedelta(days=729),today)
             report["quality"]=quality
             if quality["verified_games"]==0 or quality["timeline_rows"]==0:
                 raise ValueError("NO_RECONCILED_NBA_GAMES")
+            report["scoring_replay"]=replay(rows,today)
         report["result"]="PREVIEW"
     except Exception as exc:
         report["result"]="STOPPED";report["error"]=str(exc)[:200]

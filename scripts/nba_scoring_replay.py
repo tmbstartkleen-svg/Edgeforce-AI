@@ -1,0 +1,54 @@
+"""Aggregate chronological replay of reconciled NBA scoring timelines only.
+No live probabilities, data persistence, market lines or model authorization.
+"""
+import datetime as dt
+import math
+from collections import Counter, defaultdict
+
+VERSION="nba-scoring-replay-v1"
+TARGETS={"full_points_gt_14_5":(0,17,15),**{f"q{q}_points_gt_5_5":((q-1)*4,q*4,6) for q in range(1,5)}}
+MIN_PLAYER=10
+MIN_POPULATION=200
+SHRINK=10
+MAX_ROWS=30000
+
+def replay(rows,before):
+    if not isinstance(before,dt.date) or isinstance(before,dt.datetime) or not isinstance(rows,list) or len(rows)>MAX_ROWS:
+        raise ValueError("REPLAY_SCOPE_INVALID")
+    groups=defaultdict(list);seen=set();game_days={}
+    for row in rows:
+        g=row["game_id"];pid=row["player_id"]
+        d=dt.date.fromisoformat(row["game_date"])
+        if type(g) is not int or g<=0 or type(pid) is not int or pid<=0 or (g,pid) in seen or (g in game_days and game_days[g]!=d):
+            raise ValueError("REPLAY_IDENTITY_INVALID")
+        seen.add((g,pid));game_days[g]=d
+        p=row["metrics"]["points"];bins=p["bins"]
+        if not isinstance(bins,list) or len(bins)!=17 or any(type(x) is not int or x<0 for x in bins) or type(p["total"]) is not int or sum(bins)!=p["total"]:
+            raise ValueError("REPLAY_POINTS_INVALID")
+        if d<before:groups[d].append((g,pid,bins))
+    results={}
+    for target,(lo,hi,threshold) in TARGETS.items():
+        personal=defaultdict(lambda:[0,0]);population=[0,0]
+        scored=0;wins=0;games=set();players=set();excluded=Counter()
+        metrics={k:[0.,0.,0.] for k in ("population","personal_smoothed","population_shrunk")}
+        for d,group in sorted(groups.items()):
+            # Date batch: no outcome from this date can affect any forecast this date.
+            updates=[]
+            for g,pid,bins in sorted(group):
+                y=int(sum(bins[lo:hi])>=threshold);n,w=personal[pid];pn,pw=population
+                updates.append((pid,y))
+                if pn<MIN_POPULATION:excluded["POPULATION_WARMUP"]+=1;continue
+                if n<MIN_PLAYER:excluded["PLAYER_WARMUP"]+=1;continue
+                base=(pw+1)/(pn+2)
+                values={"population":base,"personal_smoothed":(w+1)/(n+2),"population_shrunk":(w+SHRINK*base)/(n+SHRINK)}
+                scored+=1;wins+=y;games.add(g);players.add(pid)
+                for k,p in values.items():
+                    m=metrics[k];m[0]+=(p-y)**2;m[1]+=-math.log(p) if y else -math.log1p(-p);m[2]+=p
+            for pid,y in updates:
+                personal[pid][0]+=1;personal[pid][1]+=y;population[0]+=1;population[1]+=y
+        if scored+sum(excluded.values())!=population[0]:raise ValueError("REPLAY_ACCOUNTING")
+        scores={k:{"brier":v[0]/scored if scored else None,"log_loss":v[1]/scored if scored else None,"mean_probability":v[2]/scored if scored else None} for k,v in metrics.items()}
+        base=scores["population"]["brier"]
+        skill={k:(1-scores[k]["brier"]/base if base is not None and base>0 else None) for k in ("personal_smoothed","population_shrunk")}
+        results[target]={"threshold_points":threshold-.5,"recorded_rows":population[0],"evaluations":scored,"unique_games":len(games),"unique_players":len(players),"observed_rate":wins/scored if scored else None,"excluded":dict(sorted(excluded.items())),"scores":scores,"brier_skill":skill,"status":"DESCRIPTIVE_REPLAY_ONLY" if scored>=200 and len(games)>=100 else "INSUFFICIENT_REPLAY_SAMPLE"}
+    return {"version":VERSION,"scope":"RECONCILED_OBSERVED_GAME_PARTICIPATION","before":before.isoformat(),"earliest":min(groups).isoformat() if groups else None,"latest":max(groups).isoformat() if groups else None,"input_rows":len(rows),"included_rows":sum(map(len,groups.values())),"date_excluded_rows":len(rows)-sum(map(len,groups.values())),"minimum_prior_player_games":MIN_PLAYER,"minimum_prior_population_rows":MIN_POPULATION,"shrinkage_prior_weight":SHRINK,"targets":results,"point_in_time_certified":False,"model_authorized":False,"profitability_certified":False,"persisted_rows":0}
