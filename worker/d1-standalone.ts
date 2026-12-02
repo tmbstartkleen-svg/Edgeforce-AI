@@ -19,6 +19,7 @@ import {d1ScoreCoverage} from './d1-score-coverage';
 import {d1PilotPlayerHistoryResearch} from './d1-pilot-player-history-research';
 import {d1PilotPlayerDirectory} from './d1-pilot-player-directory';
 import {d1PilotMlbHistory} from './d1-pilot-mlb-history';
+import {d1PilotCricketHistory} from './d1-pilot-cricket-history';
 import {d1PilotCalibration} from './d1-pilot-calibration';
 import {d1PilotProspective} from './d1-pilot-prospective';
 import {d1PilotSoccerIntelligence} from './d1-pilot-soccer-intelligence';
@@ -44,6 +45,7 @@ export default {
   if(pathname==='/api/operations/d1-pilot/player-history-research')return d1PilotPlayerHistoryResearch(request,env);
   if(pathname==='/api/operations/d1-pilot/player-directory')return d1PilotPlayerDirectory(request,env);
   if(pathname==='/api/operations/d1-pilot/mlb-history')return d1PilotMlbHistory(request,env);
+  if(pathname==='/api/operations/d1-pilot/cricket-history')return d1PilotCricketHistory(request,env);
   if(pathname==='/api/operations/d1-pilot/calibration')return d1PilotCalibration(request,env);
   if(pathname==='/api/operations/d1-pilot/prospective-calibration')return d1PilotProspective(request,env);
   if(pathname==='/api/operations/d1-pilot/soccer-intelligence')return d1PilotSoccerIntelligence(request,env);

@@ -1,0 +1,8 @@
+# V231 — Cricket player intelligence
+
+Authenticated read-only IPL/MLC history on the existing isolated pilot. The sport selector adds cricket without replacing NFL, MLB, soccer calibration, or prospective accuracy panels.
+
+- Summary and directory read only active verified match revisions joined to stored player records, with bounded 20,001-row scan, 50 search results and 365/730-day UTC history scope. Directory matches latest recorded name/team (SQLite case folding) or exact provider ID prefix. Latest team and league are historical metadata, not current rosters.
+- History uses at most 5, 10, 20 or 50 recorded matches for a single Cricsheet player ID, optionally filtered to IPL or MLC. Selected player rows must reconcile with the active parent and recomputed canonical row SHA-256, observed role totals and phase sums. It does not independently certify every full-match snapshot or score.
+- Seven metrics: batting runs, fours, sixes, batting delivery events, bowling delivery events, legal deliveries and credited wickets. Missing roles and phases remain null, and zero is included only where a role or phase is observed. Report observed sample count, mean, median, p10/p90 and min/max. Each phase uses its own participation cohort, not a matched cumulative cohort; never add phase means to estimate full-match means. Delivery-event counts are not official balls faced.
+- Existing operator authentication, no-store and same-origin tab-memory token. Historical read-only; no current roster, live feed, market prices, forecasts, model promotion or betting actions. Hosted certification requires real summary, directory and player-history reads, separate from CI fixture tests. No additional paid infrastructure or deletion.
