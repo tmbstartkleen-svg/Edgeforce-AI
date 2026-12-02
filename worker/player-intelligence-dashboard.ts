@@ -1,0 +1,95 @@
+/** Operator-only data, public static shell. Credentials remain in the current tab. */
+const css=String.raw`
+:root{color-scheme:dark;font:14px system-ui,sans-serif;background:#0b111b;color:#e6edf5}
+*{box-sizing:border-box}body{margin:0}main{max-width:1200px;margin:auto;padding:24px}
+header{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+h1{font-size:27px;margin:8px 0}h2{font-size:17px;margin:0 0 14px}p{line-height:1.6}
+.eyebrow{font-size:12px;color:#93a4bc;letter-spacing:.12em;text-transform:uppercase}.muted{color:#a5b4c6}
+.panel{background:#111c2a;border:1px solid #2a394b;border-radius:10px;padding:18px;margin:16px 0}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px}
+.stat{background:#0c1521;padding:14px;border:1px solid #2a394b;border-radius:8px}.stat strong{font-size:26px;display:block;margin-top:8px}
+.controls{display:flex;gap:10px;flex-wrap:wrap;align-items:end}.controls label{display:grid;gap:6px;flex:1;min-width:135px}
+input,select,button{font:inherit;color:inherit;background:#0c1521;border:1px solid #526478;border-radius:6px;padding:10px}
+button{background:#165e54;border-color:#268c78;cursor:pointer;font-weight:600}button:disabled{opacity:.45;cursor:not-allowed}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #55d7bc;outline-offset:2px}
+table{width:100%;border-collapse:collapse}th,td{text-align:left;border-bottom:1px solid #2a394b;padding:10px;white-space:nowrap}th{font-size:12px;color:#a5b4c6}
+.scroll{overflow-x:auto;max-height:430px}a{color:#7bd9cf}#message{min-height:22px;color:#f0c987}
+#profile-title{margin-top:12px}#research{white-space:pre-wrap;line-height:1.6}.hide{display:none}.chip{color:#e9c98c;border:1px solid #755f38;padding:6px 10px;border-radius:6px;font-size:12px}
+`;
+const js=String.raw`
+'use strict';
+const $=id=>document.getElementById(id);
+const root='/api/operations/d1-pilot/';
+let token='',selected=null,sequence=0,controller=null;
+for(let q=1;q<=4;q++)for(let b=1;b<=3;b++){const o=document.createElement('option');o.value='q'+q+'_bin'+b;o.textContent='Q'+q+' · '+(15-(b-1)*5)+'–'+(15-b*5)+' min remaining';$('interval').append(o)}
+function text(id,v){$(id).textContent=v===null||v===undefined?'Unavailable':String(v)}
+function clearData(){selected=null;$('rows').replaceChildren();$('profile').classList.add('hide');for(const k of ['games','players','records','range'])text(k,'—');text('profile-title','Select a recorded player');text('research','');$('run').disabled=true}
+function start(){if(controller)controller.abort();controller=new AbortController();return {id:++sequence,signal:controller.signal}}
+function active(x){return x.id===sequence&&!x.signal.aborted}
+async function get(path,scope){
+ if(!token)throw Error('Enter your existing pilot operator token.');
+ const response=await fetch(root+path,{headers:{Authorization:'Bearer '+token},cache:'no-store',signal:scope.signal,redirect:'error'});
+ const data=await response.json();
+ if(!response.ok||data.ok!==true)throw Error(data.reason||'History unavailable');
+ if(data.forecastAuthorized!==false||data.productionPrimary!==false)throw Error('Unexpected data provenance');
+ return data;
+}
+function error(e,s){if(active(s))text('message',e instanceof Error?e.message:'Request failed')}
+$('connect').addEventListener('submit',async e=>{
+ e.preventDefault();const scope=start();token=$('token').value.trim();$('token').value='';$('search-button').disabled=true;clearData();
+ if(token.length<32){token='';text('message','Enter a valid pilot operator token.');return}
+ text('message','Reading verified stored records…');
+ try{const d=await get('player-directory?mode=summary',scope);if(!active(scope))return;
+ text('games',d.verifiedGamesWithPlayerRows.toLocaleString());text('players',d.uniquePlayers.toLocaleString());text('records',d.playerGameRows.toLocaleString());text('range',d.oldest&&d.newest?d.oldest+' to '+d.newest:'No recorded games');
+ $('search-button').disabled=false;text('message','Connected to verified NFL history. Backfill is incomplete.');
+ }catch(e){error(e,scope);if(active(scope)){token='';$('search-button').disabled=true}}
+});
+$('disconnect').addEventListener('click',()=>{start();token='';$('token').value='';$('search').value='';$('search-button').disabled=true;clearData();text('message','Disconnected. Token cleared from this tab.')});
+$('lookup').addEventListener('submit',async e=>{
+ e.preventDefault();const scope=start();const q=$('search').value.trim();selected=null;$('rows').replaceChildren();$('profile').classList.add('hide');$('run').disabled=true;
+ text('message','Searching verified player directory…');
+ try{const d=await get('player-directory?mode=search&q='+encodeURIComponent(q),scope);if(!active(scope))return;
+ for(const p of d.players){const tr=document.createElement('tr');const cell=document.createElement('td');const b=document.createElement('button');b.type='button';b.textContent=p.name;b.addEventListener('click',()=>{start();selected=p;$('profile').classList.remove('hide');text('profile-title',p.name);text('profile-meta',[p.lastRecordedTeam,p.lastRecordedPosition,p.recordedGames+' recorded games','Last recorded '+p.latestGame].filter(Boolean).join(' · '));text('research','Choose a statistic and run the historical review.');$('run').disabled=false;text('message','Player selected. Last recorded team is not a verified current roster.');});cell.append(b);tr.append(cell);
+ for(const v of [p.lastRecordedTeam,p.lastRecordedPosition,p.recordedGames,p.latestGame]){const td=document.createElement('td');td.textContent=v??'Unavailable';tr.append(td)}$('rows').append(tr)}
+ text('message',d.players.length?d.players.length+' matching recorded players'+(d.mayHaveMore?' (refine search for more).':'.'):'No matching stored players.');
+ }catch(e){error(e,scope)}
+});
+$('profile').addEventListener('submit',async e=>{
+ e.preventDefault();if(!selected)return;const scope=start();text('research','Loading recorded history…');
+ const q=new URLSearchParams({player_id:selected.id,metric:$('metric').value,interval:$('interval').value,window:$('window').value,retention_days:$('retention').value});
+ if($('threshold').value.trim())q.set('line',$('threshold').value.trim());
+ try{const d=await get('player-history-research?'+q,scope);if(!active(scope))return;
+ const f=v=>typeof v==='number'&&Number.isFinite(v)?v.toFixed(2):'Unavailable';
+ const pct=v=>typeof v==='number'&&Number.isFinite(v)?(100*v).toFixed(1)+'%':'Unavailable';
+ const counts=d.exactHistoricalCounts;
+ const sim=d.simulation;
+ text('research',[
+  'Recorded metric samples: '+d.observedGames+' / '+d.eligibleRecordedGames+' · Coverage: '+pct(d.coverage),
+  'Mean: '+f(d.mean)+' · Observed range: '+f(d.sampleMinimum)+' to '+f(d.sampleMaximum),
+  'Latest recorded date: '+(d.latestRecordedDate??'Unavailable'),
+  counts?'Historical threshold counts: '+counts.above+' above / '+counts.below+' below / '+counts.equal+' equal':'No threshold comparison requested.',
+  sim?'Empirical resampling: '+pct(sim.simulatedOverRate)+' above among non-ties; '+sim.runs+' trials. Research only.':'Resampling unavailable: '+(d.reasons||[]).join(', '),
+  d.warning,'Time basis: game clock, not individual playing time. Source: '+d.source
+ ].join('\n'));
+ text('message','Historical review complete. No live forecast authorized.');
+ }catch(e){error(e,scope);if(active(scope))text('research','Unavailable. No fallback statistics are substituted.')}
+});
+`;
+const html=String.raw`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>EdgeForce | Player Intelligence</title><link rel="stylesheet" href="/player-intelligence/style.css"></head><body><main>
+<header><div><div class="eyebrow">EdgeForce / Historical intelligence</div><h1>Player Intelligence</h1><div class="muted">Verified NFL warehouse · Operator research</div></div><span class="chip">No live forecast authorization</span></header>
+<section class="panel"><h2>Connect to stored history</h2><p class="muted">Use your existing pilot operator token. It stays in this tab's memory and is sent only to this same-origin, authenticated read endpoint. No token is stored in browser storage.</p><form id="connect" class="controls"><label>Operator token<input id="token" type="password" autocomplete="off" required minlength="32"></label><button type="submit">Connect</button><button id="disconnect" type="button">Disconnect</button></form><p id="message" role="status" aria-live="polite">Connect to load actual records.</p></section>
+<section class="panel"><h2>Verified stored coverage</h2><div class="grid"><div class="stat">NFL games<strong id="games">—</strong></div><div class="stat">Players<strong id="players">—</strong></div><div class="stat">Player-game records<strong id="records">—</strong></div><div class="stat">Recorded dates<p id="range">—</p></div></div><p class="muted">Only stored verified NFL rows are counted. Historical backfill is incomplete. NBA and MLB source previews are not included.</p></section>
+<section class="panel"><h2>Player directory</h2><form class="controls" id="lookup"><label>Search recorded player name, team code or source ID<input id="search" minlength="2" maxlength="64" required placeholder="Search NFL players"></label><button id="search-button" type="submit" disabled>Search</button></form><div class="scroll"><table><thead><tr><th>Player</th><th>Last recorded team</th><th>Position</th><th>Recorded games</th><th>Latest game</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+<form class="panel hide" id="profile"><h2 id="profile-title">Select a recorded player</h2><p id="profile-meta" class="muted"></p><div class="controls"><label>Statistic<select id="metric"><option value="passing_yards">Passing yards</option><option value="rushing_yards">Rushing yards</option><option value="receiving_yards">Receiving yards</option><option value="receptions">Receptions</option><option value="passing_tds">Passing touchdowns</option><option value="rushing_tds">Rushing touchdowns</option><option value="receiving_tds">Receiving touchdowns</option></select></label>
+<label>Game interval<select id="interval"><option value="full_game">Full game</option><option value="q1">First quarter</option><option value="q2">Second quarter</option><option value="q3">Third quarter</option><option value="q4">Fourth quarter</option><option value="first_half">First half</option><option value="second_half">Second half</option><option value="regulation">Regulation</option><option value="overtime">Overtime</option></select></label>
+<label>Recent games<select id="window"><option>5</option><option>10</option><option selected>20</option><option>50</option></select></label><label>Lookback days<select id="retention"><option>365</option><option selected>730</option></select></label><label>Optional research threshold<input id="threshold" type="number" step="0.0001"></label><button id="run" type="submit" disabled>Review history</button></div><p id="research" role="status" aria-live="polite"></p></form>
+<footer class="muted">NFL data: nflverse / nflfastR; schedule data maintained by Lee Sharpe / nfldata. Normalized by EdgeForce. <a href="https://creativecommons.org/licenses/by/4.0/" rel="noreferrer">CC BY 4.0</a>. This is descriptive historical research, not a current roster, injury report, or calibrated predictive model.</footer></main><script src="/player-intelligence/app.js" defer></script></body></html>`;
+export function playerIntelligenceAsset(request:Request):Response{
+ const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"};
+ if(request.method!=='GET')return new Response(null,{status:405,headers:{...headers,Allow:'GET'}});
+ const path=new URL(request.url).pathname;
+ if(path==='/player-intelligence/style.css')return new Response(css,{headers:{...headers,'Content-Type':'text/css; charset=utf-8'}});
+ if(path==='/player-intelligence/app.js')return new Response(js,{headers:{...headers,'Content-Type':'text/javascript; charset=utf-8'}});
+ if(path==='/player-intelligence')return new Response(html,{headers:{...headers,'Content-Type':'text/html; charset=utf-8'}});
+ return new Response(null,{status:404,headers});
+}
