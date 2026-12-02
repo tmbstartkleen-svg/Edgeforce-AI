@@ -207,6 +207,10 @@ test('paper review rejects unauthorized requests, disabled features and nonisola
  assert.equal((await paperScalpReviewGateway(reviewRequest(),{CRON_SECRET:operator,PAPER_SCALP_REVIEW_ENABLED:'true',INTELLIGENCE_DB:db})).status,503);
  assert.equal((await paperScalpReviewGateway(reviewRequest('POST'),env)).status,503);
  assert.equal((await paperScalpReviewGateway(reviewRequest('POST'),{...env,PAPER_SCALP_HALT_ENABLED:'true'})).status,400);
+ for(const alias of ['INTELLIGENCE_DB','SPORTS_NETWORK_DB']){
+  const response=await paperScalpReviewGateway(reviewRequest(),{...env,[alias]:db});
+  assert.equal(response.status,503);assert.equal((await response.json()).error,'PAPER_BINDING_ALIAS_BLOCKED');
+ }
  assert.deepEqual(db.counts(),{reads:0,writes:0});
 });
 test('paper review reads persisted session capital and exact scope, never produces orders or returns raw event history',async()=>{
