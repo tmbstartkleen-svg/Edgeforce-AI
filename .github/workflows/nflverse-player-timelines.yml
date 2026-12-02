@@ -1,0 +1,67 @@
+name: V204 NFL player timelines
+on:
+  pull_request:
+    paths:
+      - 'scripts/nflverse_player_timelines.py'
+      - 'scripts/nflverse_warehouse.py'
+      - 'tests/test_nflverse_player_timelines.py'
+      - '.github/workflows/nflverse-player-timelines.yml'
+  schedule:
+    - cron: '25 11 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Preview source contracts or persist verified pilot timelines'
+        type: choice
+        options: [preview, collect]
+        default: preview
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_nflverse_player_timelines.py -v
+      - name: Reconcile real play-by-play data without database access
+        env:
+          NFL_TIMELINE_MODE: preview
+          WAREHOUSE_RETENTION_DAYS: '730'
+        run: python scripts/nflverse_player_timelines.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nflverse-timeline-preview
+          path: nflverse-timeline-report.json
+          if-no-files-found: warn
+          retention-days: 14
+  collect:
+    needs: validate
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: edgeforce-isolated-daily-warehouse
+      cancel-in-progress: false
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+      NFL_TIMELINE_MODE: ${{ github.event_name == 'schedule' && 'collect' || inputs.mode || 'preview' }}
+      WAREHOUSE_RETENTION_DAYS: ${{ vars.WAREHOUSE_RETENTION_DAYS || '730' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python scripts/nflverse_player_timelines.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nflverse-timeline-evidence
+          path: nflverse-timeline-report.json
+          if-no-files-found: warn
+          retention-days: 14
