@@ -1,0 +1,23 @@
+name: V214 player intelligence dashboard
+on:
+  pull_request:
+    paths:
+      - 'worker/d1-pilot-player-directory.ts'
+      - 'worker/player-intelligence-dashboard.ts'
+      - 'worker/d1-standalone.ts'
+      - 'tests/d1-player-intelligence-dashboard.test.mjs'
+      - '.github/workflows/player-intelligence-dashboard.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: node --test tests/d1-player-intelligence-dashboard.test.mjs tests/d1-pilot-player-history-research.test.mjs
