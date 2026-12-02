@@ -1,0 +1,9 @@
+# V235 — Expanded binary historical calibration
+
+Adds cricket to the existing authenticated V223 aggregate calibration endpoint and panel, preserving the separate soccer multiclass and prospective NFL views and V234 source health. No additional database table is required. The main-only publisher reuses the content-addressed historical_calibration_receipts table, existing capacity guard and exact readback. The credential-free PR workflow normalizes the actual V233 replay report before publication; main publication consumes that run's own successful replay artifact.
+
+Cricket validation checks source identity, fixed research protocol, archive hashes, 730-day scope, ten target identities, observed role/phase sample counts, exclusions, sample status, calibration bins and exact league accounting. Combined Brier, log loss, mean probability and observed rate must reconcile with weighted IPL and MLC results. Distinct players are not summed across leagues; ECE is nonlinear and not averaged. The compact receipt retains overall bins and per-competition aggregate scores, not individual observations or per-competition bins. Receipt size remains capped at 120 KB.
+
+The dashboard offers combined IPL/MLC, IPL, and MLC cricket cohorts with fixed threshold labels, same-cohort Brier and blended skill (1 - blended Brier / population Brier). Negative skill is retained. All results are conditional on observed participation, historical and not independently certified point-in-time forecasts. No market thresholds, odds, cross-sport ranking, profitability inference or automatic model promotion. Source recency and report completion are separate. No paid resource, deletion or production forecast change.
+
+V233's validated replay used 192 games and 4,299 player-game rows. Blended Brier improved eight of ten targets against the population baseline, with middle and death-over wickets deteriorating. Publication and hosted deployment remain separate gates.
