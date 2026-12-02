@@ -21,6 +21,7 @@ const js=String.raw`
 const $=id=>document.getElementById(id);
 const root='/api/operations/d1-pilot/';
 let token='',selected=null,sequence=0,controller=null;
+for(let q=1;q<=4;q++)for(let b=1;b<=3;b++){const o=document.createElement('option');o.value='q'+q+'_bin'+b;o.textContent='Q'+q+' · '+(15-(b-1)*5)+'–'+(15-b*5)+' min remaining';$('interval').append(o)}
 function text(id,v){$(id).textContent=v===null||v===undefined?'Unavailable':String(v)}
 function clearData(){selected=null;$('rows').replaceChildren();$('profile').classList.add('hide');for(const k of ['games','players','records','range'])text(k,'—');text('profile-title','Select a recorded player');text('research','');$('run').disabled=true}
 function start(){if(controller)controller.abort();controller=new AbortController();return {id:++sequence,signal:controller.signal}}
@@ -35,7 +36,7 @@ async function get(path,scope){
 }
 function error(e,s){if(active(s))text('message',e instanceof Error?e.message:'Request failed')}
 $('connect').addEventListener('submit',async e=>{
- e.preventDefault();const scope=start();token=$('token').value.trim();$('token').value='';clearData();
+ e.preventDefault();const scope=start();token=$('token').value.trim();$('token').value='';$('search-button').disabled=true;clearData();
  if(token.length<32){token='';text('message','Enter a valid pilot operator token.');return}
  text('message','Reading verified stored records…');
  try{const d=await get('player-directory?mode=summary',scope);if(!active(scope))return;
