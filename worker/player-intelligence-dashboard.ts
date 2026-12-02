@@ -14,7 +14,7 @@ button{background:#165e54;border-color:#268c78;cursor:pointer;font-weight:600}bu
 button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #55d7bc;outline-offset:2px}
 table{width:100%;border-collapse:collapse}th,td{text-align:left;border-bottom:1px solid #2a394b;padding:10px;white-space:nowrap}th{font-size:12px;color:#a5b4c6}
 .scroll{overflow-x:auto;max-height:430px}a{color:#7bd9cf}#message{min-height:22px;color:#f0c987}
-#profile-title{margin-top:12px}#research{white-space:pre-wrap;line-height:1.6}.hide{display:none}.chip{color:#e9c98c;border:1px solid #755f38;padding:6px 10px;border-radius:6px;font-size:12px}
+#pattern-summary{white-space:pre-wrap}#profile-title{margin-top:12px}#research{white-space:pre-wrap;line-height:1.6}.hide{display:none}.chip{color:#e9c98c;border:1px solid #755f38;padding:6px 10px;border-radius:6px;font-size:12px}
 `;
 const js=String.raw`
 'use strict';
@@ -23,7 +23,24 @@ const root='/api/operations/d1-pilot/';
 let token='',selected=null,sequence=0,controller=null;
 for(let q=1;q<=4;q++)for(let b=1;b<=3;b++){const o=document.createElement('option');o.value='q'+q+'_bin'+b;o.textContent='Q'+q+' · '+(15-(b-1)*5)+'–'+(15-b*5)+' min remaining';$('interval').append(o)}
 function text(id,v){$(id).textContent=v===null||v===undefined?'Unavailable':String(v)}
-function clearData(){selected=null;$('rows').replaceChildren();$('profile').classList.add('hide');for(const k of ['games','players','records','range'])text(k,'—');text('profile-title','Select a recorded player');text('research','');$('run').disabled=true}
+function clearData(){selected=null;$('rows').replaceChildren();$('profile').classList.add('hide');for(const k of ['games','players','records','range'])text(k,'—');text('profile-title','Select a recorded player');text('research','');clearPattern();$('run').disabled=true}
+function clearPattern(){text('pattern-summary','');$('pattern-rows').replaceChildren();$('pattern-panel').classList.add('hide')}
+function showPattern(p){
+ clearPattern();
+ if(!p||!Array.isArray(p.checkpoints))return;
+ $('pattern-panel').classList.remove('hide');
+ const f=v=>typeof v==='number'&&Number.isFinite(v)?v.toFixed(2):'—';
+ text('pattern-summary',p.matchedTimelineGames+' matched timelines / '+p.eligibleRecordedGames+' recorded games · '+p.status.replace(/_/g,' ').toLowerCase()+'\n'+
+   'Matched sample dates: '+(p.oldestMatchedDate??'Unavailable')+' to '+(p.newestMatchedDate??'Unavailable')+'\n'+
+   'Regulation mean: '+f(p.regulationTotal.mean)+' · Overtime increment mean: '+f(p.overtimeIncrement.mean)+' · Paired full-game mean: '+f(p.pairedFullGame.mean)+'\n'+p.warning);
+ for(const point of p.checkpoints){
+  const tr=document.createElement('tr'),s=point.cumulative;
+  for(const v of [point.elapsedMinutes+' min',s.n,f(point.intervalIncrement.mean),f(s.mean),f(s.p10),f(s.median),f(s.p90)]){
+   const td=document.createElement('td');td.textContent=String(v);tr.append(td)
+  }
+  $('pattern-rows').append(tr)
+ }
+}
 function start(){if(controller)controller.abort();controller=new AbortController();return {id:++sequence,signal:controller.signal}}
 function active(x){return x.id===sequence&&!x.signal.aborted}
 async function get(path,scope){
@@ -46,17 +63,17 @@ $('connect').addEventListener('submit',async e=>{
 });
 $('disconnect').addEventListener('click',()=>{start();token='';$('token').value='';$('search').value='';$('search-button').disabled=true;clearData();text('message','Disconnected. Token cleared from this tab.')});
 $('lookup').addEventListener('submit',async e=>{
- e.preventDefault();const scope=start();const q=$('search').value.trim();selected=null;$('rows').replaceChildren();$('profile').classList.add('hide');$('run').disabled=true;
+ e.preventDefault();const scope=start();const q=$('search').value.trim();selected=null;$('rows').replaceChildren();$('profile').classList.add('hide');clearPattern();$('run').disabled=true;
  text('message','Searching verified player directory…');
  try{const d=await get('player-directory?mode=search&q='+encodeURIComponent(q),scope);if(!active(scope))return;
- for(const p of d.players){const tr=document.createElement('tr');const cell=document.createElement('td');const b=document.createElement('button');b.type='button';b.textContent=p.name;b.addEventListener('click',()=>{start();selected=p;$('profile').classList.remove('hide');text('profile-title',p.name);text('profile-meta',[p.lastRecordedTeam,p.lastRecordedPosition,p.recordedGames+' recorded games','Last recorded '+p.latestGame].filter(Boolean).join(' · '));text('research','Choose a statistic and run the historical review.');$('run').disabled=false;text('message','Player selected. Last recorded team is not a verified current roster.');});cell.append(b);tr.append(cell);
+ for(const p of d.players){const tr=document.createElement('tr');const cell=document.createElement('td');const b=document.createElement('button');b.type='button';b.textContent=p.name;b.addEventListener('click',()=>{start();selected=p;clearPattern();$('profile').classList.remove('hide');text('profile-title',p.name);text('profile-meta',[p.lastRecordedTeam,p.lastRecordedPosition,p.recordedGames+' recorded games','Last recorded '+p.latestGame].filter(Boolean).join(' · '));text('research','Choose a statistic and run the historical review.');$('run').disabled=false;text('message','Player selected. Last recorded team is not a verified current roster.');});cell.append(b);tr.append(cell);
  for(const v of [p.lastRecordedTeam,p.lastRecordedPosition,p.recordedGames,p.latestGame]){const td=document.createElement('td');td.textContent=v??'Unavailable';tr.append(td)}$('rows').append(tr)}
  text('message',d.players.length?d.players.length+' matching recorded players'+(d.mayHaveMore?' (refine search for more).':'.'):'No matching stored players.');
  }catch(e){error(e,scope)}
 });
 $('profile').addEventListener('submit',async e=>{
- e.preventDefault();if(!selected)return;const scope=start();text('research','Loading recorded history…');
- const q=new URLSearchParams({player_id:selected.id,metric:$('metric').value,interval:$('interval').value,window:$('window').value,retention_days:$('retention').value});
+ e.preventDefault();if(!selected)return;const scope=start();clearPattern();text('research','Loading recorded history…');
+ const q=new URLSearchParams({player_id:selected.id,metric:$('metric').value,interval:$('interval').value,window:$('window').value,retention_days:$('retention').value,pattern:'1'});
  if($('threshold').value.trim())q.set('line',$('threshold').value.trim());
  try{const d=await get('player-history-research?'+q,scope);if(!active(scope))return;
  const f=v=>typeof v==='number'&&Number.isFinite(v)?v.toFixed(2):'Unavailable';
@@ -71,6 +88,7 @@ $('profile').addEventListener('submit',async e=>{
   sim?'Empirical resampling: '+pct(sim.simulatedOverRate)+' above among non-ties; '+sim.runs+' trials. Research only.':'Resampling unavailable: '+(d.reasons||[]).join(', '),
   d.warning,'Time basis: game clock, not individual playing time. Source: '+d.source
  ].join('\n'));
+ showPattern(d.performancePattern);
  text('message','Historical review complete. No live forecast authorized.');
  }catch(e){error(e,scope);if(active(scope))text('research','Unavailable. No fallback statistics are substituted.')}
 });
@@ -82,7 +100,7 @@ const html=String.raw`<!doctype html><html lang="en"><head><meta charset="utf-8"
 <section class="panel"><h2>Player directory</h2><form class="controls" id="lookup"><label>Search recorded player name, team code or source ID<input id="search" minlength="2" maxlength="64" required placeholder="Search NFL players"></label><button id="search-button" type="submit" disabled>Search</button></form><div class="scroll"><table><thead><tr><th>Player</th><th>Last recorded team</th><th>Position</th><th>Recorded games</th><th>Latest game</th></tr></thead><tbody id="rows"></tbody></table></div></section>
 <form class="panel hide" id="profile"><h2 id="profile-title">Select a recorded player</h2><p id="profile-meta" class="muted"></p><div class="controls"><label>Statistic<select id="metric"><option value="passing_yards">Passing yards</option><option value="rushing_yards">Rushing yards</option><option value="receiving_yards">Receiving yards</option><option value="receptions">Receptions</option><option value="passing_tds">Passing touchdowns</option><option value="rushing_tds">Rushing touchdowns</option><option value="receiving_tds">Receiving touchdowns</option></select></label>
 <label>Game interval<select id="interval"><option value="full_game">Full game</option><option value="q1">First quarter</option><option value="q2">Second quarter</option><option value="q3">Third quarter</option><option value="q4">Fourth quarter</option><option value="first_half">First half</option><option value="second_half">Second half</option><option value="regulation">Regulation</option><option value="overtime">Overtime</option></select></label>
-<label>Recent games<select id="window"><option>5</option><option>10</option><option selected>20</option><option>50</option></select></label><label>Lookback days<select id="retention"><option>365</option><option selected>730</option></select></label><label>Optional research threshold<input id="threshold" type="number" step="0.0001"></label><button id="run" type="submit" disabled>Review history</button></div><p id="research" role="status" aria-live="polite"></p></form>
+<label>Recent games<select id="window"><option>5</option><option>10</option><option selected>20</option><option>50</option></select></label><label>Lookback days<select id="retention"><option>365</option><option selected>730</option></select></label><label>Optional research threshold<input id="threshold" type="number" step="0.0001"></label><button id="run" type="submit" disabled>Review history</button></div><p id="research" role="status" aria-live="polite"></p><section id="pattern-panel" class="hide"><h2>Historical performance checkpoints</h2><p class="muted">Cumulative values at each five-minute game-clock checkpoint, using the same reconciled sample at every interval. These are observed distributions, not forecast ranges.</p><p id="pattern-summary" role="status" aria-live="polite"></p><div class="scroll"><table><thead><tr><th>Elapsed clock</th><th>Games</th><th>Interval mean</th><th>Cumulative mean</th><th>10th percentile</th><th>Median</th><th>90th percentile</th></tr></thead><tbody id="pattern-rows"></tbody></table></div></section></form>
 <footer class="muted">NFL data: nflverse / nflfastR; schedule data maintained by Lee Sharpe / nfldata. Normalized by EdgeForce. <a href="https://creativecommons.org/licenses/by/4.0/" rel="noreferrer">CC BY 4.0</a>. This is descriptive historical research, not a current roster, injury report, or calibrated predictive model.</footer></main><script src="/player-intelligence/app.js" defer></script></body></html>`;
 export function playerIntelligenceAsset(request:Request):Response{
  const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"};
