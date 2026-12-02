@@ -1,0 +1,29 @@
+name: V205 NBA timeline source preview
+on:
+  pull_request:
+    paths:
+      - 'scripts/nba_timeline_preview.py'
+      - 'tests/test_nba_timeline_preview.py'
+      - '.github/workflows/nba-timeline-preview.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_nba_timeline_preview.py -v
+      - run: python -m pip install pyarrow==22.0.0
+      - run: python scripts/nba_timeline_preview.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nba-timeline-preview
+          path: nba-timeline-preview.json
+          if-no-files-found: warn
+          retention-days: 14
