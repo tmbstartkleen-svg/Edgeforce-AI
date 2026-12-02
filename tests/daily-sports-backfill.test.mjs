@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {historyWindow,historyReceiptQuery,planHistory} from '../scripts/lib/daily-sports-backfill.mjs';
+import {historyWindow,historyReceiptQuery,planHistory,historyBatchSize} from '../scripts/lib/daily-sports-backfill.mjs';
 import {SCHEMA,receiptStatement} from '../scripts/lib/daily-sports-store.mjs';
 const today='2026-12-02',asOf='2026-12-02T14:00:00.000Z';
 const plan=(rows=[],overrides={})=>planHistory({today,asOf,retentionDays:730,rows,...overrides});
@@ -25,7 +25,7 @@ test('checked partitions are not repeated; failed partitions retry after cooldow
 test('malformed, duplicate, out-of-window and future receipts fail closed',()=>{
  const valid=receipt('2026-11-29',1);
  for(const rows of [[valid,valid],[receipt('2026-11-30',1)],[receipt('2024-12-02',1)],[receipt('2026-11-29',2)],[receipt('2026-11-29',1,'bad')],[receipt('2026-11-29',1,'2026-12-03T00:00:00Z')]])assert.throws(()=>plan(rows),/INVALID_HISTORY_RECEIPT/);
- assert.throws(()=>plan([],{maxDays:3}));
+ assert.throws(()=>plan([],{maxDays:5}));
 });
 test('no missing or retryable partitions means no further requests',()=>{
  const w=historyWindow(today,365),rows=[];
@@ -51,4 +51,22 @@ test('receipt query is league scoped, grouped and correctly distinguishes succes
  assert.deepEqual(plan(rows).days,['2026-11-28','2026-11-27']);
  assert.throws(()=>historyReceiptQuery("nba' OR 1=1",historyWindow(today,730)));
  db.close();
+});
+
+test('adaptive historical rate grows only with verified healthy recent collection and headroom',()=>{
+ const limits={games:1400,reads:200000,writes:15000};
+ const healthy={games:219,reads:3300,writes:3032,limits,scoreboardsOk:true,capacityStatus:'OK'};
+ assert.equal(historyBatchSize(healthy),4);
+ assert.equal(historyBatchSize({...healthy,games:351}),2);
+ assert.equal(historyBatchSize({...healthy,writes:3751}),2);
+ assert.equal(historyBatchSize({...healthy,reads:50001}),2);
+ assert.equal(historyBatchSize({...healthy,games:1400}),0);
+ assert.equal(historyBatchSize({...healthy,scoreboardsOk:false}),0);
+ assert.equal(historyBatchSize({...healthy,capacityStatus:'WARN'}),0);
+ assert.throws(()=>historyBatchSize({...healthy,reads:-1}));
+});
+test('four-date planning keeps retry load bounded and prioritizes unseen days',()=>{
+ assert.deepEqual(plan([],{maxDays:4}).days,['2026-11-29','2026-11-28','2026-11-27','2026-11-26']);
+ const rows=[receipt('2026-11-29',0),receipt('2026-11-28',0),receipt('2026-11-27',0)];
+ assert.deepEqual(plan(rows,{maxDays:4}).days,['2026-11-29','2026-11-26','2026-11-25','2026-11-24']);
 });

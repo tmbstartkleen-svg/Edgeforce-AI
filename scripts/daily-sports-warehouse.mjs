@@ -2,7 +2,7 @@
 // Node 22+, no new packages or credentials exposed. Preview performs no D1 writes.
 import {PILOT_DB,HOST,FEEDS,easternDay,planDays,accountCapacity,scoreboardUrl,summaryUrl,normalizeEvent,normalizeBoxScore} from './lib/daily-sports-warehouse.mjs';
 import {SCHEMA,gameStatements,playerStatements,pendingStatement,readbackStatement,verifiedPlayers,completeStatement,stateStatement,receiptStatement} from './lib/daily-sports-store.mjs';
-import {historyWindow,historyReceiptQuery,planHistory} from './lib/daily-sports-backfill.mjs';
+import {historyWindow,historyReceiptQuery,planHistory,historyBatchSize} from './lib/daily-sports-backfill.mjs';
 import {randomUUID} from 'node:crypto';
 import {writeFile} from 'node:fs/promises';
 
@@ -126,19 +126,23 @@ async function collectHistory(feeds,approved){
  if(report.games>=limits.games){history.status='RUN_GAME_CAP';return;}
  await checkCapacity();
  if(report.capacity.status!=='OK'){history.status='CAPACITY_WARNING';return;}
+ const maxDays=historyBatchSize({games:report.games,reads:report.reads,writes:report.writes,limits,scoreboardsOk:report.days.every(d=>d.status==='OK'),capacityStatus:report.capacity.status});
+ history.maxDaysPerLeague=maxDays;
+ if(!maxDays){history.status='RECENT_COLLECTION_OR_BUDGET_GAP';return;}
  const window=historyWindow(today,retentionDays),asOf=now();
  const work=[];
  for(const feed of feeds){
   if(!approved.has(feed.scoreSource))continue;
   const [result]=await sql([historyReceiptQuery(feed.id,window)]);
-  const plan=planHistory({today,retentionDays,rows:result.results,asOf});
+  const plan=planHistory({today,retentionDays,rows:result.results,asOf,maxDays});
   history.plans.push({league:feed.id,...plan});
   work.push({feed,days:plan.days});
  }
  history.status='NO_ELIGIBLE_PARTITIONS';
- // Round-robin to prevent a busy league from taking both slots first.
- for(let i=0;i<2;i++)for(const {feed,days} of work){
+ // Round-robin; leave time for cleanup and receipt publication.
+ for(let i=0;i<maxDays;i++)for(const {feed,days} of work){
   if(!days[i])continue;
+  if(Date.now()-Date.parse(report.startedAt)>=12*60*1000){history.status='HISTORY_TIME_BUDGET';return;}
   if(report.games>=limits.games){history.status='RUN_GAME_CAP';return;}
   await discover(feed,days[i],approved);
   history.attempted++;
