@@ -1,0 +1,61 @@
+name: V222 MLB historical calibration
+on:
+  pull_request:
+    paths:
+      - 'scripts/mlb_historical_calibration.py'
+      - 'scripts/nfl_historical_calibration.py'
+      - 'scripts/retrosheet*.py'
+      - 'tests/test_mlb_historical_calibration.py'
+      - 'tests/test_retrosheet*.py'
+      - '.github/workflows/mlb-historical-calibration.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/mlb_historical_calibration.py'
+      - '.github/workflows/mlb-historical-calibration.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_mlb_historical_calibration.py -v
+      - run: python -m unittest discover -s tests -p 'test_retrosheet*.py' -v
+      - name: Replay the available 2025 historical archive
+        env:
+          WAREHOUSE_RETENTION_DAYS: '730'
+        run: python scripts/mlb_historical_calibration.py
+      - name: Validate research evidence
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          r=json.load(open("mlb-historical-calibration.json"))
+          assert r["forecast_authorized"] is False and r["point_in_time_certified"] is False
+          assert r["persisted_rows"] == 0
+          print("## Retrospective MLB research — no live authorization")
+          print("Result:",r["result"])
+          if r["result"]=="NO_ELIGIBLE_HISTORICAL_GAMES":
+              print("The available source has aged out of the selected window.")
+              raise SystemExit(0)
+          assert r["result"]=="RETROSPECTIVE_EVALUATED"
+          assert len(r["metrics"])==10
+          print("| Target | Evaluations | Observed coverage | Personal Brier | Population Brier | Shrunk Brier |")
+          print("|---|---:|---:|---:|---:|---:|")
+          for k,m in r["metrics"].items():
+              assert m["evaluated_player_games"]+sum(m["skipped"].values())==m["holdout_recorded_rows"]
+              assert m["status"]=="RETROSPECTIVE_REVIEW_ONLY", k
+              print(f"| {k} | {m['evaluated_player_games']} | {m['evaluation_coverage_of_observed_targets']:.1%} | {m['models']['empirical']['brier']:.4f} | {m['models']['population']['brier']:.4f} | {m['models']['population_shrunk']['brier']:.4f} |")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mlb-historical-calibration-evidence
+          path: mlb-historical-calibration.json
+          if-no-files-found: warn
+          retention-days: 30
