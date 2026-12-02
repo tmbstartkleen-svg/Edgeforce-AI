@@ -2,6 +2,7 @@
 // Node 22+, no new packages or credentials exposed. Preview performs no D1 writes.
 import {PILOT_DB,HOST,FEEDS,easternDay,planDays,accountCapacity,scoreboardUrl,summaryUrl,normalizeEvent,normalizeBoxScore} from './lib/daily-sports-warehouse.mjs';
 import {SCHEMA,gameStatements,playerStatements,pendingStatement,readbackStatement,verifiedPlayers,completeStatement,stateStatement,receiptStatement} from './lib/daily-sports-store.mjs';
+import {historyWindow,historyReceiptQuery,planHistory} from './lib/daily-sports-backfill.mjs';
 import {randomUUID} from 'node:crypto';
 import {writeFile} from 'node:fs/promises';
 
@@ -9,11 +10,12 @@ const mode=process.env.WAREHOUSE_MODE||'preview';
 const account=process.env.CLOUDFLARE_ACCOUNT_ID||'';
 const token=process.env.CLOUDFLARE_D1_API_TOKEN||'';
 const retentionDays=Number(process.env.WAREHOUSE_RETENTION_DAYS||730);
+const backfill=process.env.WAREHOUSE_BACKFILL||'0';
 const today=easternDay();
 const now=()=>new Date().toISOString();
 const run=process.env.GITHUB_RUN_ID&&process.env.GITHUB_RUN_ATTEMPT?process.env.GITHUB_RUN_ID+':'+process.env.GITHUB_RUN_ATTEMPT:randomUUID();
 const limits={games:1400,summaries:160,reads:200000,writes:15000};
-const report={run,mode,today,retentionDays,db:PILOT_DB,capacity:null,reads:0,writes:0,games:0,players:0,summaries:0,days:[],stats:[],errors:[],startedAt:now()};
+const report={run,mode,today,retentionDays,db:PILOT_DB,capacity:null,reads:0,writes:0,games:0,players:0,summaries:0,days:[],stats:[],errors:[],backfill:{status:'DISABLED',plans:[],attempted:0},startedAt:now()};
 const seen=new Set();
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const err=e=>String(e?.message||e).slice(0,180);
@@ -118,8 +120,34 @@ async function collectPlayers(feed,approved,cutoff){
   report.stats.push({league:feed.id,eventId:event.eventId,status,count,...(error?{error}:{})});
  }
 }
+async function collectHistory(feeds,approved){
+ const history=report.backfill;
+ if(backfill!=='1'||mode!=='collect'||process.env.WAREHOUSE_FROM||process.env.WAREHOUSE_TO)return;
+ if(report.games>=limits.games){history.status='RUN_GAME_CAP';return;}
+ await checkCapacity();
+ if(report.capacity.status!=='OK'){history.status='CAPACITY_WARNING';return;}
+ const window=historyWindow(today,retentionDays),asOf=now();
+ const work=[];
+ for(const feed of feeds){
+  if(!approved.has(feed.scoreSource))continue;
+  const [result]=await sql([historyReceiptQuery(feed.id,window)]);
+  const plan=planHistory({today,retentionDays,rows:result.results,asOf});
+  history.plans.push({league:feed.id,...plan});
+  work.push({feed,days:plan.days});
+ }
+ history.status='NO_ELIGIBLE_PARTITIONS';
+ // Round-robin to prevent a busy league from taking both slots first.
+ for(let i=0;i<2;i++)for(const {feed,days} of work){
+  if(!days[i])continue;
+  if(report.games>=limits.games){history.status='RUN_GAME_CAP';return;}
+  await discover(feed,days[i],approved);
+  history.attempted++;
+  history.status='ATTEMPTED';
+ }
+}
 async function main(){
  if(!['preview','collect'].includes(mode))stop('INVALID_MODE');
+ if(!['0','1'].includes(backfill))stop('INVALID_BACKFILL_MODE');
  const days=planDays({today,retentionDays,from:process.env.WAREHOUSE_FROM||'',to:process.env.WAREHOUSE_TO||''});
  const cutoff=new Date(Date.parse(today)-(retentionDays-1)*86400000).toISOString().slice(0,10);
  const requested=process.env.WAREHOUSE_LEAGUE||'all';
@@ -133,6 +161,7 @@ async function main(){
  for(const day of [...days].reverse())for(const feed of feeds)await discover(feed,day,approved);
  if(mode==='collect')for(const feed of feeds)await collectPlayers(feed,approved,cutoff);
  else for(const feed of feeds)report.stats.push({league:feed.id,status:approved.has(feed.statSource)?'APPROVED_PREVIEW_ONLY':'STATS_SOURCE_NOT_APPROVED'});
+ await collectHistory(feeds,approved);
  report.result=report.days.some(d=>d.status!=='OK')||report.stats.some(x=>!['COMPLETE','APPROVED_PREVIEW_ONLY'].includes(x.status))?'PARTIAL':'FINISHED';
 }
 try{await main();}catch(e){report.result='STOPPED';report.errors.push(err(e));process.exitCode=1;}

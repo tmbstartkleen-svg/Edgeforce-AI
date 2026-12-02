@@ -5,6 +5,7 @@ on:
       - 'scripts/daily-sports-warehouse.mjs'
       - 'scripts/lib/daily-sports-*.mjs'
       - 'tests/daily-sports-warehouse.test.mjs'
+      - 'tests/daily-sports-backfill.test.mjs'
       - '.github/workflows/daily-sports-warehouse.yml'
   push:
     branches: [main]
@@ -43,7 +44,7 @@ jobs:
         with:
           node-version: '22'
       - run: node --check scripts/daily-sports-warehouse.mjs
-      - run: node --test tests/daily-sports-warehouse.test.mjs
+      - run: node --test tests/daily-sports-warehouse.test.mjs tests/daily-sports-backfill.test.mjs
   collect:
     needs: validate
     if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch')
@@ -58,6 +59,7 @@ jobs:
       WAREHOUSE_MODE: ${{ (github.event_name == 'schedule' || github.event_name == 'push') && 'collect' || inputs.mode || 'preview' }}
       WAREHOUSE_LEAGUE: ${{ inputs.league || 'all' }}
       WAREHOUSE_RETENTION_DAYS: ${{ vars.WAREHOUSE_RETENTION_DAYS || '730' }}
+      WAREHOUSE_BACKFILL: ${{ (github.event_name == 'schedule' || github.event_name == 'push') && '1' || '0' }}
       WAREHOUSE_FROM: ${{ inputs.from }}
       WAREHOUSE_TO: ${{ inputs.to }}
     steps:
@@ -83,6 +85,7 @@ jobs:
           console.log('Storage: '+(r.capacity?.status??'UNKNOWN'));
           console.log('Unapproved player-stat leagues: '+r.stats.filter(s=>s.status==='STATS_SOURCE_NOT_APPROVED').length);
           console.log('Non-OK scoreboard requests: '+r.days.filter(s=>s.status!=='OK').length);
+          console.log('Historical backfill: '+(r.backfill?.status??'UNKNOWN')+' | Additional partitions attempted: '+(r.backfill?.attempted??0));
           JS
       - uses: actions/upload-artifact@v4
         if: always()
