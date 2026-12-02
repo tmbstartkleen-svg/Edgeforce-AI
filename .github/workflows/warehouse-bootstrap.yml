@@ -4,11 +4,19 @@ on:
     paths:
       - 'scripts/warehouse_bootstrap.py'
       - 'tests/test_warehouse_bootstrap.py'
+      - 'scripts/nflverse_warehouse.py'
+      - 'scripts/daily-sports-warehouse.mjs'
+      - 'scripts/lib/daily-sports-warehouse.mjs'
+      - 'tests/test_nflverse_warehouse.py'
+      - 'tests/daily-sports-warehouse.test.mjs'
       - '.github/workflows/warehouse-bootstrap.yml'
   push:
     branches: [main]
     paths:
       - '.github/workflows/warehouse-bootstrap.yml'
+      - 'scripts/nflverse_warehouse.py'
+      - 'scripts/daily-sports-warehouse.mjs'
+      - 'scripts/lib/daily-sports-warehouse.mjs'
   workflow_dispatch:
 permissions:
   contents: read
