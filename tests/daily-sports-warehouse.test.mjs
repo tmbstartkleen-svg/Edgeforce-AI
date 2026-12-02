@@ -145,3 +145,58 @@ test('basketball player points must reconcile to both persisted final scores',()
  }
  d.close();
 });
+
+test('soccer full-time results retain zero goals and update previously incomplete events',()=>{
+ const soccer=FEEDS.find(f=>f.id==='soccer-epl');
+ const fixture=structuredClone(raw);
+ fixture.status.type={name:'STATUS_FULL_TIME',completed:true,state:'post'};
+ fixture.competitions[0].competitors[0].score='0';
+ fixture.competitions[0].competitors[1].score='0';
+ const final=normalizeEvent(fixture,soccer,event.gameDate,at);
+ assert.equal(final.completed,true);
+ assert.equal(final.status,'STATUS_FINAL');
+ assert.equal(final.home.score,0);
+ assert.equal(final.away.score,0);
+ const d=db();
+ for(const s of gameStatements({...final,completed:false,status:'STATUS_FULL_TIME',home:{...final.home,score:null},away:{...final.away,score:null}},soccer))write(d,s);
+ for(const s of gameStatements(final,soccer))write(d,s);
+ const persisted=d.prepare('SELECT completed,home_score,away_score FROM warehouse_game_evidence').get();
+ assert.equal(persisted.completed,1);
+ assert.equal(persisted.home_score,0);
+ assert.equal(persisted.away_score,0);
+ assert.equal(d.prepare('SELECT status FROM events').get().status,'STATUS_FINAL');
+ assert.equal(read(d,pendingStatement(soccer.id,'2025-12-01')).length,1);
+ for(const s of gameStatements(final,soccer))assert.equal(Number(write(d,s).changes),0);
+ d.close();
+});
+test('soccer full-time certification rejects ambiguous or incomplete results',()=>{
+ const soccer=FEEDS.find(f=>f.id==='soccer-epl');
+ const fixture=structuredClone(raw);
+ fixture.status.type={name:'STATUS_FULL_TIME',completed:true,state:'post'};
+ assert.equal(normalizeEvent(fixture,feed,event.gameDate,at).completed,false);
+ for(const type of [
+  {name:'STATUS_FULL_TIME',completed:false,state:'post'},
+  {name:'STATUS_FULL_TIME',completed:true,state:'in'},
+  {name:'STATUS_FINAL_PEN',completed:true,state:'post'},
+  {name:'STATUS_FINAL_AET',completed:true,state:'post'},
+  {name:'STATUS_CANCELED',completed:true,state:'post'}]){
+  const candidate={...fixture,status:{type}};
+  assert.equal(normalizeEvent(candidate,soccer,event.gameDate,at).completed,false);
+ }
+ fixture.competitions[0].competitors[0].score='';
+ const missing=normalizeEvent(fixture,soccer,event.gameDate,at);
+ assert.equal(missing.completed,false);
+ assert.equal(missing.status,'FINAL_UNVERIFIED');
+});
+test('soccer boxscore status uses the same sport-specific final gate',()=>{
+ const soccer=FEEDS.find(f=>f.id==='soccer-epl');
+ const fixture=structuredClone(raw);
+ fixture.status.type={name:'STATUS_FULL_TIME',completed:true,state:'post'};
+ const match=normalizeEvent(fixture,soccer,event.gameDate,at);
+ const summary=structuredClone(box);
+ summary.header.competitions[0].status=fixture.status;
+ assert.equal(normalizeBoxScore(summary,match,soccer).status,'OK');
+ assert.equal(normalizeBoxScore(summary,event,feed).status,'FINAL_UNVERIFIED');
+ summary.header.competitions[0].status={type:{name:'STATUS_FINAL_PEN',completed:true,state:'post'}};
+ assert.equal(normalizeBoxScore(summary,match,soccer).status,'FINAL_UNVERIFIED');
+});
