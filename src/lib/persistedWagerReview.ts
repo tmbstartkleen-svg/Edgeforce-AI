@@ -35,3 +35,19 @@ export async function persistedWagerReviewGateway(request:Request,secret:unknown
   return reply({ok:true,source:'EXISTING_PERSISTED_WAGER_LEDGER',report});
  }catch{return reply({ok:false,error:'PERSISTED_WAGER_READ_FAILED'},503);}
 }
+
+/** Zero-row schema probe for the release review. Must run inside the existing
+ * authorized database scope; never reads wager records or applies migrations. */
+export async function probePersistedWagerReviewSchema():Promise<'SCHEMA_READABLE'|'BINDING_UNAVAILABLE'|'SCHEMA_OR_READ_FAILED'>{
+ try{
+  const sql=db();
+  if(!sql)return 'BINDING_UNAVAILABLE';
+  await sql`
+   select s.id,s.source,s.confidence,s.sport,s.sportsbook,s.leg_count,s.placed_at,s.settled_at,
+    s.stake,s.returned,s.result,s.settlement_source,s.combined_odds,s.model_probability,
+    l.bet_slip_id,l.selection,l.market_type,l.event_id,l.offered_odds,l.model_probability
+   from bet_slips s left join bet_legs l on l.bet_slip_id=s.id limit 0
+  `;
+  return 'SCHEMA_READABLE';
+ }catch{return 'SCHEMA_OR_READ_FAILED';}
+}
