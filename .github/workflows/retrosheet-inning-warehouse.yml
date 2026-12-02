@@ -1,0 +1,84 @@
+name: V218 MLB inning warehouse
+on:
+  pull_request:
+    paths:
+      - 'scripts/retrosheet_inning_warehouse.py'
+      - 'scripts/retrosheet_inning_preview.py'
+      - 'scripts/retrosheet_warehouse.py'
+      - 'scripts/retrosheet_history_preview.py'
+      - 'tests/test_retrosheet*.py'
+      - '.github/workflows/retrosheet-inning-warehouse.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/retrosheet_inning_warehouse.py'
+      - '.github/workflows/retrosheet-inning-warehouse.yml'
+  schedule:
+    - cron: '10 16 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [preview, collect]
+        default: preview
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p 'test_retrosheet*.py' -v
+      - name: Validate actual source contracts without credentials or writes
+        env:
+          RETROSHEET_INNING_MODE: preview
+          WAREHOUSE_RETENTION_DAYS: '730'
+        run: python scripts/retrosheet_inning_warehouse.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: retrosheet-inning-warehouse-preview
+          path: retrosheet-inning-warehouse-report.json
+          if-no-files-found: warn
+          retention-days: 14
+  collect:
+    needs: validate
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: edgeforce-isolated-daily-warehouse
+      cancel-in-progress: false
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+      RETROSHEET_INNING_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'collect' }}
+      WAREHOUSE_RETENTION_DAYS: ${{ vars.WAREHOUSE_RETENTION_DAYS || '730' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python scripts/retrosheet_inning_warehouse.py
+      - name: Report verified historical inning collection
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          r=json.load(open("retrosheet-inning-warehouse-report.json"))
+          print("## MLB historical inning warehouse")
+          for k in ("result","eligible_matching_parent_games","persisted_games","persisted_player_timelines","persisted_metric_timelines","remaining_matching_parent_games"):
+              print(k,":",r.get(k,"N/A"))
+          print("Historical data only; no forecasting or deletion authorization.")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: retrosheet-inning-warehouse-receipt
+          path: retrosheet-inning-warehouse-report.json
+          if-no-files-found: warn
+          retention-days: 30
