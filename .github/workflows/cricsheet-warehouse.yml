@@ -1,0 +1,85 @@
+name: V230 cricket historical warehouse
+on:
+  pull_request:
+    paths:
+      - 'scripts/cricsheet_warehouse.py'
+      - 'scripts/cricsheet_t20_preview.py'
+      - 'scripts/nflverse_warehouse.py'
+      - 'tests/test_cricsheet*.py'
+      - '.github/workflows/cricsheet-warehouse.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/cricsheet_warehouse.py'
+      - '.github/workflows/cricsheet-warehouse.yml'
+  schedule:
+    - cron: '10 18 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [preview, collect]
+        default: preview
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p 'test_cricsheet*.py' -v
+      - name: Validate actual source normalization without database credentials
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'preview')
+        env:
+          CRICSHEET_WAREHOUSE_MODE: preview
+          WAREHOUSE_RETENTION_DAYS: '730'
+        run: python scripts/cricsheet_warehouse.py
+      - uses: actions/upload-artifact@v4
+        if: always() && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'preview'))
+        with:
+          name: cricket-warehouse-preview
+          path: cricsheet-warehouse-report.json
+          if-no-files-found: warn
+          retention-days: 14
+  collect:
+    needs: validate
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'collect'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: edgeforce-isolated-daily-warehouse
+      cancel-in-progress: false
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+      CRICSHEET_WAREHOUSE_MODE: collect
+      WAREHOUSE_RETENTION_DAYS: ${{ vars.WAREHOUSE_RETENTION_DAYS || '730' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate current archives and collect bounded accepted records
+        run: python scripts/cricsheet_warehouse.py
+      - name: Report verified persistence and source coverage
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          r=json.load(open("cricsheet-warehouse-report.json"))
+          print("## Cricsheet historical warehouse")
+          for k in ("result","source_games","source_player_rows","latest_source_game","active_after","newly_verified_games","newly_verified_player_rows","correction_revisions","older_source_revisions_ignored","remaining_source_games"):
+              print(k,":",r.get(k,"N/A"))
+          print("Observed player roles and phases only. No live forecasting, independent score verification or deletion.")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cricket-warehouse-receipt
+          path: cricsheet-warehouse-report.json
+          if-no-files-found: warn
+          retention-days: 30
