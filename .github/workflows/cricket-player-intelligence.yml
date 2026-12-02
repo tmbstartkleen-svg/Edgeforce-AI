@@ -1,0 +1,23 @@
+name: V231 cricket player intelligence
+on:
+  pull_request:
+    paths:
+      - 'worker/d1-pilot-cricket-history.ts'
+      - 'worker/d1-standalone.ts'
+      - 'worker/player-intelligence-dashboard.ts'
+      - 'tests/d1-pilot-cricket-history.test.mjs'
+      - '.github/workflows/cricket-player-intelligence.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: node --test tests/d1-pilot-cricket-history.test.mjs tests/d1-pilot-mlb-history.test.mjs tests/d1-pilot-soccer-intelligence.test.mjs tests/d1-pilot-prospective.test.mjs tests/d1-player-intelligence-dashboard.test.mjs
