@@ -13,6 +13,8 @@ on:
       - 'tests/d1-pilot-calibration.test.mjs'
       - 'worker/d1-pilot-mlb-history.ts'
       - 'worker/d1-pilot-cricket-history.ts'
+      - 'worker/d1-pilot-source-health.ts'
+      - 'tests/d1-pilot-source-health.test.mjs'
       - 'tests/d1-pilot-cricket-history.test.mjs'
       - 'tests/d1-pilot-mlb-history.test.mjs'
       - 'worker/d1-pilot-player-directory.ts'
@@ -75,6 +77,7 @@ jobs:
           node --test tests/d1-player-intelligence-dashboard.test.mjs
           node --test tests/d1-pilot-mlb-history.test.mjs
           node --test tests/d1-pilot-cricket-history.test.mjs
+          node --test tests/d1-pilot-source-health.test.mjs
           node --test tests/d1-pilot-calibration.test.mjs
           node --test tests/d1-pilot-prospective.test.mjs
           node --test tests/d1-pilot-soccer-intelligence.test.mjs
@@ -495,3 +498,17 @@ jobs:
           curl -fsS --max-time 15 "$BASE/player-intelligence" -o /tmp/cricket-dashboard.html
           grep -q 'Cricket historical' /tmp/cricket-dashboard.html
           echo 'Cricket summary, directory and actual player-history read certified.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Certify protected source-health route
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="https://edgeforce-d1-pilot.tmbstartkleen.workers.dev"
+          URL="$BASE/api/operations/d1-pilot/source-health"
+          DENIED=$(curl -sS --max-time 15 -o /tmp/health-denied.json -w '%{http_code}' "$URL")
+          test "$DENIED" = "401"
+          curl -fsS --max-time 20 -H "Authorization: Bearer $D1_PILOT_CRON_SECRET" "$URL" -o /tmp/health-receipt.json
+          jq -e '.ok==true and .forecastAuthorized==false and .liveFeedCertified==false and (.status=="VERIFIED_SOURCE_HEALTH_RECEIPT" or .status=="NO_PUBLISHED_EVIDENCE")' /tmp/health-receipt.json >/dev/null
+          curl -fsS --max-time 15 "$BASE/player-intelligence" -o /tmp/health-dashboard.html
+          grep -q 'Historical source health' /tmp/health-dashboard.html
+          echo 'Source health route certified; audit publication is a separate gate.' >> "$GITHUB_STEP_SUMMARY"
