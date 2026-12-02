@@ -1,0 +1,42 @@
+import datetime as dt
+import sys
+import unittest
+from pathlib import Path
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
+import nba_timeline_preview as n
+D=dt.date(2026,11,30)
+G={"game_id":11,"game_date":D,"status_type_completed":True,"status_type_name":"STATUS_FINAL","home_id":1,"away_id":2,"home_score":3,"away_score":1}
+def box(pid,team,pts,three,ft):
+    return {"game_id":11,"game_date":D,"athlete_id":pid,"team_id":team,"did_not_play":False,"points":pts,"three_point_field_goals_made":three,"free_throws_made":ft}
+def play(id,pid,team,points,q=1,clock="6:12"):
+    return {"game_id":11,"game_date":D,"id":id,"athlete_id_1":pid,"team_id":team,"scoring_play":True,"score_value":points,"period_number":q,"clock_display_value":clock}
+B=[box(100,1,3,1,0),box(200,2,1,0,1),box(201,2,0,0,0)]
+P=[play(9007199254740993,100,1,3),play(9007199254740994,200,2,1,5,"0:01")]
+class TestNBA(unittest.TestCase):
+    def derive(self,plays=P,boxes=B,games=[G]):
+        return n.reconcile(games,boxes,plays,D,D)
+    def test_clock_boundaries(self):
+        self.assertEqual([n.slot(*x) for x in [(1,"12:00"),(1,"9:00"),(1,"6:00"),(1,"3:00"),(1,"0:00"),(2,"12:00"),(4,"0:00"),(5,"5:00"),(5,"0.2")]],[0,1,2,3,3,4,15,16,16])
+        self.assertIsNone(n.slot(1,"12:01"))
+        self.assertIsNone(n.slot(5,"5:01"))
+    def test_exact_reconciliation(self):
+        rows,q=self.derive()
+        self.assertEqual(q["verified_games"],1)
+        self.assertEqual(q["timeline_rows"],3)
+        self.assertEqual(rows[0]["metrics"]["points"]["bins"][1],3)
+        self.assertEqual(rows[1]["metrics"]["free_throws_made"]["bins"][16],1)
+        self.assertEqual(sum(rows[2]["metrics"]["points"]["bins"]),0)
+    def test_duplicate_and_wrong_team(self):
+        self.assertEqual(self.derive(P+[P[0]])[1]["verified_games"],1)
+        self.assertEqual(self.derive(P+[{**P[0],"score_value":2}])[1]["verified_games"],0)
+        self.assertEqual(self.derive([{**P[0],"team_id":2},P[1]])[1]["verified_games"],0)
+    def test_no_partial_game_or_imputation(self):
+        self.assertEqual(self.derive([P[0]])[1]["verified_games"],0)
+        self.assertEqual(self.derive(boxes=[{**B[0],"three_point_field_goals_made":0},*B[1:]])[1]["verified_games"],0)
+        self.assertEqual(self.derive(games=[{**G,"status_type_completed":False}])[1]["eligible_games"],0)
+        self.assertEqual(self.derive(boxes=[{**B[0],"points":None},*B[1:]])[1]["verified_games"],0)
+    def test_large_integer_ids(self):
+        self.assertEqual(n.identifier(9007199254740993),9007199254740993)
+        self.assertIsNone(n.identifier(float(9007199254740993)))
+if __name__=="__main__":
+    unittest.main()
