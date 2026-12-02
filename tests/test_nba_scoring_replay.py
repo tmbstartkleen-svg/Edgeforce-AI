@@ -45,4 +45,33 @@ class ReplayTests(unittest.TestCase):
         rows=[row(1,1,D),row(2,2,D+dt.timedelta(days=1))]
         q=self.run_small(rows)["targets"]["q1_points_gt_5_5"]
         self.assertEqual(q["excluded"],{"PLAYER_WARMUP":1,"POPULATION_WARMUP":1})
+    def test_recent_history_decay_and_same_cohort(self):
+        before=D+dt.timedelta(days=60)
+        rows=[row(1,1,D,q1=0),row(2,1,D+dt.timedelta(days=14),q1=6),row(3,1,D+dt.timedelta(days=28),q1=6)]
+        with patch.object(r,"MIN_PLAYER",2),patch.object(r,"MIN_POPULATION",2):
+            a=r.replay(rows,before)
+            self.assertEqual(a,r.replay(list(reversed(rows)),before))
+        q=a["targets"]["q1_points_gt_5_5"]
+        self.assertEqual(q["evaluations"],1)
+        self.assertAlmostEqual(q["mean_recent_effective_games"],.75)
+        self.assertAlmostEqual(q["scores"]["recent_smoothed"]["mean_probability"],1.5/2.75)
+        self.assertAlmostEqual(q["scores"]["personal_smoothed"]["mean_probability"],.5)
+        self.assertGreater(q["recent_skill_vs_personal"]["recent_smoothed"],0)
+        self.assertAlmostEqual(q["scores"]["recent_population_shrunk"]["mean_probability"],3/5.75)
+        self.assertAlmostEqual(q["scores"]["recent_smoothed"]["brier"],(1.5/2.75-1)**2)
+    def test_recent_same_date_no_leakage_and_long_absence(self):
+        rows=[row(1,1,D,q1=0),row(2,1,D+dt.timedelta(days=14),q1=6),row(3,1,D+dt.timedelta(days=14),q1=0)]
+        out=self.run_small(rows,D+dt.timedelta(days=15))
+        q=out["targets"]["q1_points_gt_5_5"]
+        self.assertEqual(q["evaluations"],2)
+        self.assertAlmostEqual(q["scores"]["recent_smoothed"]["mean_probability"],1/2.5)
+        self.assertAlmostEqual(q["mean_recent_effective_games"],.5)
+        self.assertEqual(r.decay_history((D,8.,4.),D+dt.timedelta(days=42)),(1.,.5))
+        self.assertEqual(r.decay_history(None,D),(0.,0.))
+        with self.assertRaisesRegex(ValueError,"RECENT_HISTORY_ORDER"):r.decay_history((D,1.,1.),D-dt.timedelta(days=1))
+    def test_missing_replay_has_null_recent_metrics(self):
+        q=self.run_small([row(1,1,D)])["targets"]["q1_points_gt_5_5"]
+        self.assertIsNone(q["mean_recent_effective_games"])
+        self.assertIsNone(q["scores"]["recent_smoothed"]["brier"])
+        self.assertIsNone(q["recent_skill_vs_personal"]["recent_smoothed"])
 if __name__=="__main__":unittest.main()
