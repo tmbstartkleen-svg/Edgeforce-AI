@@ -137,5 +137,12 @@ export function normalizeBoxScore(raw,event,feed){
  // A one-sided or unusable team payload is not a complete game box score.
  const represented=new Set(rows.map(p=>p.teamId));
  const missingTeams=[event.home.id,event.away.id].filter(teamId=>!represented.has(teamId));
- return {status:invalid||(rows.length&&missingTeams.length)?'PARTIAL':rows.length?'OK':'NO_PLAYER_STATS',players:rows,invalid,missingTeams};
+ const status=invalid||(rows.length&&missingTeams.length)?'PARTIAL':rows.length?'OK':'NO_PLAYER_STATS';
+ const result={status,players:rows,invalid,missingTeams};
+ if(status!=='OK'||!feed.path.startsWith('basketball/'))return result;
+ // Fail closed if normalized player points do not reconcile with the persisted final.
+ const sides=[event.home,event.away];
+ if(sides.some(t=>!Number.isSafeInteger(t.score)||t.score<=0)||rows.some(p=>!Number.isSafeInteger(p.stats.points)||p.stats.points<0))return {...result,status:'SCORE_UNVERIFIED'};
+ if(sides.some(t=>rows.filter(p=>p.teamId===t.id).reduce((total,p)=>total+p.stats.points,0)!==t.score))return {...result,status:'SCORE_MISMATCH'};
+ return result;
 }
