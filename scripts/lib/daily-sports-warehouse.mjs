@@ -134,5 +134,8 @@ export function normalizeBoxScore(raw,event,feed){
   }
  }
  const rows=[...players.values()].filter(p=>Object.keys(p.stats).length);
- return {status:invalid?'PARTIAL':rows.length?'OK':'NO_PLAYER_STATS',players:rows,invalid};
+ // A one-sided or unusable team payload is not a complete game box score.
+ const represented=new Set(rows.map(p=>p.teamId));
+ const missingTeams=[event.home.id,event.away.id].filter(teamId=>!represented.has(teamId));
+ return {status:invalid||(rows.length&&missingTeams.length)?'PARTIAL':rows.length?'OK':'NO_PLAYER_STATS',players:rows,invalid,missingTeams};
 }
