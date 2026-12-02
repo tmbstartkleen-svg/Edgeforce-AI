@@ -10,12 +10,14 @@ import nflverse_warehouse as w
 import nflverse_player_timelines as t
 import retrosheet_warehouse as m
 import retrosheet_inning_warehouse as it
+import openfootball_warehouse as soccer
+import cricsheet_warehouse as cricket
 
 class LocalDB:
     def __init__(self):
         self.db=sqlite3.connect(":memory:");self.db.row_factory=sqlite3.Row
         self.reads=0;self.writes=0
-        for sql in w.SCHEMA+t.SCHEMA+m.SCHEMA+it.SCHEMA:self.db.execute(sql)
+        for sql in w.SCHEMA+t.SCHEMA+m.SCHEMA+it.SCHEMA+soccer.SCHEMA+cricket.SCHEMA:self.db.execute(sql)
     def sql(self,batch):
         results=[]
         for sql,params in batch:
@@ -94,4 +96,43 @@ class CapacityTests(unittest.TestCase):
         self.assertEqual(c.status(350_000_000,350_000_000),"WARN")
         self.assertEqual(c.status(1,4_000_000_000),"STOP")
         with self.assertRaises(ValueError):c.status(2,1)
+    def test_new_lanes_count_headers_and_roles_without_double_counting(self):
+        today=dt.date(2026,12,2);targets=c.empty_targets()
+        game={"game_id":"cricsheet:12345","date":"2026-05-01"}
+        roles={"batting":{"totals":{"batter_runs":0}}}
+        c.add_game(targets,"cricket_matches",game["date"],[{"game_json":game}],"game_json",today)
+        c.add_game(targets,"cricket_players",game["date"],[{"roles":roles}],"roles",today)
+        c.add_game(targets,"soccer_matches","2025-01-01",[{"match_json":{"full_time":[1,0]}}],"match_json",today)
+        self.assertEqual(targets[365]["cricket_matches"]["source_player_rows"],0)
+        self.assertEqual(targets[365]["cricket_matches"]["source_games"],1)
+        self.assertEqual(targets[365]["cricket_players"]["source_player_rows"],1)
+        self.assertEqual(targets[365]["soccer_matches"]["source_games"],0)
+        self.assertEqual(targets[730]["soccer_matches"]["source_games"],1)
+        self.assertEqual(targets[730]["cricket_players"]["source_json_payload_bytes"],c.bytes_of(roles))
+        result=c.scenarios(100,200,targets)
+        self.assertEqual(result[-1]["additional_bytes_scenario"],3*(c.bytes_of(game)+c.bytes_of(roles)+c.bytes_of({"full_time":[1,0]})))
+    def test_new_physical_lanes_include_pending_and_superseded_rows(self):
+        db=LocalDB()
+        try:
+            for h,status in (("old","VERIFIED"),("new","VERIFIED"),("pending","PENDING")):
+                db.db.execute("INSERT INTO cricsheet_match_revisions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    ("cricsheet:12345",h,"2026-05-01","IPL",1,'{}',1,"a","b","url","notice",'[]',"time",status))
+                db.db.execute("INSERT INTO cricsheet_player_revisions VALUES(?,?,?,?,?,?,?,?)",
+                    ("cricsheet:12345",h,"cricsheet:1234abcd","2026-05-01","Name","Team",'{}',"hash"))
+            db.db.execute("INSERT INTO cricsheet_active_matches VALUES(?,?,?,?)",("cricsheet:12345","new","2026-05-01","time"))
+            db.db.execute("INSERT INTO openfootball_match_revisions VALUES(?,?,?,?,?,?,?,?,?,?)",
+                ("soccer","hash","EPL","2025-26","2026-05-01",'{}',"url","sha","time","VERIFIED"))
+            db.db.execute("INSERT INTO openfootball_active_matches VALUES(?,?,?,?)",("soccer","hash","2026-05-01","time"))
+            lanes=c.measure(db,db.tables())
+            self.assertEqual(lanes["cricket_players"]["physical_rows"],3)
+            self.assertEqual(lanes["cricket_players"]["json_payload_bytes"],6)
+            self.assertEqual(lanes["cricket_players"]["active_declared_player_rows"],1)
+            self.assertEqual(lanes["cricket_matches"]["physical_rows"],3)
+            self.assertEqual(lanes["cricket_matches"]["active_verified_games"],1)
+            self.assertEqual(lanes["cricket_matches"]["active_declared_player_rows"],0)
+            self.assertEqual(lanes["soccer_matches"]["physical_rows"],1)
+            self.assertEqual(lanes["soccer_matches"]["active_verified_games"],1)
+            self.assertEqual(db.writes,0)
+        finally:db.close()
 if __name__=="__main__":unittest.main()
+
