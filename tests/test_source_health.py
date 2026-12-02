@@ -62,4 +62,19 @@ class Tests(unittest.TestCase):
         db.db.execute("UPDATE source_health_receipts SET payload='{}'");db.db.commit()
         with self.assertRaisesRegex(ValueError,"RECEIPT_READBACK"):h.publish(db,r)
         db.db.close()
+    def test_legacy_manual_preview_cannot_certify_collection(self):
+        r=h.workflow_health(("nflverse-warehouse.yml","collect"),fetcher([run(2,event="workflow_dispatch"),run(1)],{2:[job()],1:[job()]}),NOW)
+        self.assertEqual(r["status"],"MANUAL_MODE_UNVERIFIED")
+        self.assertEqual(r["latest"]["run_id"],2)
+        self.assertEqual(r["last_success"]["run_id"],1)
+    def test_catchup_requires_exact_successful_step_and_release(self):
+        r=run(1,event="push");j=job();j["steps"]=[{"name":"Bounded timeline catch-up after warehouse workflow release","status":"completed","conclusion":"success"}]
+        evidence=h.timeline_catchup(fetcher([r],{1:[j]}),NOW)
+        self.assertEqual(evidence["evidence_kind"],"NFL_RELEASE_TIMELINE_CATCHUP")
+        j["steps"][0]["conclusion"]="skipped"
+        self.assertIsNone(h.timeline_catchup(fetcher([r],{1:[j]}),NOW))
+        j["steps"][0]["conclusion"]="success"
+        r["event"]="workflow_dispatch"
+        self.assertIsNone(h.timeline_catchup(fetcher([r],{1:[j]}),NOW))
 if __name__=="__main__":unittest.main()
+
