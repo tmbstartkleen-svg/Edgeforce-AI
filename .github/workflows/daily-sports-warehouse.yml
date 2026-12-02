@@ -1,0 +1,87 @@
+name: V202 daily sports warehouse
+on:
+  pull_request:
+    paths:
+      - 'scripts/daily-sports-warehouse.mjs'
+      - 'scripts/lib/daily-sports-*.mjs'
+      - 'tests/daily-sports-warehouse.test.mjs'
+      - '.github/workflows/daily-sports-warehouse.yml'
+  schedule:
+    - cron: '15 8 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Preview only or collect into isolated D1 pilot'
+        type: choice
+        options: [preview, collect]
+        default: preview
+      league:
+        description: 'all or exact catalog league ID'
+        type: string
+        default: all
+      from:
+        description: 'Optional historical start YYYY-MM-DD'
+        type: string
+      to:
+        description: 'Optional historical end YYYY-MM-DD (maximum seven days)'
+        type: string
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check scripts/daily-sports-warehouse.mjs
+      - run: node --test tests/daily-sports-warehouse.test.mjs
+  collect:
+    needs: validate
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    concurrency:
+      group: edgeforce-isolated-daily-warehouse
+      cancel-in-progress: false
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+      WAREHOUSE_MODE: ${{ github.event_name == 'schedule' && 'collect' || inputs.mode || 'preview' }}
+      WAREHOUSE_LEAGUE: ${{ inputs.league || 'all' }}
+      WAREHOUSE_RETENTION_DAYS: ${{ vars.WAREHOUSE_RETENTION_DAYS || '730' }}
+      WAREHOUSE_FROM: ${{ inputs.from }}
+      WAREHOUSE_TO: ${{ inputs.to }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node scripts/daily-sports-warehouse.mjs
+      - name: Summarize warehouse evidence
+        if: always()
+        run: |
+          if [ ! -f warehouse-report.json ]; then
+            echo 'No warehouse evidence report was generated.' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          node --input-type=module - <<'JS' >> "$GITHUB_STEP_SUMMARY"
+          import fs from 'node:fs';
+          const r=JSON.parse(fs.readFileSync('warehouse-report.json','utf8'));
+          console.log('## Isolated sports warehouse');
+          console.log('Result: '+r.result+' | Mode: '+r.mode);
+          console.log('Games discovered: '+r.games+' | Verified player records: '+r.players);
+          console.log('D1 reads: '+r.reads+' | D1 writes: '+r.writes);
+          console.log('Storage: '+(r.capacity?.status??'UNKNOWN'));
+          console.log('Unapproved player-stat leagues: '+r.stats.filter(s=>s.status==='STATS_SOURCE_NOT_APPROVED').length);
+          console.log('Non-OK scoreboard requests: '+r.days.filter(s=>s.status!=='OK').length);
+          JS
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: warehouse-evidence
+          path: warehouse-report.json
+          if-no-files-found: warn
+          retention-days: 14
