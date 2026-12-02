@@ -307,3 +307,50 @@ test('provider coverage gateway authenticates before bounded read-only registry 
  assert.equal(reads.length,2);assert.ok(reads.some(s=>s.includes('LIMIT 201')));assert.ok(reads.some(s=>s.includes('LIMIT 1001')));
  assert.ok(reads.some(s=>s.includes('ingested_at>=?')));
 });
+
+test('workspace release audit authenticates before any database probe',async()=>{
+ let probes=0;
+ const db={prepare(){probes++;throw Error('unexpected read')}};
+ const {workspaceReleaseReview}=load('worker/workspace-release-review.ts',{'../src/lib/persistedWagerReview':{probePersistedWagerReviewSchema:async()=>{probes++;return 'SCHEMA_READABLE'}}});
+ const env={CRON_SECRET:token,INTELLIGENCE_DB:db,SPORTS_NETWORK_DB:db,PAPER_SCALP_DB:db};
+ const url='https://example.test/api/operations/workspace-release-review';
+ assert.equal((await workspaceReleaseReview(new Request(url),env)).status,401);
+ assert.equal((await workspaceReleaseReview(new Request(url,{headers:{authorization:'Bearer wrong'}}),env)).status,401);
+ assert.equal((await workspaceReleaseReview(new Request(url,{method:'POST',headers:{authorization:'Bearer '+token}}),env)).status,405);
+ assert.equal((await workspaceReleaseReview(new Request(url),{...env,CRON_SECRET:'short'})).status,503);
+ assert.equal(probes,0);
+});
+test('workspace release audit checks readable schemas without authorizing production',async()=>{
+ const statements=[];
+ const db=()=>({prepare(sql){assert.match(sql,/^SELECT [^;]+ LIMIT 0$/);statements.push(sql);return {all:async()=>({success:true,results:[]})}}});
+ let postgresCalls=0;
+ const {workspaceReleaseReview}=load('worker/workspace-release-review.ts',{'../src/lib/persistedWagerReview':{probePersistedWagerReviewSchema:async()=>{postgresCalls++;return 'SCHEMA_READABLE'}}});
+ const env={CRON_SECRET:token,INTELLIGENCE_DB:db(),SPORTS_NETWORK_DB:db(),PAPER_SCALP_DB:db(),DEPLOYMENT_COMMIT:'a'.repeat(40),
+ FIXTURE_MAPPING_REVIEW_JSON:'private-configuration-not-returned',PAPER_SCALP_REVIEW_ENABLED:'true',PAPER_SCALP_HALT_ENABLED:'true',PREDICTION_CATALOG_ENABLED:'true',PREDICTION_ORDERBOOK_ENABLED:'true',PREDICTION_WATCH_WRITE_ENABLED:'true'};
+ const response=await workspaceReleaseReview(new Request('https://example.test',{headers:{authorization:'Bearer '+token}}),env);
+ assert.equal(response.status,200);assert.match(response.headers.get('cache-control'),/no-store/);
+ const body=await response.json();
+ assert.equal(statements.length,10);assert.equal(postgresCalls,1);assert.equal(body.checks.length,6);
+ assert.ok(body.checks.every(c=>c.status==='SCHEMA_READABLE'));
+ assert.equal(body.schemaProbePassed,true);assert.equal(body.schemaBlockers.length,0);assert.equal(body.featureBlockers.length,0);
+ assert.equal(body.deploymentCommit,'a'.repeat(40));assert.equal(body.status,'NOT_CERTIFIED');
+ assert.equal(body.launchCertified,false);assert.equal(body.productionPromotionAuthorized,false);assert.equal(body.executable,false);
+ assert.equal(body.paperPhysicalIsolationCertified,false);assert.equal(body.liveCoverageCertified,false);
+ assert.equal(body.writesPerformed,0);assert.equal(body.externalProviderRequests,0);assert.equal(body.oddsApiCreditsSpent,0);
+ assert.ok(body.evidenceBlockers.length>=7);
+ assert.ok(!JSON.stringify(body).includes(token));assert.ok(!JSON.stringify(body).includes('private-configuration-not-returned'));
+});
+test('workspace release audit distinguishes missing bindings, unreadable schemas and paper aliases',async()=>{
+ const statements=[];
+ const db={prepare(sql){statements.push(sql);return {all:async()=>sql.includes('model_runs')?{success:false,results:[]}:{success:true,results:[]}}}};
+ const {workspaceReleaseReview}=load('worker/workspace-release-review.ts',{'../src/lib/persistedWagerReview':{probePersistedWagerReviewSchema:async()=> 'SCHEMA_OR_READ_FAILED'}});
+ const body=await (await workspaceReleaseReview(new Request('https://example.test',{headers:{authorization:'Bearer '+token}}),{CRON_SECRET:token,INTELLIGENCE_DB:db,PAPER_SCALP_DB:db,DEPLOYMENT_COMMIT:'unverified'})).json();
+ assert.equal(body.schemaProbePassed,false);assert.equal(body.paperBindingAliasDetected,true);
+ assert.equal(body.checks.find(c=>c.id==='isolated_paper_ledger').status,'BINDING_ALIAS_BLOCKED');
+ assert.equal(body.checks.find(c=>c.id==='scoreboard_archive').status,'BINDING_UNAVAILABLE');
+ assert.equal(body.checks.find(c=>c.id==='model_evidence').status,'SCHEMA_OR_READ_FAILED');
+ assert.equal(body.checks.find(c=>c.id==='persistent_wager_ledger').status,'SCHEMA_OR_READ_FAILED');
+ assert.ok(!statements.some(s=>s.includes('paper_scalp_ledgers')));
+ assert.equal(body.deploymentCommit,null);assert.ok(body.evidenceBlockers.includes('DEPLOYED_COMMIT_IDENTITY_UNAVAILABLE'));
+ assert.ok(body.featureBlockers.includes('PAPER_REVIEW_DISABLED'));assert.equal(body.productionPromotionAuthorized,false);
+});
