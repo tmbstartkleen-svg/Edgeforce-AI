@@ -11,6 +11,7 @@ import tempfile
 import urllib.request
 import urllib.parse
 from collections import Counter, defaultdict
+from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -21,7 +22,7 @@ ASSETS={
     "plays":("espn_nba_pbp/play_by_play_{season}.parquet",["game_id","id","game_date","period_number","clock_display_value","team_id","athlete_id_1","scoring_play","score_value"])
 }
 METRICS=("points","three_point_field_goals_made","free_throws_made")
-VERSION="nba-clock-scoring-v2"
+VERSION="nba-clock-scoring-v3"
 
 def integer(v):
     if isinstance(v,bool) or v is None:
@@ -50,7 +51,7 @@ def day(v):
             pass
     return None
 
-def slot(period,clock):
+def legacy_slot(period,clock):
     q=integer(period)
     if q is None or not 1<=q<=20 or not isinstance(clock,str):
         return None
@@ -64,8 +65,43 @@ def slot(period,clock):
         return None
     return (q-1)*4+min(3,int((720-seconds)//180)) if q<=4 else 16
 
+def clock_seconds(period,clock):
+    """Parse explicit ESPN clock display forms; never guess, clamp or impute.
+    Return exact Decimal seconds and a format label; reject clocks outside the period.
+    """
+    q=integer(period)
+    if q is None or not 1<=q<=20 or not isinstance(clock,str) or len(clock)>40:
+        return None,"TYPE_OR_PERIOD_INVALID"
+    token=clock.strip()
+    # Seconds after a colon can be single digit; fractional seconds are exact.
+    m=re.fullmatch(r"(\d{1,2}):([0-5]?\d(?:\.\d{1,9})?)",token)
+    if m:
+        value=Decimal(m.group(1))*60+Decimal(m.group(2))
+        kind="MINUTE_SECOND"
+    elif re.fullmatch(r"\d{1,2}(?:\.\d{1,9})?",token):
+        value=Decimal(token)
+        kind="SECONDS"
+    elif re.fullmatch(r"\.\d{1,9}",token):
+        value=Decimal(token)
+        kind="FRACTIONAL_SECONDS"
+    elif re.fullmatch(r":[0-5]?\d(?:\.\d{1,9})?",token):
+        value=Decimal(token[1:])
+        kind="OMITTED_ZERO_MINUTE"
+    else:
+        return None,"FORMAT_UNSUPPORTED"
+    if not 0<=value<=(720 if q<=4 else 300):
+        return None,"PERIOD_BOUNDS_INVALID"
+    return value,kind
+
+def slot(period,clock):
+    value,_=clock_seconds(period,clock)
+    if value is None:
+        return None
+    q=integer(period)
+    return (q-1)*4+min(3,int((Decimal(720)-value)//180)) if q<=4 else 16
+
 def reconcile(schedules,boxes,plays,cutoff,today):
-    games={};bad=set();reasons=defaultdict(set);diagnostics=Counter()
+    games={};bad=set();reasons=defaultdict(set);diagnostics=Counter();clock_formats=Counter();clock_recovery=Counter();unparsed_samples=Counter()
     def reject(g,reason):
         bad.add(g);reasons[g].add(reason)
     def count(reason):
@@ -124,7 +160,19 @@ def reconcile(schedules,boxes,plays,cutoff,today):
             continue
         game_plays.add(g)
         play=identifier(row["id"]);pid=identifier(row["athlete_id_1"]);team=identifier(row["team_id"])
-        s=slot(row["period_number"],row["clock_display_value"]);points=integer(row["score_value"])
+        period=row["period_number"];clock=row["clock_display_value"]
+        s=slot(period,clock);old_slot=legacy_slot(period,clock)
+        _,clock_kind=clock_seconds(period,clock)
+        clock_formats[clock_kind]+=1
+        if old_slot is None and s is not None:
+            clock_recovery[clock_kind]+=1
+        elif old_slot is not None and old_slot!=s:
+            reject(g,"LEGACY_CLOCK_INTERVAL_CHANGED");count("LEGACY_CLOCK_INTERVAL_CHANGED_ROWS")
+        if s is None:
+            label=str(clock)[:40]+" | period="+str(period)[:8]
+            if len(unparsed_samples)<30 or label in unparsed_samples:
+                unparsed_samples[label]+=1
+        points=integer(row["score_value"])
         errors=[]
         if not play: errors.append("PLAY_ID_INVALID")
         if not pid: errors.append("PLAY_PLAYER_ID_INVALID")
@@ -165,6 +213,9 @@ def reconcile(schedules,boxes,plays,cutoff,today):
     quality["timeline_rows"]=len(out)
     quality["rejection_reasons"]=dict(sorted(Counter(reason for g in games for reason in reasons[g]).items()))
     quality["row_diagnostics"]=dict(sorted(diagnostics.items()))
+    quality["clock_formats"]=dict(sorted(clock_formats.items()))
+    quality["legacy_clock_recovery"]=dict(sorted(clock_recovery.items()))
+    quality["unparsed_clock_samples"]=dict(unparsed_samples.most_common(20))
     quality["reason_combinations"]=dict(sorted(Counter("+".join(sorted(reasons[g])) for g in games if reasons[g]).items()))
     if sum(quality["reason_combinations"].values())!=quality["quarantined_games"]: raise ValueError("REJECTION_ACCOUNTING_MISMATCH")
     return out,quality
