@@ -1,0 +1,62 @@
+name: V220 college historical source contracts
+on:
+  pull_request:
+    paths:
+      - 'scripts/college_source_contract.py'
+      - 'tests/test_college_source_contract.py'
+      - '.github/workflows/college-source-contract.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/college_source_contract.py'
+      - '.github/workflows/college-source-contract.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_college_source_contract.py -v
+  probe:
+    needs: validate
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    concurrency:
+      group: edgeforce-college-shared-quota
+      cancel-in-progress: false
+    env:
+      CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
+      CBBD_API_KEY: ${{ secrets.CBBD_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python scripts/college_source_contract.py
+      - name: Report bounded source contract evidence
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          r=json.load(open("college-source-contract-report.json"))
+          print("## College football and basketball historical source contracts")
+          print("Result:",r["result"])
+          print("HTTP requests:",r["total_http_requests"])
+          for product,p in r["products"].items():
+              print(product.upper(),p["status"],"accepted games:",p.get("accepted_games","N/A"),"player-game rows:",p.get("player_game_rows","N/A"))
+          print("No persistence, raw response export, or forecasting authorization.")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: college-source-contract-evidence
+          path: college-source-contract-report.json
+          if-no-files-found: warn
+          retention-days: 14
