@@ -10,3 +10,7 @@ The isolated player intelligence dashboard now includes a separate prospective r
 - The minimum 100-game descriptive review threshold is not statistical proof or a model approval gate. Actual kickoff and final results remain source-reported and not independently certified. No comparison of prospective multiclass Brier with historical binary Brier, or inference of betting profitability. No new infrastructure, deletion or production forecasting authorization.
 
 The first V225 main collection locked 14 estimates on December 2, 2026, with zero observed outcomes. V227 must publish its own verified receipt before displaying stored aggregate evidence.
+
+## Matched scoreboard evidence
+
+Receipts may include a separately validated optional scoreboard_reconciliation aggregate. Older immutable v1 receipts remain readable and explicitly have no reconciliation evidence. The writer and reader validate cohort/count accounting, allowed reasons, checked time within the collection, matched-only outcome counts and metrics, and identical metrics when the whole source cohort matched. Unavailable or no-outcome audits remain explicit with null scores. The authenticated dashboard displays source-reported and matched-only cohorts separately; compare model and benchmark only within the same cohort. No new tables, extra provider calls, live forecasts, paid resources or independent source certification. A successful collection and receipt publication remain separate from application deployment.

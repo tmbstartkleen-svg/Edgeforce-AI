@@ -170,9 +170,11 @@ async function loadProspective(){
   text('prospective-awaiting',(r.unscored.AWAITING_RESULT??0).toLocaleString());
   text('prospective-revisions',r.outcomeRevisions.toLocaleString());
   const f=v=>typeof v==='number'&&Number.isFinite(v)?v.toFixed(4):'—';
-  for(const [label,m] of [['Elo research',a.model],['Historical outcome baseline',a.baseline]]){
+  const cohorts=[['Elo research (source reported)',a,a.model],['Historical baseline (source reported)',a,a.baseline]];
+  if(r.reconciliation){const x=r.reconciliation.accuracy;cohorts.push(['Elo research (scoreboard matched)',x,x.model],['Historical baseline (scoreboard matched)',x,x.baseline])}
+  for(const [label,c,m] of cohorts){
    const tr=document.createElement('tr');
-   for(const v of [label,a.evaluatedGames.toLocaleString(),f(m.multiclass_brier),f(m.log_loss)]){const td=document.createElement('td');td.textContent=String(v);tr.append(td)}
+   for(const v of [label,c.evaluatedGames.toLocaleString(),f(m.multiclass_brier),f(m.log_loss)]){const td=document.createElement('td');td.textContent=String(v);tr.append(td)}
    $('prospective-rows').append(tr);
   }
   const excluded=Object.entries(r.unscored).map(([k,v])=>k.replace(/_/g,' ').toLowerCase()+': '+v).join(' · ');
@@ -182,6 +184,7 @@ async function loadProspective(){
    a.status.replace(/_/g,' ').toLowerCase()+' · 100-game descriptive review threshold',
    'Unscored: '+(excluded||'None')+' · outcomes: '+Object.entries(a.outcomes).map(([k,v])=>k+': '+v).join(' / '),
    'Minimum scheduled lead: '+r.minimumLockLeadMinutes+' minutes. Receipt: '+r.receiptSha.slice(0,12)+'… · run '+r.runId,
+   r.reconciliation?'Scoreboard cross-check: '+r.reconciliation.matched+' of '+r.reconciliation.eligible+' source-evaluated games · '+r.reconciliation.status.replace(/_/g,' ').toLowerCase()+' · '+Object.entries(r.reconciliation.counts).map(([k,v])=>k.replace(/_/g,' ').toLowerCase()+': '+v).join(' / '):'Scoreboard cross-check not recorded in this older receipt.',
    d.warning
   ].join('\n'));
  }catch(e){if(current())text('prospective-status','Prospective evidence unavailable: '+(e instanceof Error?e.message:'Request failed'))}
