@@ -42,7 +42,7 @@ class ProfilesTest(unittest.TestCase):
         self.assertEqual(d["n"],4)
         self.assertEqual(d["mean"],15)
         self.assertEqual(d["median"],15)
-        self.assertEqual(d["p10"],3.0000000000000004)
+        self.assertAlmostEqual(d["p10"],3.0)
         self.assertEqual(d["missing_games"],1)
         self.assertEqual(d["coverage"],.8)
         self.assertEqual(d["sample_status"],"SMALL_SAMPLE")
