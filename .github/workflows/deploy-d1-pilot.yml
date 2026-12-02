@@ -12,6 +12,8 @@ on:
       - 'tests/d1-pilot-prospective.test.mjs'
       - 'tests/d1-pilot-calibration.test.mjs'
       - 'worker/d1-pilot-mlb-history.ts'
+      - 'worker/d1-pilot-cricket-history.ts'
+      - 'tests/d1-pilot-cricket-history.test.mjs'
       - 'tests/d1-pilot-mlb-history.test.mjs'
       - 'worker/d1-pilot-player-directory.ts'
       - 'worker/player-intelligence-dashboard.ts'
@@ -72,6 +74,7 @@ jobs:
           npm run typecheck
           node --test tests/d1-player-intelligence-dashboard.test.mjs
           node --test tests/d1-pilot-mlb-history.test.mjs
+          node --test tests/d1-pilot-cricket-history.test.mjs
           node --test tests/d1-pilot-calibration.test.mjs
           node --test tests/d1-pilot-prospective.test.mjs
           node --test tests/d1-pilot-soccer-intelligence.test.mjs
@@ -473,3 +476,22 @@ jobs:
           curl -fsS --max-time 15 "$BASE/player-intelligence" -o /tmp/soccer-dashboard.html
           grep -q 'Soccer historical intelligence' /tmp/soccer-dashboard.html
           echo 'Soccer coverage and auth boundary certified; calibration publication is a separate gate.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Certify protected cricket player history
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="https://edgeforce-d1-pilot.tmbstartkleen.workers.dev"
+          URL="$BASE/api/operations/d1-pilot/cricket-history"
+          DENIED=$(curl -sS --max-time 15 -o /tmp/cricket-denied.json -w '%{http_code}' "$URL")
+          test "$DENIED" = "401"
+          curl -fsS --max-time 20 -H "Authorization: Bearer $D1_PILOT_CRON_SECRET" "$URL?mode=summary" -o /tmp/cricket-summary.json
+          jq -e '.ok==true and .forecastAuthorized==false and .liveFeed==false and .verifiedGamesWithPlayerRows>0 and .playerGameRows>0' /tmp/cricket-summary.json >/dev/null
+          curl -fsS --max-time 20 -H "Authorization: Bearer $D1_PILOT_CRON_SECRET" "$URL?mode=search&q=cricsheet%3A" -o /tmp/cricket-players.json
+          PID=$(jq -er '.players[0].id' /tmp/cricket-players.json)
+          [[ "$PID" =~ ^cricsheet:[a-f0-9]{8}$ ]]
+          curl -fsS --max-time 20 -H "Authorization: Bearer $D1_PILOT_CRON_SECRET" "$URL?mode=history&player_id=$PID&metric=batter_runs&window=5" -o /tmp/cricket-history.json
+          jq -e '.ok==true and .forecastAuthorized==false and .recordedGames>0 and (.phases|length)==3' /tmp/cricket-history.json >/dev/null
+          curl -fsS --max-time 15 "$BASE/player-intelligence" -o /tmp/cricket-dashboard.html
+          grep -q 'Cricket historical' /tmp/cricket-dashboard.html
+          echo 'Cricket summary, directory and actual player-history read certified.' >> "$GITHUB_STEP_SUMMARY"
