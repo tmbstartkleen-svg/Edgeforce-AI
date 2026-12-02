@@ -7,8 +7,10 @@ on:
       - 'scripts/nba_exposure_source_audit.py'
       - 'scripts/nba_substitution_direction.py'
       - 'scripts/nba_period_opening_audit.py'
+      - 'scripts/nba_unresolved_exchange_audit.py'
       - 'tests/test_nba_substitution_direction.py'
       - 'tests/test_nba_period_opening_audit.py'
+      - 'tests/test_nba_unresolved_exchange_audit.py'
       - 'tests/test_nba_exposure_source_audit.py'
       - 'tests/test_nba_scoring_replay.py'
       - 'tests/test_nba_timeline_preview.py'
@@ -33,6 +35,7 @@ jobs:
       - run: python -m unittest discover -s tests -p test_nba_exposure_source_audit.py -v
       - run: python -m unittest discover -s tests -p test_nba_substitution_direction.py -v
       - run: python -m unittest discover -s tests -p test_nba_period_opening_audit.py -v
+      - run: python -m unittest discover -s tests -p test_nba_unresolved_exchange_audit.py -v
       - run: python -m pip install pyarrow==22.0.0
       - run: python scripts/nba_timeline_preview.py
       - uses: actions/upload-artifact@v4

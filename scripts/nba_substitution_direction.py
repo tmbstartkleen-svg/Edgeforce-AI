@@ -6,6 +6,7 @@ hypothesis; scoring and box minutes are same-source consistency checks.
 """
 from collections import Counter, defaultdict
 from decimal import Decimal
+from typing import NamedTuple
 from nba_exposure_source_audit import minutes_seconds
 
 VERSION="nba-substitution-direction-probe-v4"
@@ -21,6 +22,16 @@ EXCHANGE_REJECTION = {
     "LINEUP_MEMBERSHIP_CONFLICT": "IMPOSSIBLE_LINEUP_TRANSITION",
 }
 ZERO=Decimal(0)
+
+
+class ExchangeFailure(NamedTuple):
+    period: int
+    clock: Decimal
+    team: int
+    cause: str
+    lineup: frozenset[int]
+    changes: tuple[tuple[int, int], ...]
+
 
 def period_length(q):
     return Decimal(720 if q<=4 else 300)
@@ -92,7 +103,7 @@ def reconcile_exchanges(before, changes, *, study_closed_loops=False):
 
 
 def run_hypothesis(
-    players, starters, events, periods, direction, *, exchange_failures=None, closed_loop_trial=None
+    players, starters, events, periods, direction, *, on_exchange_failure=None, closed_loop_trial=None
 ):
     """Apply only defensible exchanges and check scorer and exposure evidence."""
     teams = set(players.values())
@@ -132,11 +143,11 @@ def run_hypothesis(
                     if cause is None:
                         closed_loop_trial["legal_batches"] += 1
                 if cause:
-                    reason = EXCHANGE_REJECTION[cause]
-                    if exchange_failures is not None:
-                        key = (period, clock_window(period, clock), reason, cause)
-                        exchange_failures[key] += 1
-                    return None, reason
+                    if on_exchange_failure is not None:
+                        on_exchange_failure(ExchangeFailure(
+                            period, clock, team, cause, frozenset(active[team]), tuple(changes)
+                        ))
+                    return None, EXCHANGE_REJECTION[cause]
                 if len(lineup) != 5:
                     return None, "LINEUP_SIZE_INVALID"
                 after[team] = lineup
@@ -210,7 +221,7 @@ def observe_closed_loop_study(players, starters, events, periods, comparable_box
             counts["scoring_and_box_within_60s_games"] += 1
 
 
-def probe(rows,boxes,plays,*,identifier,day,clock_seconds,observe_game=None):
+def probe(rows,boxes,plays,*,identifier,day,clock_seconds,game_observers=()):
     if not isinstance(rows,list) or len(rows)>MAX_ROWS or len(plays)>MAX_EVENTS:
         raise ValueError("DIRECTION_SCOPE_LIMIT")
     roster=defaultdict(dict);dates={}
@@ -286,7 +297,7 @@ def probe(rows,boxes,plays,*,identifier,day,clock_seconds,observe_game=None):
         minute_complete=all(m[0] is not None and ZERO<=m[0]<=duration for m,_ in boxes_by_game[g].values())
         if minute_complete:eligibility["full_game_box_comparable_games"]+=1
         comparable_boxes = boxes_by_game[g] if minute_complete else None
-        if observe_game is not None:
+        for observe_game in game_observers:
             observe_game(dates[g], players, starts, events[g], range(1,last+1), comparable_boxes)
         for scope,qs in (("first_quarter",[1]),("full_game_carry",list(range(1,last+1)))):
             # Require actual substitution and scoring observations in each evaluated scope.
@@ -296,17 +307,19 @@ def probe(rows,boxes,plays,*,identifier,day,clock_seconds,observe_game=None):
             verdicts={}
             for direction in DIRECTIONS:
                 c=stats[scope][direction];c["attempted_games"]+=1
-                first_failure = Counter()
+                failures = []
                 out,reason=run_hypothesis(
-                    players, starts, events[g], qs, direction, exchange_failures=first_failure
+                    players, starts, events[g], qs, direction, on_exchange_failure=failures.append
                 )
                 if reason:
-                    exchange_failures[scope][direction].update(first_failure)
+                    failure = failures[0] if failures else None
+                    if failure is not None:
+                        key = (failure.period, clock_window(failure.period, failure.clock), reason, failure.cause)
+                        exchange_failures[scope][direction][key] += 1
                     reasons[scope][direction][reason] += 1
                     verdicts[direction] = False
-                    if scope == "full_game_carry" and direction == "ATHLETE_1_IN" and any(
-                        cause == "CLOSED_LOOP" for _, _, _, cause in first_failure
-                    ):
+                    if (scope == "full_game_carry" and direction == "ATHLETE_1_IN"
+                            and failure is not None and failure.cause == "CLOSED_LOOP"):
                         observe_closed_loop_study(
                             players, starts, events[g], qs, comparable_boxes, loop_study_counts,
                             loop_study_rejections,
