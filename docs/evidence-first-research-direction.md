@@ -1,0 +1,19 @@
+# EdgeForce evidence-first research direction
+
+**Decision:** prioritize measurable forecasting improvement, reliable prospective observation and honest paper-accounting over feature volume. Never infer profitability from hit rate, historical calibration, simulation count or theoretical price differences. Current retrospective receipts and V225 NFL prospective ledger remain distinct. Nothing here grants production forecast or order authorization.
+
+## Primary research scorecard
+
+1. Paired out-of-sample Brier improvement: benchmark Brier minus model Brier on the same eligible settled binary observations. Freeze the named benchmark, model version, feature cutoff, market definition and cohort before observing results. Positive improvement means lower squared probability error on this cohort; log loss and observed rate diagnose miscalibration. Report paired coverage and unique event counts; preserve negative results. Multiclass soccer/NFL forecasts retain their own scoring definitions.
+2. Forward paper net ROI: total realized simulated cash P&L after all explicitly modeled fees, slippage and other execution costs divided by total settled simulated stakes; report $1 flat-stake results separately from any strategy sizing, and treat voids/partial fills according to documented ledger rules. Distinguish no fill, pending, void and settled. Do not assume a quote is a fill. No realized ROI until durable timestamped entry, market identity, fill and outcome evidence reconcile; zero observations means unavailable, not zero.
+3. Risk and reproducibility: report drawdown in chronological realized equity, exposure and event clustering; report missing outcome and benchmark coverage, stale source rates and out-of-sample observation counts. Compare like-for-like venue, sport, market, lead time and model version. Closing-line movement is a secondary diagnostic only, from equivalent contract/line and observed closing timestamp; do not substitute it for realized results.
+
+## Research acceptance and limits
+
+Start with 200 paired observations and 100 unique events as a descriptive review floor, not statistical proof. The 1,000 settled paper-observation goal is a provisional measurement milestone, not an approval criterion. Before any deployment decision, prespecify holdout period and selection rules, assess uncertainty with dependence-aware event/date blocks and sensitivity to missing observations, fees and changing markets; test against simple baselines and independent de-vigged benchmark when lawful and available. No performance target is asserted without representative prospective evidence. Keep the research paper-only; do not connect funded accounts or enable orders as part of this direction.
+
+The first offline binary scorecard checks declared cohort completeness, model and benchmark identity, unique event-selection rows, time ordering, probability ranges, and recorded evidence digests. It reports both all-scored and matched benchmark results. Shape/digest checks do not certify source provenance, timestamp immutability, actual kickoff, or final results; the caller must verify those separately. A declared inventory is not independent evidence of all forecasts. Pending/void observations are not losses. Multiple selections in an event may be correlated. There is no live integration or authorization in this patch.
+
+## Priorities
+
+Preserve daily historical backfill, fix provider authentication and obtain source rights before player-level expansion. Extend the existing locked prospective ledger to other sports only with a stable identity, point-in-time inputs and independent result reconciliation. Use simple baselines before adding contextual player/roster/injury models. Establish auditable forward paper results separately from retrospective research, then compare alternatives with fixed protocols. Reduce or retire models that fail; maintain a no-evidence/no-claim path. No new paid service or data deletion is implied.
