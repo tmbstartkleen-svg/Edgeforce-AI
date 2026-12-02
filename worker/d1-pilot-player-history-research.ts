@@ -26,51 +26,85 @@ function todayEastern(){
  const part=(k:string)=>parts.find(p=>p.type===k)?.value;
  return part('year')+'-'+part('month')+'-'+part('day');
 }
-export type HistoryRequest={playerId:string;metric:string;interval:string;asOf:string;retention:number;window:number;line:number|null};
+export type HistoryRequest={playerId:string;metric:string;interval:string;asOf:string;retention:number;window:number;line:number|null;pattern?:boolean};
 export function parseHistoryRequest(url:URL,today=todayEastern()):HistoryRequest|null{
  const playerId=url.searchParams.get('player_id')||'',metric=url.searchParams.get('metric')||'';
  const interval=url.searchParams.get('interval')??'full_game';
  const asOf=url.searchParams.get('as_of')??today;
  const retention=url.searchParams.get('retention_days')??'730',window=url.searchParams.get('window')??'20';
+ const pattern=url.searchParams.get('pattern')??'0';
  const lineRaw=url.searchParams.get('line');
  const line=lineRaw===null?null:Number(lineRaw);
  if(!/^\d{2}-\d{7}$/.test(playerId)||!(METRICS as readonly string[]).includes(metric)||
     (interval!=='full_game'&&!Object.hasOwn(INTERVALS,interval))||!validDate(asOf)||asOf>today||asOf<shift(today,-730)||
-    !['365','730'].includes(retention)||!['5','10','20','50'].includes(window)||
+    !['365','730'].includes(retention)||!['5','10','20','50'].includes(window)||!['0','1'].includes(pattern)||
     (lineRaw!==null&&(!/^-?\d{1,5}(?:\.\d{1,4})?$/.test(lineRaw)||!Number.isFinite(line))))return null;
- return {playerId,metric,interval,asOf,retention:Number(retention),window:Number(window),line};
+ return {playerId,metric,interval,asOf,retention:Number(retention),window:Number(window),line,pattern:pattern==='1'};
 }
 const WEEKLY_SQL="SELECT p.game_id,p.player_id,p.game_date,p.stats,p.row_hash,p.team,p.opponent,g.home_team,g.away_team FROM nflverse_player_games p JOIN nflverse_games g ON g.game_id=p.game_id AND g.game_date=p.game_date WHERE p.player_id=? AND p.game_date>=? AND p.game_date<? AND g.verification='VERIFIED' ORDER BY p.game_date DESC,p.game_id DESC LIMIT ?";
 const TIMED_SQL="SELECT p.game_id,p.player_id,p.game_date,p.stats,p.row_hash,p.team,p.opponent,g.home_team,g.away_team,v.metrics AS timed_metrics,v.row_hash AS timed_hash FROM nflverse_player_games p JOIN nflverse_games g ON g.game_id=p.game_id AND g.game_date=p.game_date LEFT JOIN nflverse_timeline_games t ON t.game_id=g.game_id AND t.game_date=g.game_date AND t.weekly_snapshot_hash=g.snapshot_hash AND t.verification='VERIFIED' AND t.version=? LEFT JOIN nflverse_player_timeline v ON v.game_id=t.game_id AND v.player_id=p.player_id AND v.game_date=p.game_date WHERE p.player_id=? AND p.game_date>=? AND p.game_date<? AND g.verification='VERIFIED' ORDER BY p.game_date DESC,p.game_id DESC LIMIT ?";
 const digestShape=(s:unknown)=>typeof s==='string'&&/^[a-f0-9]{64}$/.test(s);
-function observation(row:Row,p:HistoryRequest):number|null{
+function readObservation(row:Row,p:HistoryRequest):{total:number|null;bins:number[]|null;value:number|null}{
  const stats=parse(row.stats);
  if(!Object.values(stats).every(v=>typeof v==='number'&&Number.isFinite(v)))throw Error('INVALID_WEEKLY_STATS');
  const total=stats[p.metric];
- if(total===undefined)return null;
+ if(total===undefined)return {total:null,bins:null,value:null};
  if(typeof total!=='number'||!Number.isSafeInteger(total))throw Error('INVALID_WEEKLY_METRIC');
- if(p.interval==='full_game')return total;
- if(row.timed_metrics===undefined||row.timed_metrics===null)return null;
- if(!digestShape(row.timed_hash))throw Error('INVALID_TIMELINE_LINEAGE');
- const metrics=parse(row.timed_metrics);
- if(!Object.hasOwn(metrics,p.metric))return null;
- const item=metrics[p.metric];
- if(!record(item)||!Array.isArray(item.bins)||item.bins.length!==13||!item.bins.every(x=>typeof x==='number'&&Number.isSafeInteger(x))||item.total!==total||item.bins.reduce((s,x)=>s+x,0)!==total)throw Error('INVALID_TIMELINE_RECONCILIATION');
+ let bins:number[]|null=null;
+ if((p.interval!=='full_game'||p.pattern)&&row.timed_metrics!==undefined&&row.timed_metrics!==null){
+  if(!digestShape(row.timed_hash))throw Error('INVALID_TIMELINE_LINEAGE');
+  const metrics=parse(row.timed_metrics);
+  if(Object.hasOwn(metrics,p.metric)){
+   const item=metrics[p.metric];
+   if(!record(item)||!Array.isArray(item.bins)||item.bins.length!==13||!item.bins.every(x=>typeof x==='number'&&Number.isSafeInteger(x))||item.total!==total||item.bins.reduce((s,x)=>s+x,0)!==total)throw Error('INVALID_TIMELINE_RECONCILIATION');
+   bins=item.bins as number[];
+  }
+ }
+ if(p.interval==='full_game')return {total,bins,value:total};
+ if(!bins)return {total,bins,value:null};
  const [start,end]=INTERVALS[p.interval];
- return item.bins.slice(start,end).reduce((s,x)=>s+x,0);
+ return {total,bins,value:bins.slice(start,end).reduce((s,x)=>s+x,0)};
+}
+function descriptive(values:number[]){
+ if(!values.length)return {n:0,mean:null,p10:null,p25:null,median:null,p75:null,p90:null,min:null,max:null};
+ const sorted=[...values].sort((a,b)=>a-b);
+ const quantile=(q:number)=>{const index=(sorted.length-1)*q,lo=Math.floor(index),hi=Math.ceil(index);return sorted[lo]+(sorted[hi]-sorted[lo])*(index-lo)};
+ return {n:sorted.length,mean:sorted.reduce((a,b)=>a+b,0)/sorted.length,p10:quantile(.1),p25:quantile(.25),median:quantile(.5),p75:quantile(.75),p90:quantile(.9),min:sorted[0],max:sorted[sorted.length-1]};
+}
+function performancePattern(samples:{date:string;bins:number[]}[],eligible:number,weeklyObserved:number){
+ const n=samples.length,coverage=eligible?n/eligible:null;
+ return {
+  status:n===0?'NO_VERIFIED_TIMELINE_SAMPLES':n<MIN_SAMPLE?'SMALL_SAMPLE':coverage!==null&&coverage<.8?'INCOMPLETE_TIMELINE_COVERAGE':'DESCRIPTIVE_SAMPLE',
+  eligibleRecordedGames:eligible,weeklyMetricGames:weeklyObserved,matchedTimelineGames:n,missingTimelineGames:eligible-n,coverage,
+  oldestMatchedDate:samples.at(-1)?.date??null,newestMatchedDate:samples[0]?.date??null,
+  timeBasis:'ELAPSED_REGULATION_GAME_CLOCK_NOT_PLAYER_MINUTES',
+  cohort:'SAME_VERIFIED_METRIC_TIMELINE_GAMES_AT_EVERY_CHECKPOINT',
+  checkpoints:Array.from({length:12},(_,i)=>({
+   elapsedMinutes:(i+1)*5,quarter:Math.floor(i/3)+1,
+   cumulative:descriptive(samples.map(s=>s.bins.slice(0,i+1).reduce((a,b)=>a+b,0))),
+   intervalIncrement:descriptive(samples.map(s=>s.bins[i]))
+  })),
+  regulationTotal:descriptive(samples.map(s=>s.bins.slice(0,12).reduce((a,b)=>a+b,0))),
+  overtimeIncrement:descriptive(samples.map(s=>s.bins[12])),
+  pairedFullGame:descriptive(samples.map(s=>s.bins.reduce((a,b)=>a+b,0))),
+  overtimeBasis:'ALL_MATCHED_GAMES_NOT_CONDITIONAL_ON_OVERTIME_PARTICIPATION',
+  warning:'Observed historical game-clock distribution only. Negative yardage can reduce cumulative totals. No estimate of future outcomes, active playing time or current role.'
+ };
 }
 export function buildHistoryResearch(rows:Row[],p:HistoryRequest){
  if(rows.length>p.window)throw Error('WINDOW_LIMIT');
  const cutoff=shift(p.asOf,-p.retention);
  const seen=new Set<string>();
  const ordered=[...rows].sort((a,b)=>String(b.game_date).localeCompare(String(a.game_date))||String(b.game_id).localeCompare(String(a.game_id)));
- const logs:StatGame[]=[];const values:number[]=[];
+ const logs:StatGame[]=[];const values:number[]=[];const samples:{date:string;bins:number[]}[]=[];let weeklyObserved=0;
  for(const r of ordered){
   if(typeof r.game_id!=='string'||!/^\d{4}_\d{2}_[A-Z0-9]{2,4}_[A-Z0-9]{2,4}$/.test(r.game_id)||seen.has(r.game_id)||r.player_id!==p.playerId||!validDate(r.game_date)||r.game_date<cutoff||r.game_date>=p.asOf||!digestShape(r.row_hash))throw Error('INVALID_HISTORY_IDENTITY');
   if(typeof r.team!=='string'||typeof r.opponent!=='string'||r.team===r.opponent||
    !((r.team===r.home_team&&r.opponent===r.away_team)||(r.team===r.away_team&&r.opponent===r.home_team)))throw Error('INVALID_HISTORY_TEAM');
   seen.add(r.game_id);
-  const value=observation(r,p);
+  const observed=readObservation(r,p),value=observed.value;
+  if(observed.total!==null)weeklyObserved++;
+  if(p.pattern&&observed.bins!==null)samples.push({date:r.game_date,bins:observed.bins});
   if(value!==null)values.push(value);
   logs.push({stat_date:r.game_date,opponent:r.opponent,home_away:r.team===r.home_team?'home':'away',stats:value===null?{}:{[p.metric]:value}});
  }
@@ -90,6 +124,7 @@ export function buildHistoryResearch(rows:Row[],p:HistoryRequest){
   eligibleRecordedGames:eligible,observedGames:n,missingMetricGames:eligible-n,coverage,mean,
   sampleMinimum:n?Math.min(...values):null,sampleMaximum:n?Math.max(...values):null,
   latestRecordedDate:ordered[0]?.game_date??null,threshold,exactHistoricalCounts:exact,
+  performancePattern:p.pattern?performancePattern(samples,eligible,weeklyObserved):null,
   simulation:simulation?.status==='ok'?simulation:null,reasons,
   source:'nflverse/nflfastR (verified pilot snapshots)',
   attribution:'nflverse; NFL schedule data maintained by Lee Sharpe/nfldata; normalized by EdgeForce',
@@ -117,7 +152,7 @@ export async function d1PilotPlayerHistoryResearch(request:Request,env:Env):Prom
   const tables=new Set(inventory.results.map(r=>r.name));
   if(!tables.has('nflverse_games')||!tables.has('nflverse_player_games'))return json({ok:false,reason:'WAREHOUSE_NOT_INITIALIZED'},503);
   const timelineTablesAvailable=tables.has('nflverse_timeline_games')&&tables.has('nflverse_player_timeline');
-  const timed=p.interval!=='full_game'&&timelineTablesAvailable;
+  const timed=(p.interval!=='full_game'||p.pattern===true)&&timelineTablesAvailable;
   const params=[p.playerId,shift(p.asOf,-p.retention),p.asOf,p.window];
   const result=await db.prepare(timed?TIMED_SQL:WEEKLY_SQL).bind(...(timed?[VERSION,...params]:params)).all();
   if(result.success===false||!Array.isArray(result.results))throw Error('HISTORY_QUERY_FAILED');
