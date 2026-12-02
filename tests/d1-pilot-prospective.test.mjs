@@ -75,3 +75,26 @@ test('dashboard shell includes prospective aggregate panel but no estimates',asy
  assert.doesNotMatch(js,/localStorage|sessionStorage|innerHTML/);
  assert.doesNotMatch(fs.readFileSync('worker/index.ts','utf8'),/d1PilotProspective/);
 });
+
+test('older receipt is readable; matched-only scores remain a distinct cohort',async()=>{
+ const {db,env}=setup();schema(db);insert(db,fixture(2,true));
+ let d=await(await d1PilotProspective(req(),env)).json();
+ assert.equal(d.receipt.reconciliation,null);
+ const r=fixture(1,true);
+ r.scoreboard_reconciliation={version:'nfl-scoreboard-reconciliation-v1',status:'RECONCILED_ALL',eligible:1,matched:1,counts:{AGREED:1},checked_at:r.finished_at,independent_result_certification:false,matched_accuracy:structuredClone(r.accuracy)};
+ insert(db,r);d=await(await d1PilotProspective(req(),env)).json();
+ assert.equal(d.receipt.reconciliation.matched,1);assert.equal(d.receipt.reconciliation.accuracy.model.multiclass_brier,.3);
+ const bad=structuredClone(r);bad.finished_at=stamp(.5);bad.source_fetched_at=stamp(.6);bad.scoreboard_reconciliation.checked_at=bad.finished_at;
+ bad.scoreboard_reconciliation.matched_accuracy.model.multiclass_brier=.1;
+ insert(db,bad);d=await(await d1PilotProspective(req(),env)).json();
+ assert.equal(d.status,'INVALID_LATEST_RECEIPT');assert.equal(d.receipt,null);db.close();
+});
+test('unmatched outcomes stay excluded from reconciliation scores',async()=>{
+ const {db,env}=setup();schema(db);const r=fixture(1,true);
+ r.scoreboard_reconciliation={version:'nfl-scoreboard-reconciliation-v1',status:'RECONCILIATION_PARTIAL',eligible:1,matched:0,counts:{SCORE_DISAGREEMENT:1},checked_at:r.finished_at,independent_result_certification:false,matched_accuracy:fixture(1).accuracy};
+ insert(db,r);const d=await(await d1PilotProspective(req(),env)).json();
+ assert.equal(d.receipt.accuracy.evaluatedGames,1);
+ assert.equal(d.receipt.reconciliation.accuracy.evaluatedGames,0);
+ assert.equal(d.receipt.reconciliation.accuracy.model.multiclass_brier,null);
+ db.close();
+});

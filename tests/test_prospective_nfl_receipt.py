@@ -64,6 +64,23 @@ class ReceiptTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,"COHORT_ACCOUNTING"):r.normalize(bad,"123","b"*40)
         bad=fixture(True);bad["accuracy"]["baseline"]["multiclass_brier"]=2.1
         with self.assertRaisesRegex(ValueError,"INVALID_SCORE"):r.normalize(bad,"123","b"*40)
+    def test_scoreboard_audit_backward_compatible_and_strict(self):
+        old=fixture(True)
+        self.assertNotIn("scoreboard_reconciliation",r.normalize(old,"123","b"*40))
+        audit={"version":"nfl-scoreboard-reconciliation-v1","status":"RECONCILED_ALL","eligible":1,"matched":1,"counts":{"AGREED":1},"checked_at":"2026-12-02T13:01:30.123456+00:00","independent_result_certification":False,"matched_accuracy":copy.deepcopy(old["accuracy"])}
+        old["scoreboard_reconciliation"]=audit
+        verified=r.normalize(old,"123","b"*40)["scoreboard_reconciliation"]
+        self.assertEqual(verified["checked_at"],"2026-12-02T13:01:30Z")
+        self.assertEqual(verified["matched"],1)
+        for key,value in (("matched",2),("counts",{"AGREED":0}),("checked_at","2026-12-03T00:00:00+00:00"),("independent_result_certification",True)):
+            bad=copy.deepcopy(old);bad["scoreboard_reconciliation"][key]=value
+            with self.assertRaises(ValueError):r.normalize(bad,"123","b"*40)
+        bad=copy.deepcopy(old);bad["scoreboard_reconciliation"]["matched_accuracy"]["model"]["multiclass_brier"]=.1
+        with self.assertRaisesRegex(ValueError,"FULL_AUDIT_SCORE_MISMATCH"):r.normalize(bad,"123","b"*40)
+        no=fixture();no["scoreboard_reconciliation"]={"version":audit["version"],"status":"NO_EVALUATED_OUTCOMES","eligible":0,"matched":0,"counts":{},"independent_result_certification":False,"matched_accuracy":copy.deepcopy(no["accuracy"])}
+        self.assertIsNone(r.normalize(no,"123","b"*40)["scoreboard_reconciliation"]["matched_accuracy"]["model"]["log_loss"])
+        partial=copy.deepcopy(old);partial["scoreboard_reconciliation"]={**audit,"status":"RECONCILIATION_PARTIAL","matched":0,"counts":{"SCORE_DISAGREEMENT":1},"matched_accuracy":copy.deepcopy(no["accuracy"])}
+        self.assertEqual(r.normalize(partial,"123","b"*40)["scoreboard_reconciliation"]["matched"],0)
     def test_main_only_publication(self):
         with patch.dict(r.os.environ,{"GITHUB_REF":"refs/pull/1/merge"}),patch.object(r.w,"D1") as db:
             with self.assertRaisesRegex(ValueError,"MAIN_ONLY"):r.main()
