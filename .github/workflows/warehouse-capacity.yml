@@ -1,4 +1,4 @@
-name: V221 multisport warehouse capacity audit
+name: V232 multisport warehouse capacity audit
 on:
   pull_request:
     paths:
@@ -11,6 +11,9 @@ on:
       - 'scripts/retrosheet_warehouse.py'
       - 'scripts/retrosheet_inning_preview.py'
       - 'scripts/retrosheet_inning_warehouse.py'
+      - 'scripts/openfootball_warehouse.py'
+      - 'scripts/cricsheet_warehouse.py'
+      - 'scripts/cricsheet_t20_preview.py'
       - 'scripts/nfl_player_profiles.py'
       - 'tests/test_warehouse_capacity.py'
       - '.github/workflows/warehouse-capacity.yml'
@@ -47,7 +50,7 @@ jobs:
     needs: validate
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35
     concurrency:
       group: edgeforce-isolated-daily-warehouse
       cancel-in-progress: false
@@ -75,10 +78,11 @@ jobs:
           print("Deletion authorized: false. Durable archive destination verified: false.")
           print("Allocated pilot bytes:",r.get("pilot_bytes","N/A"))
           for name,lane in r.get("lanes",{}).items():
-              print(name,lane["physical_status"],"payload bytes at least:",lane["json_payload_bytes_at_least"],"active verified games:",lane["active_verified_games"])
+              print(name,lane["row_unit"],lane["physical_status"],"payload bytes at least:",lane["json_payload_bytes_at_least"],"active verified games:",lane["active_verified_games"])
           for s in r.get("scenarios",[]):
               print(s["days"],"days; hypothetical",s["hypothetical_payload_multiplier"],"x payload overhead:",s["pilot_bytes_scenario"],"bytes;",s["planning_status"])
           print("Source scenarios include no credit for existing records; not allocation forecasts or upper bounds.")
+          print("Unmodeled payloads and overhead:",r.get("scenario_excluded_payloads",[]))
           print("Local archive test:",r.get("archive_test",{}).get("status","NOT_RUN"))
           PY
           python - <<'PY'
