@@ -1,9 +1,16 @@
-name: V211 warehouse capacity audit
+name: V221 multisport warehouse capacity audit
 on:
   pull_request:
     paths:
       - 'scripts/warehouse_capacity.py'
+      - 'scripts/multisport_warehouse_capacity.py'
+      - 'tests/test_multisport_warehouse_capacity.py'
       - 'scripts/nflverse_warehouse.py'
+      - 'scripts/nflverse_player_timelines.py'
+      - 'scripts/retrosheet_history_preview.py'
+      - 'scripts/retrosheet_warehouse.py'
+      - 'scripts/retrosheet_inning_preview.py'
+      - 'scripts/retrosheet_inning_warehouse.py'
       - 'scripts/nfl_player_profiles.py'
       - 'tests/test_warehouse_capacity.py'
       - '.github/workflows/warehouse-capacity.yml'
@@ -12,9 +19,16 @@ on:
     paths:
       - '.github/workflows/warehouse-capacity.yml'
       - 'scripts/warehouse_capacity.py'
+      - 'scripts/multisport_warehouse_capacity.py'
   schedule:
-    - cron: '10 13 * * *'
+    - cron: '10 13 * * 1-6'
+    - cron: '10 13 * * 0'
   workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [measure, source]
+        default: source
 permissions:
   contents: read
 jobs:
@@ -27,12 +41,13 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m unittest discover -s tests -p test_warehouse_capacity.py -v
+      - run: python -m unittest discover -s tests -p test_multisport_warehouse_capacity.py -v
       - run: python -m unittest discover -s tests -p test_nflverse_warehouse.py -v
   audit:
     needs: validate
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     concurrency:
       group: edgeforce-isolated-daily-warehouse
       cancel-in-progress: false
@@ -45,18 +60,25 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: python scripts/warehouse_capacity.py
+      - name: Audit physical payloads and optionally size available historical sources
+        env:
+          WAREHOUSE_CAPACITY_MODE: ${{ (github.event_name == 'push' || github.event.schedule == '10 13 * * 0') && 'source' || inputs.mode || 'measure' }}
+        run: python scripts/multisport_warehouse_capacity.py
       - name: Summarize capacity and archive evidence
         if: always()
         run: |
           python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json
           r=json.load(open("warehouse-capacity.json"))
-          print("## NFL warehouse capacity")
+          print("## Multisport warehouse capacity")
           print("Result:",r["result"],"| Capacity:",r.get("status","UNKNOWN"))
           print("Deletion authorized: false. Durable archive destination verified: false.")
+          print("Allocated pilot bytes:",r.get("pilot_bytes","N/A"))
+          for name,lane in r.get("lanes",{}).items():
+              print(name,lane["physical_status"],"payload bytes at least:",lane["json_payload_bytes_at_least"],"active verified games:",lane["active_verified_games"])
           for s in r.get("scenarios",[]):
-              print(s["days"],"days:",s["source_eligible_player_rows"],"source rows;",s["estimated_file_bytes"],"estimated bytes;",s["planning_status"])
+              print(s["days"],"days; hypothetical",s["hypothetical_payload_multiplier"],"x payload overhead:",s["pilot_bytes_scenario"],"bytes;",s["planning_status"])
+          print("Source scenarios include no credit for existing records; not allocation forecasts or upper bounds.")
           print("Local archive test:",r.get("archive_test",{}).get("status","NOT_RUN"))
           PY
           python - <<'PY'
