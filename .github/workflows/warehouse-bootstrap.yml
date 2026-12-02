@@ -38,7 +38,9 @@ jobs:
       - run: node --test tests/daily-sports-warehouse.test.mjs
   activate:
     needs: validate
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    # Bootstrap is a recovery operation, not routine release collection.
+    # Keep shared serialization, but avoid competing pending jobs on every push.
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
