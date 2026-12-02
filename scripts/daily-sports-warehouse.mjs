@@ -96,7 +96,7 @@ async function collectPlayers(feed,approved,cutoff){
  for(const row of result.results||[]){
   if(report.summaries>=limits.summaries)break;
   report.summaries++;
-  const event={eventId:row.eventId,sourceEventId:row.sourceEventId,gameDate:row.gameDate,league:row.league,home:{id:row.homeId},away:{id:row.awayId},completed:true};
+  const event={eventId:row.eventId,sourceEventId:row.sourceEventId,gameDate:row.gameDate,league:row.league,home:{id:row.homeId,score:row.homeScore},away:{id:row.awayId,score:row.awayScore},completed:true};
   let status='FAILED',count=0,at=now(),error;
   try{
    const url=summaryUrl(feed,event);

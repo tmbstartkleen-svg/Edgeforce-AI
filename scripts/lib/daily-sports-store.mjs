@@ -35,7 +35,7 @@ export function playerStatements(event,feed,players,url,observedAt){
 }
 export function pendingStatement(league,cutoff,limit=20){
  if(!Number.isInteger(limit)||limit<1||limit>40)throw Error('INVALID_PENDING_LIMIT');
- return stmt("SELECT g.event_id AS eventId,g.source_event_id AS sourceEventId,g.game_date AS gameDate,g.league,e.home_team_id AS homeId,e.away_team_id AS awayId FROM warehouse_game_evidence g JOIN events e ON e.id=g.event_id WHERE g.league=? AND g.completed=1 AND g.game_date>=? AND g.stats_state<>'COMPLETE' ORDER BY g.stats_attempted_at IS NOT NULL,g.stats_attempted_at,g.game_date DESC,g.event_id LIMIT ?",league,cutoff,limit);
+ return stmt("SELECT g.event_id AS eventId,g.source_event_id AS sourceEventId,g.game_date AS gameDate,g.league,e.home_team_id AS homeId,e.away_team_id AS awayId,g.home_score AS homeScore,g.away_score AS awayScore FROM warehouse_game_evidence g JOIN events e ON e.id=g.event_id WHERE g.league=? AND g.completed=1 AND g.game_date>=? AND g.stats_state<>'COMPLETE' ORDER BY g.stats_attempted_at IS NOT NULL,g.stats_attempted_at,g.game_date DESC,g.event_id LIMIT ?",league,cutoff,limit);
 }
 export function readbackStatement(eventId,source){
  return stmt("SELECT p.athlete_id AS athleteId,p.stats,v.team_id AS teamId,p.stat_date AS gameDate FROM player_game_stats p JOIN warehouse_player_evidence v ON v.event_id=p.event_id AND v.athlete_id=p.athlete_id WHERE p.event_id=? AND p.source=? AND v.source_id=p.source ORDER BY p.athlete_id",eventId,source);
@@ -57,7 +57,7 @@ export function completeStatement(eventId,at,playerCount){
  return stmt("UPDATE warehouse_game_evidence SET stats_state='COMPLETE' WHERE event_id=? AND stats_state='VERIFYING' AND stats_attempted_at=? AND player_count=?",eventId,at,playerCount);
 }
 export function stateStatement(eventId,state,at){
- if(!['PARTIAL','UNSUPPORTED_BOXSCORE','NO_PLAYER_STATS','FINAL_UNVERIFIED','IDENTITY_UNVERIFIED','FAILED','READBACK_MISMATCH'].includes(state))throw Error('INVALID_STATS_STATE');
+ if(!['PARTIAL','UNSUPPORTED_BOXSCORE','NO_PLAYER_STATS','FINAL_UNVERIFIED','IDENTITY_UNVERIFIED','SCORE_UNVERIFIED','SCORE_MISMATCH','FAILED','READBACK_MISMATCH'].includes(state))throw Error('INVALID_STATS_STATE');
  return stmt("UPDATE warehouse_game_evidence SET stats_state=?,stats_attempted_at=? WHERE event_id=? AND (stats_attempted_at IS NULL OR stats_attempted_at<=?)",state,at,eventId,at);
 }
 export function receiptStatement(run,league,day,at,status,discovered,persisted,rejected){

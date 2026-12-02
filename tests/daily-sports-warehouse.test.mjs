@@ -5,7 +5,7 @@ import {PILOT_DB,FEEDS,easternDay,planDays,capacity,accountCapacity,normalizeEve
 import {SCHEMA,gameStatements,playerStatements,pendingStatement,readbackStatement,verifiedPlayers,completeStatement,stateStatement,receiptStatement} from '../scripts/lib/daily-sports-store.mjs';
 const feed=FEEDS.find(f=>f.id==='nba');
 const at='2026-12-01T14:00:00.000Z';
-const raw={id:'401234567',date:'2026-12-01T01:00:00.000Z',status:{type:{name:'STATUS_FINAL',completed:true,state:'post'}},competitions:[{competitors:[{homeAway:'home',team:{id:'1',displayName:'Home'},score:'111'},{homeAway:'away',team:{id:'2',displayName:'Away'},score:'99'}]}]};
+const raw={id:'401234567',date:'2026-12-01T01:00:00.000Z',status:{type:{name:'STATUS_FINAL',completed:true,state:'post'}},competitions:[{competitors:[{homeAway:'home',team:{id:'1',displayName:'Home'},score:'25'},{homeAway:'away',team:{id:'2',displayName:'Away'},score:'18'}]}]};
 const event=normalizeEvent(raw,feed,'2026-11-30',at);
 const box={header:{id:raw.id,competitions:[{status:raw.status}]},boxscore:{players:[{team:{id:'1'},statistics:[{name:'offensive',labels:['PTS','REB','AST','MIN','FG','3PT'],athletes:[{athlete:{id:'12',displayName:'Test Athlete'},stats:['25','8','5','32:30','10-16','3-7']},{athlete:{id:'14',displayName:'Inactive'},didNotPlay:true,stats:[]}]}]}]}};
 box.boxscore.players.push({team:{id:'2'},statistics:[{name:'offensive',labels:['PTS','REB','AST','MIN'],athletes:[{athlete:{id:'15',displayName:'Away Athlete'},stats:['18','4','3','29:00']}]}]});
@@ -45,7 +45,7 @@ test('provider scoped identities and completed-game evidence',()=>{
  assert.equal(event.gameDate,'2026-11-30');
  assert.equal(event.eventId,'espn:nba:event:401234567');
  assert.equal(event.completed,true);
- assert.equal(event.home.score,111);
+ assert.equal(event.home.score,25);
  assert.match(scoreboardUrl(feed,event.gameDate),/dates=20261130/);
  assert.match(summaryUrl(feed,event),/event=401234567$/);
  const scheduled=structuredClone(raw);scheduled.status.type={name:'STATUS_SCHEDULED',completed:false,state:'pre'};
@@ -77,7 +77,10 @@ test('SQLite persistence is idempotent, retains finals and verifies player recor
  for(const s of gameStatements(downgrade,feed))write(d,s);
  assert.equal(d.prepare('SELECT completed FROM warehouse_game_evidence').get().completed,1);
  assert.equal(d.prepare('SELECT status FROM events').get().status,'STATUS_FINAL');
- assert.equal(read(d,pendingStatement(feed.id,'2025-12-01')).length,1);
+ const pending=read(d,pendingStatement(feed.id,'2025-12-01'));
+ assert.equal(pending.length,1);
+ assert.equal(pending[0].homeScore,25);
+ assert.equal(pending[0].awayScore,18);
  for(const s of playerStatements(event,feed,players,summaryUrl(feed,event),at))write(d,s);
  assert.equal(d.prepare('SELECT stats_state FROM warehouse_game_evidence').get().stats_state,'VERIFYING');
  const rows=read(d,readbackStatement(event.eventId,feed.statSource));
@@ -117,4 +120,28 @@ test('one-sided boxscore cannot be certified complete',()=>{
  assert.equal(normalizeBoxScore(unusable,event,feed).status,'PARTIAL');
  assert.equal(normalizeBoxScore({...box,boxscore:{players:[]}},event,feed).status,'NO_PLAYER_STATS');
  assert.deepEqual(normalizeBoxScore(box,event,feed).missingTeams,[]);
+});
+
+test('basketball player points must reconcile to both persisted final scores',()=>{
+ assert.equal(normalizeBoxScore(box,event,feed).status,'OK');
+ for(const side of ['home','away']){
+  const wrong={...event,[side]:{...event[side],score:event[side].score+1}};
+  assert.equal(normalizeBoxScore(box,wrong,feed).status,'SCORE_MISMATCH');
+  const missing={...event,[side]:{...event[side],score:null}};
+  assert.equal(normalizeBoxScore(box,missing,feed).status,'SCORE_UNVERIFIED');
+ }
+ for(const points of ['-','-1','25.5']){
+  const changed=structuredClone(box);
+  changed.boxscore.players[0].statistics[0].athletes[0].stats[0]=points;
+  assert.equal(normalizeBoxScore(changed,event,feed).status,'SCORE_UNVERIFIED');
+ }
+ const changed=structuredClone(box);changed.boxscore.players[0].statistics[0].athletes[0].stats[0]='24';
+ assert.equal(normalizeBoxScore(changed,event,feed).status,'SCORE_MISMATCH');
+ const d=db();
+ for(const s of gameStatements(event,feed))write(d,s);
+ for(const status of ['SCORE_UNVERIFIED','SCORE_MISMATCH']){
+  write(d,stateStatement(event.eventId,status,at));
+  assert.equal(read(d,pendingStatement(feed.id,'2025-12-01')).length,1);
+ }
+ d.close();
 });
