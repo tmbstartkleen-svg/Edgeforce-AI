@@ -23,6 +23,7 @@ import {d1PilotCricketHistory} from './d1-pilot-cricket-history';
 import {d1PilotCalibration} from './d1-pilot-calibration';
 import {d1PilotProspective} from './d1-pilot-prospective';
 import {d1PilotSoccerIntelligence} from './d1-pilot-soccer-intelligence';
+import {d1PilotSourceHealth} from './d1-pilot-source-health';
 import {playerIntelligenceAsset} from './player-intelligence-dashboard';
 type Env={CRON_SECRET?:string;INGEST_SECRET?:string;INTELLIGENCE_D1_WRITE_ENABLED?:string;SPORTS_D1_WRITE_ENABLED?:string;SPORTS_SCORE_COLLECT_ENABLED?:string;STORAGE_STEWARD_SCHEDULE_ENABLED?:string;SOURCE_FRESHNESS_SCHEDULE_ENABLED?:string;INTELLIGENCE_DB?:any};
 export default {
@@ -49,6 +50,7 @@ export default {
   if(pathname==='/api/operations/d1-pilot/calibration')return d1PilotCalibration(request,env);
   if(pathname==='/api/operations/d1-pilot/prospective-calibration')return d1PilotProspective(request,env);
   if(pathname==='/api/operations/d1-pilot/soccer-intelligence')return d1PilotSoccerIntelligence(request,env);
+  if(pathname==='/api/operations/d1-pilot/source-health')return d1PilotSourceHealth(request,env);
   if(pathname==='/player-intelligence'||pathname==='/player-intelligence/style.css'||pathname==='/player-intelligence/app.js')return Promise.resolve(playerIntelligenceAsset(request));
   if(pathname==='/api/operations/d1-pilot/market-snapshots')return d1PilotMarketRead(request,env);
   if(pathname==='/api/operations/d1-pilot/score-coverage')return d1ScoreCoverage(request,env);
