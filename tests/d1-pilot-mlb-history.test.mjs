@@ -6,7 +6,7 @@ import ts from 'typescript';
 function load(file){
  const code=ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},reportDiagnostics:true});
  assert.equal(code.diagnostics.length,0);
- const module={exports:{}};new Function('module','exports',code.outputText)(module,module.exports);return module.exports;
+ const mod={exports:{}};new Function('module','exports',code.outputText)(mod,mod.exports);return mod.exports;
 }
 const {d1PilotMlbHistory}=load('worker/d1-pilot-mlb-history.ts');
 const {playerIntelligenceAsset}=load('worker/player-intelligence-dashboard.ts');
