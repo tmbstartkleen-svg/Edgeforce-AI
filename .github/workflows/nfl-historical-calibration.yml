@@ -1,0 +1,55 @@
+name: V210 NFL historical calibration
+on:
+  pull_request:
+    paths:
+      - 'scripts/nfl_historical_calibration.py'
+      - 'scripts/nflverse_warehouse.py'
+      - 'scripts/nfl_player_profiles.py'
+      - 'tests/test_nfl_historical_calibration.py'
+      - '.github/workflows/nfl-historical-calibration.yml'
+  schedule:
+    - cron: '20 12 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: nfl-calibration-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      WAREHOUSE_RETENTION_DAYS: '730'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate chronological isolation and scoring
+        run: python -m unittest discover -s tests -p test_nfl_historical_calibration.py -v
+      - name: Evaluate current corrected source snapshots
+        run: python scripts/nfl_historical_calibration.py
+      - name: Summarize descriptive accuracy
+        if: success()
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          r=json.load(open("nfl-historical-calibration.json"))
+          assert r["point_in_time_certified"] is False and r["forecast_authorized"] is False
+          print("## Retrospective NFL statistical reliability")
+          print("Source games:",r["source_games_with_stats"],"/",r["eligible_schedule_games"])
+          print("Not a point-in-time forecast or profitability backtest.")
+          print("| Metric | Evaluations | Games | Empirical Brier | Smoothed Brier | Neutral Brier |")
+          print("|---|---:|---:|---:|---:|---:|")
+          f=lambda x: f"{x:.4f}" if x is not None else "N/A"
+          for m,s in r["metrics"].items():
+              print(f"| {m} | {s['evaluated_player_games']} | {s['distinct_games']} | {f(s['empirical']['brier'])} | {f(s['laplace_smoothed']['brier'])} | {f(s['neutral_baseline']['brier'])} |")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nfl-historical-calibration
+          path: nfl-historical-calibration.json
+          if-no-files-found: warn
+          retention-days: 30
