@@ -1,0 +1,53 @@
+name: V229 cricket historical event preview
+on:
+  pull_request:
+    paths:
+      - 'scripts/cricsheet_t20_preview.py'
+      - 'scripts/nflverse_warehouse.py'
+      - 'tests/test_cricsheet_t20_preview.py'
+      - '.github/workflows/cricsheet-t20-preview.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/cricsheet_t20_preview.py'
+      - '.github/workflows/cricsheet-t20-preview.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      WAREHOUSE_RETENTION_DAYS: '730'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_cricsheet_t20_preview.py -v
+      - name: Validate actual IPL and MLC source archives
+        run: python scripts/cricsheet_t20_preview.py
+      - name: Validate aggregate evidence
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          r=json.load(open("cricsheet-preview.json"))
+          assert r["result"]=="SOURCE_PREVIEW_VERIFIED"
+          assert r["persisted_rows"]==0 and r["forecast_authorized"] is False
+          print("## Historical cricket source preview")
+          print("Source:",r["attribution"])
+          for league,s in r["sources"].items():
+              q=s["quality"]
+              assert q["accepted_games"]>0
+              assert sum(v for k,v in q.items() if k.startswith("quarantine:"))+q.get("outside_retention",0)+q["accepted_games"]==s["archive_matches"]
+              print(league,":",q["accepted_games"],"games;",q["player_game_rows"],"player-game rows;",s["unique_observed_players"],"observed players; newest",s["latest_accepted_date"])
+          print("Preview only; no independent score certification, persistence or live forecast authorization.")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cricket-source-preview-evidence
+          path: cricsheet-preview.json
+          if-no-files-found: warn
+          retention-days: 14
