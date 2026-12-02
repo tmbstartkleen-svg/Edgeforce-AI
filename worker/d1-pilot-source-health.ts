@@ -4,7 +4,7 @@ type DB={prepare(sql:string):{bind(...p:string[]):{all():Promise<{results:Row[];
 type Env={CRON_SECRET?:string;INTELLIGENCE_DB?:DB};
 const workflows=['nfl_full','nfl_clock','mlb_full','mlb_innings','soccer','cricket','prospective_nfl','capacity'];
 const lanes=workflows.slice(0,6);
-const states=['COLLECTION_SUCCEEDED','COLLECTION_FAILED','COLLECTION_PENDING','COLLECTION_NOT_COMPLETED','NO_COLLECTION_ATTEMPT','WORKFLOW_EVIDENCE_UNAVAILABLE'];
+const states=['COLLECTION_SUCCEEDED','COLLECTION_FAILED','COLLECTION_PENDING','COLLECTION_NOT_COMPLETED','NO_COLLECTION_ATTEMPT','WORKFLOW_EVIDENCE_UNAVAILABLE','MANUAL_MODE_UNVERIFIED'];
 const laneStates=['VERIFIED_PARENT_METADATA','NO_VERIFIED_METADATA','MISSING_TABLES','BOUNDED_INCOMPLETE'];
 const object=(v:unknown):v is Row=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const count=(v:unknown,max:number):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0&&v<=max;
@@ -63,6 +63,10 @@ export async function d1PilotSourceHealth(request:Request,env:Env){
    const receipt=await validate(rows[0]);
    const age=Math.max(0,(Date.now()-Date.parse(receipt.finishedAt))/3600000);
    return reply({ok:true,status:'VERIFIED_SOURCE_HEALTH_RECEIPT',receipt,receiptAgeHours:age,receiptStale:age>36,warning});
-  }catch{return reply({ok:true,status:'INVALID_LATEST_RECEIPT',receipt:null,warning})}
+  }catch(e){
+   const allowed=['CHECKSUM','RECEIPT_SCHEMA','ATTEMPT','ATTEMPT_STATE','ATTEMPT_TIME','WORKFLOW_SCHEMA','SUCCESS_SCHEMA','AGE_SCHEMA','LATEST_SCHEMA','LANE_SCHEMA','COVERAGE_SCHEMA','MISSING_SCHEMA'];
+   const reason=e instanceof Error&&allowed.includes(e.message)?e.message:'INVALID_RECEIPT_FORMAT';
+   return reply({ok:true,status:'INVALID_LATEST_RECEIPT',validationReason:reason,receipt:null,warning});
+  }
  }catch{return reply({ok:false,reason:'SOURCE_HEALTH_UNAVAILABLE'},503)}
 }
