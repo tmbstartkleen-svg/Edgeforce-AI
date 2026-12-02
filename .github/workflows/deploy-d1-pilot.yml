@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - 'worker/d1-standalone.ts'
+      - 'worker/d1-pilot-mlb-history.ts'
+      - 'tests/d1-pilot-mlb-history.test.mjs'
       - 'worker/d1-pilot-player-directory.ts'
       - 'worker/player-intelligence-dashboard.ts'
       - 'tests/d1-player-intelligence-dashboard.test.mjs'
@@ -63,6 +65,7 @@ jobs:
         run: |
           npm run typecheck
           node --test tests/d1-player-intelligence-dashboard.test.mjs
+          node --test tests/d1-pilot-mlb-history.test.mjs
           node --test tests/d1-pilot-player-history-research.test.mjs
           node --test tests/d1-pilot.test.mjs tests/d1-observations.test.mjs tests/d1-gateway.test.mjs tests/d1-persistence-cert.test.mjs tests/d1-workspaces.test.mjs tests/d1-sports-snapshots.test.mjs tests/d1-sports-ingest.test.mjs tests/d1-verified-sports-coverage.test.mjs tests/d1-score-collector.test.mjs tests/d1-multi-sport-collector.test.mjs tests/d1-score-coverage.test.mjs
       - name: Gate D1 collection activation on stable credentials
@@ -393,3 +396,26 @@ jobs:
           curl -fsS --max-time 15 "$BASE/player-intelligence/app.js" -o /tmp/player-intelligence.js
           node --check /tmp/player-intelligence.js
           echo 'Authenticated verified NFL directory and dashboard shell certified; no production forecast authorization.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify hosted MLB history against persisted active snapshots
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="https://edgeforce-d1-pilot.tmbstartkleen.workers.dev"
+          URL="$BASE/api/operations/d1-pilot/mlb-history"
+          VERIFIED=0
+          for ATTEMPT in $(seq 1 12); do
+            PUB=$(curl -sS --max-time 15 -o /tmp/mlb-denied.json -w '%{http_code}' "$URL" || true)
+            AUTH=$(curl -sS --max-time 20 -H "Authorization: Bearer $D1_PILOT_CRON_SECRET" -o /tmp/mlb-summary.json -w '%{http_code}' "$URL" || true)
+            if [ "$PUB" = "401" ] && jq -e '.reason=="UNAUTHORIZED"' /tmp/mlb-denied.json >/dev/null 2>&1 &&
+               [ "$AUTH" = "200" ] && jq -e '.ok==true and .playerGameRows>0 and .uniquePlayers>0 and .previewCountsIncluded==false and .forecastAuthorized==false and .liveFeed==false' /tmp/mlb-summary.json >/dev/null 2>&1; then
+              VERIFIED=1
+              break
+            fi
+            echo "MLB certification: unauthorized $PUB, authenticated $AUTH"
+            sleep 5
+          done
+          test "$VERIFIED" = "1"
+          curl -fsS --max-time 15 "$BASE/player-intelligence" -o /tmp/multisport-player-intelligence.html
+          grep -q 'MLB historical' /tmp/multisport-player-intelligence.html
+          echo 'Authenticated MLB historical coverage and multisport dashboard certified; live forecast authorization remains false.' >> "$GITHUB_STEP_SUMMARY"

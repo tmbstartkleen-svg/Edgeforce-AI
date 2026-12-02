@@ -21,12 +21,32 @@ const js=String.raw`
 const $=id=>document.getElementById(id);
 const root='/api/operations/d1-pilot/';
 let token='',selected=null,sequence=0,controller=null;
+const sport=()=>$('sport').value;
+const directory=()=>sport()==='mlb'?'mlb-history':'player-directory';
 for(let q=1;q<=4;q++)for(let b=1;b<=3;b++){const o=document.createElement('option');o.value='q'+q+'_bin'+b;o.textContent='Q'+q+' · '+(15-(b-1)*5)+'–'+(15-b*5)+' min remaining';$('interval').append(o)}
+const nflMetrics=Array.from($('metric').options).map(o=>[o.value,o.textContent]);
+const nflIntervals=Array.from($('interval').options).map(o=>[o.value,o.textContent]);
+const mlbMetrics=[['b_h','Hits'],['b_hr','Home runs'],['b_total_bases','Total bases'],['b_pa','Plate appearances'],['b_ab','At bats'],['b_rbi','RBI'],['b_k','Batter strikeouts'],['b_w','Batter walks'],['b_d','Doubles'],['b_t','Triples'],['p_k','Pitcher strikeouts'],['p_h','Hits allowed'],['p_hr','Home runs allowed'],['p_bfp','Batters faced'],['p_w','Pitcher walks allowed'],['p_hbp','Hit batters']];
+function options(id,items){$(id).replaceChildren();for(const [value,label] of items){const o=document.createElement('option');o.value=value;o.textContent=label;$(id).append(o)}}
+function configureSport(){
+ const mlb=sport()==='mlb';
+ options('metric',mlb?mlbMetrics:nflMetrics);
+ options('interval',mlb?[['full_game','Full game'],...Array.from({length:9},(_,i)=>['inning_'+(i+1),'Inning '+(i+1)]),['extra','Extra innings']]:nflIntervals);
+ $('threshold').disabled=mlb;
+ $('threshold-label').classList.toggle('hide',mlb);
+ $('search').value='';
+ $('search').placeholder=mlb?'Retrosheet player ID or team code':'Search NFL players';
+ text('search-label',mlb?'Search Retrosheet ID prefix or last recorded team code':'Search recorded player name, team code or source ID');
+ text('game-label',mlb?'MLB games':'NFL games');
+ text('coverage-note',mlb?'Stored verified Retrosheet history through the 2025 season only. Name directory and current rosters are not available.':'Only stored verified NFL rows are counted. Historical backfill is incomplete.');
+}
 function text(id,v){$(id).textContent=v===null||v===undefined?'Unavailable':String(v)}
 function clearData(){selected=null;$('rows').replaceChildren();$('profile').classList.add('hide');for(const k of ['games','players','records','range'])text(k,'—');text('profile-title','Select a recorded player');text('research','');clearPattern();$('run').disabled=true}
 function clearPattern(){text('pattern-summary','');$('pattern-rows').replaceChildren();$('pattern-panel').classList.add('hide')}
 function showPattern(p){
  clearPattern();
+ text('checkpoint-label','Elapsed clock');
+ text('pattern-explanation','Cumulative values at each five-minute game-clock checkpoint, using the same reconciled sample at every interval. These are observed distributions, not forecast ranges.');
  if(!p||!Array.isArray(p.checkpoints))return;
  $('pattern-panel').classList.remove('hide');
  const f=v=>typeof v==='number'&&Number.isFinite(v)?v.toFixed(2):'—';
@@ -41,6 +61,19 @@ function showPattern(p){
   $('pattern-rows').append(tr)
  }
 }
+function showMlbPattern(d){
+ clearPattern();
+ $('pattern-panel').classList.remove('hide');
+ text('checkpoint-label','Inning');
+ text('pattern-explanation','Cumulative inning statistics from the same verified game cohort. Extra innings are reported separately. Zero increments do not establish participation.');
+ const f=v=>typeof v==='number'&&Number.isFinite(v)?v.toFixed(2):'—';
+ text('pattern-summary',d.matchedInningGames+' matched inning timelines / '+d.roleEligibleGames+' role-eligible recorded games. '+(d.inningsAvailable?'':'Inning warehouse not yet initialized. ')+'Paired full-game mean: '+f(d.pairedFullGame.mean)+' · Extra innings increment mean: '+f(d.extraInningsIncrement.mean));
+ for(const point of d.checkpoints){
+  const tr=document.createElement('tr'),s=point.cumulative;
+  for(const v of [point.inning,s.n,f(point.increment.mean),f(s.mean),f(s.p10),f(s.median),f(s.p90)]){const td=document.createElement('td');td.textContent=String(v);tr.append(td)}
+  $('pattern-rows').append(tr)
+ }
+}
 function start(){if(controller)controller.abort();controller=new AbortController();return {id:++sequence,signal:controller.signal}}
 function active(x){return x.id===sequence&&!x.signal.aborted}
 async function get(path,scope){
@@ -52,21 +85,25 @@ async function get(path,scope){
  return data;
 }
 function error(e,s){if(active(s))text('message',e instanceof Error?e.message:'Request failed')}
-$('connect').addEventListener('submit',async e=>{
- e.preventDefault();const scope=start();token=$('token').value.trim();$('token').value='';$('search-button').disabled=true;clearData();
+async function loadSummary(){
+ const scope=start();$('search-button').disabled=true;clearData();
  if(token.length<32){token='';text('message','Enter a valid pilot operator token.');return}
  text('message','Reading verified stored records…');
- try{const d=await get('player-directory?mode=summary',scope);if(!active(scope))return;
+ try{const d=await get(directory()+'?mode=summary',scope);if(!active(scope))return;
  text('games',d.verifiedGamesWithPlayerRows.toLocaleString());text('players',d.uniquePlayers.toLocaleString());text('records',d.playerGameRows.toLocaleString());text('range',d.oldest&&d.newest?d.oldest+' to '+d.newest:'No recorded games');
- $('search-button').disabled=false;text('message','Connected to verified NFL history. Backfill is incomplete.');
- }catch(e){error(e,scope);if(active(scope)){token='';$('search-button').disabled=true}}
+ $('search-button').disabled=false;text('message',sport()==='mlb'?'Connected to verified historical MLB records. Incomplete backfill; no current-season feed.':'Connected to verified NFL history. Backfill is incomplete.');
+ }catch(e){error(e,scope);if(active(scope)&&['UNAUTHORIZED','AUTH_NOT_CONFIGURED'].includes(e.message))token=''}
+}
+$('connect').addEventListener('submit',async e=>{
+ e.preventDefault();token=$('token').value.trim();$('token').value='';await loadSummary()
 });
+$('sport').addEventListener('change',()=>{start();configureSport();clearData();$('search-button').disabled=true;if(token)loadSummary();else text('message','Connect to load actual records.')});
 $('disconnect').addEventListener('click',()=>{start();token='';$('token').value='';$('search').value='';$('search-button').disabled=true;clearData();text('message','Disconnected. Token cleared from this tab.')});
 $('lookup').addEventListener('submit',async e=>{
  e.preventDefault();const scope=start();const q=$('search').value.trim();selected=null;$('rows').replaceChildren();$('profile').classList.add('hide');clearPattern();$('run').disabled=true;
  text('message','Searching verified player directory…');
- try{const d=await get('player-directory?mode=search&q='+encodeURIComponent(q),scope);if(!active(scope))return;
- for(const p of d.players){const tr=document.createElement('tr');const cell=document.createElement('td');const b=document.createElement('button');b.type='button';b.textContent=p.name;b.addEventListener('click',()=>{start();selected=p;clearPattern();$('profile').classList.remove('hide');text('profile-title',p.name);text('profile-meta',[p.lastRecordedTeam,p.lastRecordedPosition,p.recordedGames+' recorded games','Last recorded '+p.latestGame].filter(Boolean).join(' · '));text('research','Choose a statistic and run the historical review.');$('run').disabled=false;text('message','Player selected. Last recorded team is not a verified current roster.');});cell.append(b);tr.append(cell);
+ try{const d=await get(directory()+'?mode=search&q='+encodeURIComponent(q),scope);if(!active(scope))return;
+ for(const p of d.players){const tr=document.createElement('tr');const cell=document.createElement('td');const b=document.createElement('button');b.type='button';b.textContent=p.name||p.id;b.addEventListener('click',()=>{start();selected=p;clearPattern();$('profile').classList.remove('hide');text('profile-title',p.name||p.id);text('profile-meta',[p.lastRecordedTeam,p.lastRecordedPosition,p.recordedGames+' recorded games','Last recorded '+p.latestGame].filter(Boolean).join(' · '));text('research','Choose a statistic and run the historical review.');$('run').disabled=false;text('message','Player selected. Last recorded team is not a verified current roster.');});cell.append(b);tr.append(cell);
  for(const v of [p.lastRecordedTeam,p.lastRecordedPosition,p.recordedGames,p.latestGame]){const td=document.createElement('td');td.textContent=v??'Unavailable';tr.append(td)}$('rows').append(tr)}
  text('message',d.players.length?d.players.length+' matching recorded players'+(d.mayHaveMore?' (refine search for more).':'.'):'No matching stored players.');
  }catch(e){error(e,scope)}
@@ -74,10 +111,16 @@ $('lookup').addEventListener('submit',async e=>{
 $('profile').addEventListener('submit',async e=>{
  e.preventDefault();if(!selected)return;const scope=start();clearPattern();text('research','Loading recorded history…');
  const q=new URLSearchParams({player_id:selected.id,metric:$('metric').value,interval:$('interval').value,window:$('window').value,retention_days:$('retention').value,pattern:'1'});
- if($('threshold').value.trim())q.set('line',$('threshold').value.trim());
- try{const d=await get('player-history-research?'+q,scope);if(!active(scope))return;
+ if(sport()==='nfl'&&$('threshold').value.trim())q.set('line',$('threshold').value.trim());
+ if(sport()==='mlb')q.set('mode','history');
+ try{const d=await get((sport()==='mlb'?'mlb-history':'player-history-research')+'?'+q,scope);if(!active(scope))return;
  const f=v=>typeof v==='number'&&Number.isFinite(v)?v.toFixed(2):'Unavailable';
  const pct=v=>typeof v==='number'&&Number.isFinite(v)?(100*v).toFixed(1)+'%':'Unavailable';
+ if(sport()==='mlb'){
+ const s=d.distribution;
+ text('research',['Recorded metric samples: '+d.observedGames+' / '+d.roleEligibleGames+' role-eligible games · Coverage: '+pct(d.coverage),'Recorded games: '+d.recordedGames+' · Excluded non-role games: '+d.roleExcludedGames,'Mean: '+f(s.mean)+' · Median: '+f(s.median)+' · Observed range: '+f(s.min)+' to '+f(s.max),d.roleBasis.replace(/_/g,' ').toLowerCase(),d.warning,d.source].join('\n'));
+ showMlbPattern(d);text('message','Historical MLB review complete. No live forecast authorized.');return;
+ }
  const counts=d.exactHistoricalCounts;
  const sim=d.simulation;
  text('research',[
@@ -92,16 +135,18 @@ $('profile').addEventListener('submit',async e=>{
  text('message','Historical review complete. No live forecast authorized.');
  }catch(e){error(e,scope);if(active(scope))text('research','Unavailable. No fallback statistics are substituted.')}
 });
+for(const id of ['metric','interval','window','retention','threshold'])$(id).addEventListener('change',()=>{if(!selected)return;start();clearPattern();text('research','Review history to apply the updated selection.')});
+configureSport();
 `;
 const html=String.raw`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>EdgeForce | Player Intelligence</title><link rel="stylesheet" href="/player-intelligence/style.css"></head><body><main>
-<header><div><div class="eyebrow">EdgeForce / Historical intelligence</div><h1>Player Intelligence</h1><div class="muted">Verified NFL warehouse · Operator research</div></div><span class="chip">No live forecast authorization</span></header>
-<section class="panel"><h2>Connect to stored history</h2><p class="muted">Use your existing pilot operator token. It stays in this tab's memory and is sent only to this same-origin, authenticated read endpoint. No token is stored in browser storage.</p><form id="connect" class="controls"><label>Operator token<input id="token" type="password" autocomplete="off" required minlength="32"></label><button type="submit">Connect</button><button id="disconnect" type="button">Disconnect</button></form><p id="message" role="status" aria-live="polite">Connect to load actual records.</p></section>
-<section class="panel"><h2>Verified stored coverage</h2><div class="grid"><div class="stat">NFL games<strong id="games">—</strong></div><div class="stat">Players<strong id="players">—</strong></div><div class="stat">Player-game records<strong id="records">—</strong></div><div class="stat">Recorded dates<p id="range">—</p></div></div><p class="muted">Only stored verified NFL rows are counted. Historical backfill is incomplete. NBA and MLB source previews are not included.</p></section>
-<section class="panel"><h2>Player directory</h2><form class="controls" id="lookup"><label>Search recorded player name, team code or source ID<input id="search" minlength="2" maxlength="64" required placeholder="Search NFL players"></label><button id="search-button" type="submit" disabled>Search</button></form><div class="scroll"><table><thead><tr><th>Player</th><th>Last recorded team</th><th>Position</th><th>Recorded games</th><th>Latest game</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+<header><div><div class="eyebrow">EdgeForce / Historical intelligence</div><h1>Player Intelligence</h1><div class="muted">Verified NFL &amp; MLB warehouse · Operator research</div></div><span class="chip">No live forecast authorization</span></header>
+<section class="panel"><h2>Connect to stored history</h2><p class="muted">Use your existing pilot operator token. It stays in this tab's memory and is sent only to this same-origin, authenticated read endpoint. No token is stored in browser storage.</p><form id="connect" class="controls"><label>Sport<select id="sport"><option value="nfl">NFL</option><option value="mlb">MLB historical</option></select></label><label>Operator token<input id="token" type="password" autocomplete="off" required minlength="32"></label><button type="submit">Connect</button><button id="disconnect" type="button">Disconnect</button></form><p id="message" role="status" aria-live="polite">Connect to load actual records.</p></section>
+<section class="panel"><h2>Verified stored coverage</h2><div class="grid"><div class="stat"><span id="game-label">NFL games</span><strong id="games">—</strong></div><div class="stat">Players<strong id="players">—</strong></div><div class="stat">Player-game records<strong id="records">—</strong></div><div class="stat">Recorded dates<p id="range">—</p></div></div><p id="coverage-note" class="muted">Only stored verified NFL rows are counted. Historical backfill is incomplete.</p></section>
+<section class="panel"><h2>Player directory</h2><form class="controls" id="lookup"><label><span id="search-label">Search recorded player name, team code or source ID</span><input id="search" minlength="2" maxlength="64" required placeholder="Search NFL players"></label><button id="search-button" type="submit" disabled>Search</button></form><div class="scroll"><table><thead><tr><th>Player</th><th>Last recorded team</th><th>Position</th><th>Recorded games</th><th>Latest game</th></tr></thead><tbody id="rows"></tbody></table></div></section>
 <form class="panel hide" id="profile"><h2 id="profile-title">Select a recorded player</h2><p id="profile-meta" class="muted"></p><div class="controls"><label>Statistic<select id="metric"><option value="passing_yards">Passing yards</option><option value="rushing_yards">Rushing yards</option><option value="receiving_yards">Receiving yards</option><option value="receptions">Receptions</option><option value="passing_tds">Passing touchdowns</option><option value="rushing_tds">Rushing touchdowns</option><option value="receiving_tds">Receiving touchdowns</option></select></label>
 <label>Game interval<select id="interval"><option value="full_game">Full game</option><option value="q1">First quarter</option><option value="q2">Second quarter</option><option value="q3">Third quarter</option><option value="q4">Fourth quarter</option><option value="first_half">First half</option><option value="second_half">Second half</option><option value="regulation">Regulation</option><option value="overtime">Overtime</option></select></label>
-<label>Recent games<select id="window"><option>5</option><option>10</option><option selected>20</option><option>50</option></select></label><label>Lookback days<select id="retention"><option>365</option><option selected>730</option></select></label><label>Optional research threshold<input id="threshold" type="number" step="0.0001"></label><button id="run" type="submit" disabled>Review history</button></div><p id="research" role="status" aria-live="polite"></p><section id="pattern-panel" class="hide"><h2>Historical performance checkpoints</h2><p class="muted">Cumulative values at each five-minute game-clock checkpoint, using the same reconciled sample at every interval. These are observed distributions, not forecast ranges.</p><p id="pattern-summary" role="status" aria-live="polite"></p><div class="scroll"><table><thead><tr><th>Elapsed clock</th><th>Games</th><th>Interval mean</th><th>Cumulative mean</th><th>10th percentile</th><th>Median</th><th>90th percentile</th></tr></thead><tbody id="pattern-rows"></tbody></table></div></section></form>
-<footer class="muted">NFL data: nflverse / nflfastR; schedule data maintained by Lee Sharpe / nfldata. Normalized by EdgeForce. <a href="https://creativecommons.org/licenses/by/4.0/" rel="noreferrer">CC BY 4.0</a>. This is descriptive historical research, not a current roster, injury report, or calibrated predictive model.</footer></main><script src="/player-intelligence/app.js" defer></script></body></html>`;
+<label>Recent games<select id="window"><option>5</option><option>10</option><option selected>20</option><option>50</option></select></label><label>Lookback days<select id="retention"><option>365</option><option selected>730</option></select></label><label id="threshold-label">Optional research threshold<input id="threshold" type="number" step="0.0001"></label><button id="run" type="submit" disabled>Review history</button></div><p id="research" role="status" aria-live="polite"></p><section id="pattern-panel" class="hide"><h2>Historical performance checkpoints</h2><p id="pattern-explanation" class="muted"></p><p id="pattern-summary" role="status" aria-live="polite"></p><div class="scroll"><table><thead><tr><th id="checkpoint-label">Elapsed clock</th><th>Games</th><th>Interval mean</th><th>Cumulative mean</th><th>10th percentile</th><th>Median</th><th>90th percentile</th></tr></thead><tbody id="pattern-rows"></tbody></table></div></section></form>
+<footer class="muted">NFL data: nflverse / nflfastR; schedule data maintained by Lee Sharpe / nfldata. Normalized by EdgeForce. <a href="https://creativecommons.org/licenses/by/4.0/" rel="noreferrer">CC BY 4.0</a>. This is descriptive historical research, not a current roster, injury report, or calibrated predictive model.<p>MLB: The information used here was obtained free of charge from and is copyrighted by Retrosheet. Interested parties may contact Retrosheet at 20 Sunset Rd., Newark, DE 19711. <a href="https://www.retrosheet.org/" rel="noreferrer">Retrosheet</a>.</p></footer></main><script src="/player-intelligence/app.js" defer></script></body></html>`;
 export function playerIntelligenceAsset(request:Request):Response{
  const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"};
  if(request.method!=='GET')return new Response(null,{status:405,headers:{...headers,Allow:'GET'}});
