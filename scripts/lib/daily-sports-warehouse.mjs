@@ -33,6 +33,29 @@ export function capacity(fileBytes,accountBytes){
  const fraction=Math.max(fileBytes/500_000_000,accountBytes/5_000_000_000);
  return {fileBytes,accountBytes,fraction,status:fraction>=0.8?'STOP':fraction>=0.7?'WARN':'OK'};
 }
+export async function accountCapacity(fetchPage){
+ let total=0,pilot=null,expectedTotal=null,pageSize=null;
+ const seen=new Set();
+ for(let page=1;page<=20;page++){
+  const data=await fetchPage(page),rows=data?.result,info=data?.result_info;
+  if(!Array.isArray(rows)||!info||!['page','count','per_page','total_count'].every(k=>Number.isSafeInteger(info[k]))||info.page!==page||info.count!==rows.length||info.per_page<1||info.per_page>100||info.total_count<0)throw Error('CAPACITY_PAGINATION_UNVERIFIED');
+  const pages=Math.max(1,Math.ceil(info.total_count/info.per_page));
+  if(pages>20||page>pages||rows.length!==Math.min(info.per_page,Math.max(0,info.total_count-(page-1)*info.per_page)))throw Error('CAPACITY_PAGINATION_UNVERIFIED');
+  if('total_pages' in info&&info.total_pages!==pages)throw Error('CAPACITY_PAGINATION_UNVERIFIED');
+  if(expectedTotal!==null&&(expectedTotal!==info.total_count||pageSize!==info.per_page))throw Error('CAPACITY_PAGINATION_UNVERIFIED');
+  expectedTotal=info.total_count;pageSize=info.per_page;
+  for(const db of rows){
+   if(typeof db?.uuid!=='string'||!db.uuid||seen.has(db.uuid)||!Number.isSafeInteger(db.file_size)||db.file_size<0)throw Error('CAPACITY_LIST_UNVERIFIED');
+   seen.add(db.uuid);total+=db.file_size;
+   if(!Number.isSafeInteger(total))throw Error('CAPACITY_SIZE_UNVERIFIED');
+   if(db.uuid===PILOT_DB)pilot=db.file_size;
+  }
+  if(page===pages)break;
+ }
+ if(seen.size!==expectedTotal)throw Error('CAPACITY_PAGINATION_UNVERIFIED');
+ if(pilot===null)throw Error('PILOT_DATABASE_NOT_FOUND');
+ return {...capacity(pilot,total),databaseCount:seen.size};
+}
 export function scoreboardUrl(feed,day){
  if(!validDate(day))throw Error('INVALID_DATE');
  const u=new URL(BASE+feed.path+'/scoreboard');
