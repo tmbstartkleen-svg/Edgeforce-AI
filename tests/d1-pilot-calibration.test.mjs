@@ -70,3 +70,29 @@ test('dashboard is data-free without authentication and script parses',async()=>
  assert.match(js,/get\('calibration'/);
  assert.doesNotMatch(fs.readFileSync('worker/index.ts','utf8'),/d1PilotCalibration/);
 });
+
+const cricketTargets={
+ runs_full:['batting','batter_runs',null,19.5],fours_full:['batting','boundary_fours',null,1.5],sixes_full:['batting','boundary_sixes',null,.5],wickets_full:['bowling','bowler_wickets',null,.5],
+ runs_powerplay:['batting','batter_runs','overs_1_6',9.5],runs_middle:['batting','batter_runs','overs_7_15',9.5],runs_death:['batting','batter_runs','overs_16_20',9.5],
+ wickets_powerplay:['bowling','bowler_wickets','overs_1_6',.5],wickets_middle:['bowling','bowler_wickets','overs_7_15',.5],wickets_death:['bowling','bowler_wickets','overs_16_20',.5]};
+function cricketFixture(){
+ const group=n=>({evaluations:n,games:n,players:n,recorded:2*n,role_eligible:n,observed:n,coverage:1,status:'INSUFFICIENT_RESEARCH_SAMPLE',models:Object.fromEntries(['personal','smoothed','population','population_shrunk','neutral'].map(k=>[k,{brier:.2,ece:.1,mean_probability:.4,observed_rate:.5,log_loss:.7}]))});
+ return {...fixture('cricket'),evaluation_version:'cricket-walk-forward-v1',role_conditioned:true,source_games:2,source_player_rows:4,sources:{IPL:{games:1,rows:2,sha256:'b'.repeat(64)},MLC:{games:1,rows:2,sha256:'c'.repeat(64)}},metrics:Object.fromEntries(Object.entries(cricketTargets).map(([key,[role,metric,phase,threshold]])=>[key,{...group(2),role,metric,phase,threshold,by_league:{IPL:group(1),MLC:group(1)}}]))};
+}
+test('cricket cohort receipt is separate and missing or corrupt evidence fails closed',async()=>{
+ const {db,env}=setup();schema(db);
+ insert(db,fixture('nfl'));insert(db,fixture('mlb'));
+ let d=await (await d1PilotCalibration(req(),env)).json();
+ assert.equal(d.reports.cricket.status,'NO_PUBLISHED_EVIDENCE');
+ insert(db,cricketFixture());d=await (await d1PilotCalibration(req(),env)).json();
+ assert.equal(d.reports.cricket.status,'VERIFIED_AGGREGATE_RECEIPT');
+ assert.equal(d.reports.cricket.receipt.metrics.runs_full.by_league.IPL.evaluations,1);
+ assert.equal(d.reports.nfl.status,'VERIFIED_AGGREGATE_RECEIPT');
+ const bad=cricketFixture();bad.finished_at='2026-12-02T13:00:00+00:00';bad.metrics.runs_full.by_league.IPL.recorded=3;insert(db,bad);
+ d=await (await d1PilotCalibration(req(),env)).json();
+ assert.equal(d.reports.cricket.status,'INVALID_LATEST_RECEIPT');assert.equal(d.reports.cricket.receipt,null);db.close();
+});
+test('cricket cohort selector and matched baseline skill are shown',async()=>{
+ const h=await playerIntelligenceAsset(new Request('https://example.invalid/player-intelligence')).text();
+ assert.match(h,/id="calibration-cricket-cohort"/);assert.match(h,/Blended Brier skill/);assert.match(h,/Historical source health/);
+});

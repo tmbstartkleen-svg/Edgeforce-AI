@@ -3,16 +3,19 @@ on:
   pull_request:
     paths:
       - 'scripts/cricket_historical_calibration.py'
+      - 'scripts/calibration_receipt.py'
       - 'scripts/cricsheet_warehouse.py'
       - 'scripts/cricsheet_t20_preview.py'
       - 'scripts/nfl_historical_calibration.py'
       - 'scripts/nflverse_warehouse.py'
       - 'tests/test_cricket_historical_calibration.py'
+      - 'tests/test_calibration_receipt.py'
       - '.github/workflows/cricket-historical-calibration.yml'
   push:
     branches: [main]
     paths:
       - 'scripts/cricket_historical_calibration.py'
+      - 'scripts/calibration_receipt.py'
       - '.github/workflows/cricket-historical-calibration.yml'
   workflow_dispatch:
 permissions:
@@ -28,6 +31,7 @@ jobs:
           python-version: '3.12'
       - run: python -m unittest discover -s tests -p 'test_cricsheet*.py' -v
       - run: python -m unittest discover -s tests -p test_cricket_historical_calibration.py -v
+      - run: python -m unittest discover -s tests -p test_calibration_receipt.py -v
       - name: Replay actual source archives without credentials
         run: python scripts/cricket_historical_calibration.py
       - name: Validate actual replay accounting and report sample quality
@@ -51,6 +55,15 @@ jobs:
               print(f"| {key} | {m['evaluated_player_games']} | {m['models']['population']['brier']} | {m['models']['empirical']['brier']} | {m['models']['population_shrunk']['brier']} | {m['status']} |")
           print("Role/phase-conditioned retrospective research only; no production authorization.")
           PY
+      - name: Verify compact receipt against actual replay
+        run: |
+          PYTHONPATH=scripts python - <<'PY'
+          import json,os
+          import calibration_receipt as c
+          r=c.normalize("cricket",json.load(open("cricket-historical-calibration.json")),os.environ["GITHUB_RUN_ID"],os.environ["GITHUB_SHA"])
+          assert len(c.w.stable(r).encode())<=c.MAX_BYTES
+          print("Actual cricket receipt verified; no database writes.")
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -58,3 +71,24 @@ jobs:
           path: cricket-historical-calibration.json
           if-no-files-found: warn
           retention-days: 30
+
+  publish:
+    needs: evaluate
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    concurrency:
+      group: edgeforce-isolated-daily-warehouse
+      cancel-in-progress: false
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: cricket-historical-calibration-evidence
+      - run: python scripts/calibration_receipt.py cricket

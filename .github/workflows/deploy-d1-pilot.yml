@@ -445,7 +445,7 @@ jobs:
           AUTH=$(curl -sS --max-time 20 -H "Authorization: Bearer $D1_PILOT_CRON_SECRET" -o /tmp/calibration-reports.json -w '%{http_code}' "$URL")
           test "$DENIED" = "401"
           test "$AUTH" = "200"
-          jq -e '.ok==true and .forecastAuthorized==false and .pointInTimeCertified==false and ([.reports.nfl.status,.reports.mlb.status]|all(.=="VERIFIED_AGGREGATE_RECEIPT" or .=="NO_PUBLISHED_EVIDENCE"))' /tmp/calibration-reports.json >/dev/null
+          jq -e '.ok==true and .forecastAuthorized==false and .pointInTimeCertified==false and ([.reports.nfl.status,.reports.mlb.status,.reports.cricket.status]|all(.=="VERIFIED_AGGREGATE_RECEIPT" or .=="NO_PUBLISHED_EVIDENCE"))' /tmp/calibration-reports.json >/dev/null
           curl -fsS --max-time 15 "$BASE/player-intelligence" -o /tmp/calibration-dashboard.html
           grep -q 'Historical calibration evidence' /tmp/calibration-dashboard.html
           echo 'Calibration route authenticated. Stored report availability is certified separately by its publishing workflows.' >> "$GITHUB_STEP_SUMMARY"
