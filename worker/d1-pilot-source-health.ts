@@ -20,7 +20,7 @@ function attempt(v:unknown){
  const fields=['run_status','run_conclusion','job_status','job_conclusion'];
  for(const k of fields)if(v[k]!==null&&(typeof v[k]!=='string'||!/^[a-z_]{1,30}$/.test(v[k] as string)))throw Error('ATTEMPT_STATE');
  if(v.job_completed_at!==null&&!stamp(v.job_completed_at))throw Error('ATTEMPT_TIME');
- return {runId:v.run_id,event:v.event,createdAt:v.created_at,runStatus:v.run_status,runConclusion:v.run_conclusion,jobStatus:v.job_status,jobConclusion:v.job_conclusion,jobCompletedAt:v.job_completed_at};
+ return {runId:v.run_id,event:v.event,createdAt:v.created_at,runStatus:v.run_status,runConclusion:v.run_conclusion,jobStatus:v.job_status,jobConclusion:v.job_conclusion,jobCompletedAt:v.job_completed_at,evidenceKind:v.evidence_kind==='NFL_RELEASE_TIMELINE_CATCHUP'?'NFL_RELEASE_TIMELINE_CATCHUP':'WORKFLOW_JOB'};
 }
 async function validate(row:Row){
  if(typeof row.payload!=='string'||new TextEncoder().encode(row.payload).length>64000||typeof row.receipt_sha!=='string'||!/^[a-f0-9]{64}$/.test(row.receipt_sha)||await digest(row.payload)!==row.receipt_sha)throw Error('CHECKSUM');
