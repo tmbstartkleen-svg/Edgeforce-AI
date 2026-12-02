@@ -30,7 +30,7 @@ export function playerStatements(event,feed,players,url,observedAt){
   stmt("INSERT INTO athletes(id,sport,league,full_name,metadata) SELECT json_extract(value,'$.athleteId'),?,?,json_extract(value,'$.name'),'{}' FROM json_each(?) WHERE 1 ON CONFLICT(id) DO NOTHING",sport,event.league,payload),
   stmt("INSERT INTO player_game_stats(athlete_id,event_id,stat_date,stats,source) SELECT json_extract(value,'$.athleteId'),?,?,json_extract(value,'$.stats'),? FROM json_each(?) WHERE 1 ON CONFLICT(athlete_id,event_id) DO UPDATE SET stat_date=excluded.stat_date,stats=excluded.stats WHERE player_game_stats.source=excluded.source AND (player_game_stats.stats<>excluded.stats OR player_game_stats.stat_date<>excluded.stat_date)",event.eventId,event.gameDate,feed.statSource,payload),
   stmt("INSERT INTO warehouse_player_evidence(event_id,athlete_id,team_id,source_id,source_url,observed_at) SELECT ?,json_extract(value,'$.athleteId'),json_extract(value,'$.teamId'),?,?,? FROM json_each(?) WHERE 1 ON CONFLICT(event_id,athlete_id) DO UPDATE SET team_id=excluded.team_id,source_url=excluded.source_url,observed_at=excluded.observed_at WHERE excluded.observed_at>=warehouse_player_evidence.observed_at AND warehouse_player_evidence.source_id=excluded.source_id AND warehouse_player_evidence.team_id<>excluded.team_id",event.eventId,feed.statSource,url,observedAt,payload),
-  stmt("UPDATE warehouse_game_evidence SET stats_state='COMPLETE',stats_attempted_at=?,player_count=? WHERE event_id=? AND completed=1 AND (stats_attempted_at IS NULL OR stats_attempted_at<=?)",observedAt,players.length,event.eventId,observedAt)
+  stmt("UPDATE warehouse_game_evidence SET stats_state='VERIFYING',stats_attempted_at=?,player_count=? WHERE event_id=? AND completed=1 AND (stats_attempted_at IS NULL OR stats_attempted_at<=?)",observedAt,players.length,event.eventId,observedAt)
  ];
 }
 export function pendingStatement(league,cutoff,limit=20){
@@ -38,7 +38,23 @@ export function pendingStatement(league,cutoff,limit=20){
  return stmt("SELECT g.event_id AS eventId,g.source_event_id AS sourceEventId,g.game_date AS gameDate,g.league,e.home_team_id AS homeId,e.away_team_id AS awayId FROM warehouse_game_evidence g JOIN events e ON e.id=g.event_id WHERE g.league=? AND g.completed=1 AND g.game_date>=? AND g.stats_state<>'COMPLETE' ORDER BY g.stats_attempted_at IS NOT NULL,g.stats_attempted_at,g.game_date DESC,g.event_id LIMIT ?",league,cutoff,limit);
 }
 export function readbackStatement(eventId,source){
- return stmt("SELECT COUNT(*) AS count FROM player_game_stats p JOIN warehouse_player_evidence v ON v.event_id=p.event_id AND v.athlete_id=p.athlete_id WHERE p.event_id=? AND p.source=? AND v.source_id=p.source",eventId,source);
+ return stmt("SELECT p.athlete_id AS athleteId,p.stats,v.team_id AS teamId,p.stat_date AS gameDate FROM player_game_stats p JOIN warehouse_player_evidence v ON v.event_id=p.event_id AND v.athlete_id=p.athlete_id WHERE p.event_id=? AND p.source=? AND v.source_id=p.source ORDER BY p.athlete_id",eventId,source);
+}
+export function verifiedPlayers(rows,players,gameDate){
+ if(!Array.isArray(rows)||rows.length!==players.length)return false;
+ const expected=new Map(players.map(p=>[p.athleteId,p]));
+ const seen=new Set();
+ for(const row of rows){
+  const p=expected.get(row.athleteId);
+  if(!p||seen.has(row.athleteId)||row.teamId!==p.teamId||row.gameDate!==gameDate)return false;
+  seen.add(row.athleteId);
+  let actual;try{actual=JSON.parse(row.stats)}catch{return false;}
+  if(!actual||Object.keys(actual).length!==Object.keys(p.stats).length||Object.entries(p.stats).some(([k,v])=>actual[k]!==v))return false;
+ }
+ return true;
+}
+export function completeStatement(eventId,at,playerCount){
+ return stmt("UPDATE warehouse_game_evidence SET stats_state='COMPLETE' WHERE event_id=? AND stats_state='VERIFYING' AND stats_attempted_at=? AND player_count=?",eventId,at,playerCount);
 }
 export function stateStatement(eventId,state,at){
  if(!['PARTIAL','UNSUPPORTED_BOXSCORE','NO_PLAYER_STATS','FINAL_UNVERIFIED','IDENTITY_UNVERIFIED','FAILED','READBACK_MISMATCH'].includes(state))throw Error('INVALID_STATS_STATE');
