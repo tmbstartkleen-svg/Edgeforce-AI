@@ -6,7 +6,8 @@ export const SCHEMA=[
  "CREATE TABLE IF NOT EXISTS warehouse_player_evidence (event_id TEXT NOT NULL, athlete_id TEXT NOT NULL, team_id TEXT NOT NULL, source_id TEXT NOT NULL, source_url TEXT NOT NULL, observed_at TEXT NOT NULL, PRIMARY KEY(event_id,athlete_id))",
  "CREATE INDEX IF NOT EXISTS warehouse_player_athlete_idx ON warehouse_player_evidence(athlete_id,event_id)",
  "CREATE INDEX IF NOT EXISTS warehouse_player_game_date_idx ON player_game_stats(stat_date,athlete_id)",
- "CREATE TABLE IF NOT EXISTS warehouse_day_receipts (run_id TEXT NOT NULL, league TEXT NOT NULL, game_date TEXT NOT NULL, observed_at TEXT NOT NULL, status TEXT NOT NULL, discovered INTEGER NOT NULL, persisted INTEGER NOT NULL, rejected INTEGER NOT NULL, PRIMARY KEY(run_id,league,game_date))"
+ "CREATE TABLE IF NOT EXISTS warehouse_day_receipts (run_id TEXT NOT NULL, league TEXT NOT NULL, game_date TEXT NOT NULL, observed_at TEXT NOT NULL, status TEXT NOT NULL, discovered INTEGER NOT NULL, persisted INTEGER NOT NULL, rejected INTEGER NOT NULL, PRIMARY KEY(run_id,league,game_date))",
+ "CREATE INDEX IF NOT EXISTS warehouse_day_history_idx ON warehouse_day_receipts(league,game_date,status,observed_at)"
 ];
 const stmt=(sql,...params)=>({sql,params:params.map(x=>x===null?null:String(x))});
 const j=JSON.stringify;
