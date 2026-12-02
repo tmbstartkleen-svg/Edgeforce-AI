@@ -182,7 +182,7 @@ class D1:
         if data.get("success") is not True:
             raise ValueError("D1_API_FAILURE")
         return data
-    def capacity(self):
+    def capacity(self, *, enforce_guardrail=True):
         total=0;pilot=None;seen=set();expected_total=None;page_size=None
         for page in range(1,21):
             r=self.request(f"/d1/database?per_page=100&page={page}")
@@ -213,7 +213,7 @@ class D1:
                 break
         if expected_total is None or len(seen)!=expected_total:
             raise ValueError("CAPACITY_PAGINATION_UNVERIFIED")
-        if pilot is None or pilot>=400_000_000 or total>=4_000_000_000:
+        if pilot is None or (enforce_guardrail and (pilot>=400_000_000 or total>=4_000_000_000)):
             raise ValueError("CAPACITY_GUARDRAIL")
         return {"pilot_bytes":pilot,"account_bytes":total}
     def sql(self,batch,estimate=0):
