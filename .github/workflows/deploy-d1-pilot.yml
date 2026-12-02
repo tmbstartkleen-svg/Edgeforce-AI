@@ -5,6 +5,9 @@ on:
     branches: [main]
     paths:
       - 'worker/d1-standalone.ts'
+      - 'worker/d1-pilot-player-directory.ts'
+      - 'worker/player-intelligence-dashboard.ts'
+      - 'tests/d1-player-intelligence-dashboard.test.mjs'
       - 'worker/d1-pilot-player-history-research.ts'
       - 'src/lib/playerPropMonteResearch.ts'
       - 'src/lib/playerPropResearch.ts'
@@ -59,6 +62,7 @@ jobs:
       - name: Typecheck and validate D1 pilot
         run: |
           npm run typecheck
+          node --test tests/d1-player-intelligence-dashboard.test.mjs
           node --test tests/d1-pilot-player-history-research.test.mjs
           node --test tests/d1-pilot.test.mjs tests/d1-observations.test.mjs tests/d1-gateway.test.mjs tests/d1-persistence-cert.test.mjs tests/d1-workspaces.test.mjs tests/d1-sports-snapshots.test.mjs tests/d1-sports-ingest.test.mjs tests/d1-verified-sports-coverage.test.mjs tests/d1-score-collector.test.mjs tests/d1-multi-sport-collector.test.mjs tests/d1-score-coverage.test.mjs
       - name: Gate D1 collection activation on stable credentials
@@ -365,3 +369,27 @@ jobs:
           test "$CODE" = "200"
           jq -e '.ok==true and .observedGames>0 and .modelAuthorized==false and .forecastAuthorized==false and .simulation==null' /tmp/player-history.json >/dev/null
           echo 'Verified stored NFL player history read; live forecast authorization remains false.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Certify hosted player intelligence shell and verified directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="https://edgeforce-d1-pilot.tmbstartkleen.workers.dev"
+          CERTIFIED=0
+          for ATTEMPT in $(seq 1 12); do
+            PAGE=$(curl -sS --max-time 15 -o /tmp/player-intelligence.html -w '%{http_code}' "$BASE/player-intelligence" || true)
+            DENIED=$(curl -sS --max-time 15 -o /tmp/player-directory-denied.json -w '%{http_code}' "$BASE/api/operations/d1-pilot/player-directory" || true)
+            DATA=$(curl -sS --max-time 20 -H "Authorization: Bearer $D1_PILOT_CRON_SECRET" -o /tmp/player-directory-summary.json -w '%{http_code}' "$BASE/api/operations/d1-pilot/player-directory" || true)
+            if [ "$PAGE" = "200" ] && grep -q 'Verified stored coverage' /tmp/player-intelligence.html &&
+               [ "$DENIED" = "401" ] && jq -e '.reason=="UNAUTHORIZED"' /tmp/player-directory-denied.json >/dev/null 2>&1 &&
+               [ "$DATA" = "200" ] && jq -e '.ok==true and .playerGameRows>0 and .uniquePlayers>0 and .previewCountsIncluded==false and .forecastAuthorized==false' /tmp/player-directory-summary.json >/dev/null 2>&1; then
+              CERTIFIED=1
+              break
+            fi
+            echo "Player intelligence certification: page $PAGE, denied $DENIED, directory $DATA"
+            sleep 5
+          done
+          test "$CERTIFIED" = "1"
+          curl -fsS --max-time 15 "$BASE/player-intelligence/app.js" -o /tmp/player-intelligence.js
+          node --check /tmp/player-intelligence.js
+          echo 'Authenticated verified NFL directory and dashboard shell certified; no production forecast authorization.' >> "$GITHUB_STEP_SUMMARY"
