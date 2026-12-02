@@ -67,7 +67,7 @@ async function loadHealth(){
   for(const [key,label] of Object.entries(names)){
    const w=r.workflows[key],l=r.lanes[key],tr=document.createElement('tr');
    const age=w.lastSuccessAgeHours===null?'—':w.lastSuccessAgeHours.toFixed(1)+' h'+(w.successStale?' · stale':'');
-   for(const v of [label,w.status.replace(/_/g,' ').toLowerCase(),display(w.latest?.runId),age,display(l?.games),display(l?.declaredRows),display(l?.newestGame),l?.gameAgeDays===null||l?.gameAgeDays===undefined?'—':l.gameAgeDays+' d',l?.status?.replace(/_/g,' ').toLowerCase()??'Not applicable']){
+   for(const v of [label,w.status.replace(/_/g,' ').toLowerCase()+(w.latest?.evidenceKind==='NFL_RELEASE_TIMELINE_CATCHUP'?' · release catch-up':''),display(w.latest?.runId),age,display(l?.games),display(l?.declaredRows),display(l?.newestGame),l?.gameAgeDays===null||l?.gameAgeDays===undefined?'—':l.gameAgeDays+' d',l?.status?.replace(/_/g,' ').toLowerCase()??'Not applicable']){
     const td=document.createElement('td');td.textContent=String(v);tr.append(td)
    }
    $('health-rows').append(tr);

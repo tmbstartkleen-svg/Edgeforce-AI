@@ -23,3 +23,22 @@ test('auth before reads and absent evidence',async()=>{const {db,env,calls}=setu
 test('stale receipt and missing coverage never become zeros',async()=>{const {db,env}=setup();schema(db);insert(db,fixture(48));let d=await (await d1PilotSourceHealth(req(),env)).json();assert.equal(d.status,'VERIFIED_SOURCE_HEALTH_RECEIPT');assert.equal(d.receiptStale,true);assert.equal(d.receipt.lanes.cricket.games,null);assert.equal(d.liveFeedCertified,false);insert(db,fixture(1),true);d=await (await d1PilotSourceHealth(req(),env)).json();assert.equal(d.status,'INVALID_LATEST_RECEIPT');assert.equal(d.receipt,null);db.close()});
 test('invalid schema rejected despite matching checksum',async()=>{const {db,env}=setup();schema(db);const r=fixture();r.lanes.cricket.games=0;insert(db,r);const d=await (await d1PilotSourceHealth(req(),env)).json();assert.equal(d.status,'INVALID_LATEST_RECEIPT');db.close()});
 test('dashboard shell preserves prior panels and parses',async()=>{const html=await playerIntelligenceAsset(new Request('https://example.invalid/player-intelligence')).text();const js=await playerIntelligenceAsset(new Request('https://example.invalid/player-intelligence/app.js')).text();assert.match(html,/Historical source health/);assert.match(html,/id="health-rows"><\/tbody>/);assert.match(html,/Soccer historical intelligence/);assert.match(html,/Prospective NFL accuracy/);assert.doesNotThrow(()=>new Function(js));assert.match(js,/get\('source-health'/);assert.doesNotMatch(js,/localStorage|sessionStorage|innerHTML/)});
+
+test('populated real-shaped receipt checks dates, catch-up evidence and operational success',async()=>{
+ const {db,env}=setup();schema(db);
+ const r=fixture(),observed=new Date(r.observed_at);
+ const newest=new Date(Date.parse(r.observed_at.slice(0,10))-2*86400000).toISOString().slice(0,10);
+ const complete=new Date(observed.getTime()-3*3600000).toISOString();
+ const attempt={run_id:46866910530,event:'push',created_at:complete,run_status:'completed',run_conclusion:'success',job_status:'completed',job_conclusion:'success',job_completed_at:complete,evidence_kind:'NFL_RELEASE_TIMELINE_CATCHUP'};
+ r.workflows.nfl_clock={status:'COLLECTION_SUCCEEDED',latest:attempt,last_success:attempt,last_success_age_hours:3,success_stale:false};
+ r.lanes.nfl_clock={status:'VERIFIED_PARENT_METADATA',games:40,declared_rows:777,newest_game:newest,oldest_game:newest,latest_collected:complete,game_age_days:2};
+ insert(db,r);
+ let d=await (await d1PilotSourceHealth(req(),env)).json();
+ assert.equal(d.status,'VERIFIED_SOURCE_HEALTH_RECEIPT');
+ assert.equal(d.receipt.workflows.nfl_clock.lastSuccess.evidenceKind,'NFL_RELEASE_TIMELINE_CATCHUP');
+ assert.equal(d.receipt.lanes.nfl_clock.games,40);
+ const bad=structuredClone(r);bad.finished_at=new Date(observed.getTime()+1000).toISOString();bad.lanes.nfl_clock.game_age_days=9;insert(db,bad);
+ d=await (await d1PilotSourceHealth(req(),env)).json();
+ assert.equal(d.status,'INVALID_LATEST_RECEIPT');assert.equal(d.validationReason,'COVERAGE_SCHEMA');assert.equal(d.receipt,null);
+ db.close();
+});

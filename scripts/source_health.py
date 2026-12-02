@@ -53,6 +53,7 @@ def api(path,token):
     return json.loads(raw)
 def workflow_health(spec,fetch,now):
     filename,job_name=spec
+    ambiguous_manual=filename in {"nflverse-warehouse.yml","nflverse-player-timelines.yml","retrosheet-warehouse.yml","retrosheet-inning-warehouse.yml"}
     runs=fetch("/actions/workflows/"+filename+"/runs?branch=main&per_page=10").get("workflow_runs")
     check(isinstance(runs,list) and len(runs)<=10,"RUN_LIST")
     selected=[]
@@ -74,11 +75,15 @@ def workflow_health(spec,fetch,now):
         if j:check(j.get("status") in STATES and (j.get("conclusion") is None or j["conclusion"] in CONCLUSIONS),"JOB_STATE")
         attempt={"run_id":r["id"],"event":r["event"],"created_at":r["created_at"],"run_status":r["status"],"run_conclusion":r.get("conclusion"),
                  "job_status":j["status"] if j else None,"job_conclusion":j.get("conclusion") if j else None,"job_completed_at":j.get("completed_at") if j else None}
-        if latest is None:latest=attempt
-        if j and j.get("status")=="completed" and j.get("conclusion")=="success":
+        manual_unknown=ambiguous_manual and r["event"]=="workflow_dispatch" and j is not None and j.get("conclusion")=="success"
+        if latest is None:
+            latest=attempt
+            if manual_unknown:latest["manual_mode_unverified"]=True
+        if j and j.get("status")=="completed" and j.get("conclusion")=="success" and not manual_unknown:
             ended=stamp(j["completed_at"]);check(ended<=now+dt.timedelta(minutes=5),"FUTURE_JOB")
             successful=attempt;break
     if latest is None:state="NO_COLLECTION_ATTEMPT"
+    elif latest.get("manual_mode_unverified"):state="MANUAL_MODE_UNVERIFIED"
     elif latest["job_conclusion"]=="success":state="COLLECTION_SUCCEEDED"
     elif latest["job_conclusion"] in ("failure","timed_out","startup_failure"):state="COLLECTION_FAILED"
     elif latest["run_status"]!="completed":state="COLLECTION_PENDING"
@@ -86,6 +91,31 @@ def workflow_health(spec,fetch,now):
     age=None if successful is None else max(0,(now-stamp(successful["job_completed_at"])).total_seconds()/3600)
     return {"status":state,"latest":latest,"last_success":successful,"last_success_age_hours":age,
             "success_stale":None if age is None else age>36,"inspected_runs":inspected,"manual_skips_excluded":preview_count}
+def timeline_catchup(fetch,now):
+    """A successful named release step is distinct from a scheduled timeline job."""
+    runs=fetch("/actions/workflows/nflverse-warehouse.yml/runs?branch=main&per_page=10").get("workflow_runs")
+    check(isinstance(runs,list) and len(runs)<=10,"RUN_LIST")
+    for r in sorted((x for x in runs if x.get("event")=="push" and x.get("head_branch")=="main"),key=lambda x:(stamp(x["created_at"]),x["id"]),reverse=True):
+        check(type(r.get("id")) is int and r["id"]>0,"RUN_IDENTITY")
+        data=fetch(f"/actions/runs/{r['id']}/jobs?per_page=100&filter=latest")
+        jobs=data.get("jobs")
+        check(isinstance(jobs,list) and len(jobs)<=100 and data.get("total_count")==len(jobs),"JOB_LIST")
+        selected=[j for j in jobs if j.get("name")=="collect"]
+        check(len(selected)<=1,"DUPLICATE_TARGET_JOB")
+        if not selected:continue
+        j=selected[0]
+        if j.get("status")!="completed" or j.get("conclusion")!="success":continue
+        steps=j.get("steps",[])
+        check(isinstance(steps,list) and len(steps)<=100,"STEP_LIST")
+        matches=[s for s in steps if s.get("name")=="Bounded timeline catch-up after warehouse workflow release"]
+        check(len(matches)<=1,"DUPLICATE_CATCHUP_STEP")
+        if not matches or matches[0].get("status")!="completed" or matches[0].get("conclusion")!="success":continue
+        ended=stamp(j["completed_at"])
+        check(ended<=now+dt.timedelta(minutes=5),"FUTURE_JOB")
+        attempt={"run_id":r["id"],"event":"push","created_at":r["created_at"],"run_status":r["status"],"run_conclusion":r.get("conclusion"),"job_status":j["status"],"job_conclusion":j["conclusion"],"job_completed_at":j["completed_at"],"evidence_kind":"NFL_RELEASE_TIMELINE_CATCHUP"}
+        return attempt
+    return None
+
 def missing(status):
     return {"status":status,"games":None,"declared_rows":None,"newest_game":None,"latest_collected":None,"game_age_days":None}
 def warehouse_health(db,now):
@@ -111,6 +141,15 @@ def audit(db,fetch,now,run_id,commit):
     for key,spec in WORKFLOWS.items():
         try:workflows[key]=workflow_health(spec,fetch,now)
         except Exception:workflows[key]={"status":"WORKFLOW_EVIDENCE_UNAVAILABLE","latest":None,"last_success":None,"last_success_age_hours":None,"success_stale":None}
+    # A dedicated failed/pending run must never be hidden by release catch-up.
+    clock=workflows["nfl_clock"]
+    if clock["status"]=="NO_COLLECTION_ATTEMPT":
+        try:
+            catchup=timeline_catchup(fetch,now)
+            if catchup:
+                age=max(0,(now-stamp(catchup["job_completed_at"])).total_seconds()/3600)
+                workflows["nfl_clock"]={**clock,"status":"COLLECTION_SUCCEEDED","latest":catchup,"last_success":catchup,"last_success_age_hours":age,"success_stale":age>36}
+        except Exception:pass
     lanes=warehouse_health(db,now)
     return {"version":VERSION,"finished_at":w.utcnow(),"observed_at":now.isoformat(timespec="seconds"),"run_id":run_id,"commit_sha":commit,
             "workflows":workflows,"lanes":lanes,"forecast_authorized":False,"live_feed_certified":False,"scope":"HISTORICAL_PILOT_ONLY",

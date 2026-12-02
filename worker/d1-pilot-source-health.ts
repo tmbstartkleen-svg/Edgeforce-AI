@@ -4,7 +4,7 @@ type DB={prepare(sql:string):{bind(...p:string[]):{all():Promise<{results:Row[];
 type Env={CRON_SECRET?:string;INTELLIGENCE_DB?:DB};
 const workflows=['nfl_full','nfl_clock','mlb_full','mlb_innings','soccer','cricket','prospective_nfl','capacity'];
 const lanes=workflows.slice(0,6);
-const states=['COLLECTION_SUCCEEDED','COLLECTION_FAILED','COLLECTION_PENDING','COLLECTION_NOT_COMPLETED','NO_COLLECTION_ATTEMPT','WORKFLOW_EVIDENCE_UNAVAILABLE'];
+const states=['COLLECTION_SUCCEEDED','COLLECTION_FAILED','COLLECTION_PENDING','COLLECTION_NOT_COMPLETED','NO_COLLECTION_ATTEMPT','WORKFLOW_EVIDENCE_UNAVAILABLE','MANUAL_MODE_UNVERIFIED'];
 const laneStates=['VERIFIED_PARENT_METADATA','NO_VERIFIED_METADATA','MISSING_TABLES','BOUNDED_INCOMPLETE'];
 const object=(v:unknown):v is Row=>v!==null&&typeof v==='object'&&!Array.isArray(v);
 const count=(v:unknown,max:number):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=0&&v<=max;
@@ -20,7 +20,7 @@ function attempt(v:unknown){
  const fields=['run_status','run_conclusion','job_status','job_conclusion'];
  for(const k of fields)if(v[k]!==null&&(typeof v[k]!=='string'||!/^[a-z_]{1,30}$/.test(v[k] as string)))throw Error('ATTEMPT_STATE');
  if(v.job_completed_at!==null&&!stamp(v.job_completed_at))throw Error('ATTEMPT_TIME');
- return {runId:v.run_id,event:v.event,createdAt:v.created_at,runStatus:v.run_status,runConclusion:v.run_conclusion,jobStatus:v.job_status,jobConclusion:v.job_conclusion,jobCompletedAt:v.job_completed_at};
+ return {runId:v.run_id,event:v.event,createdAt:v.created_at,runStatus:v.run_status,runConclusion:v.run_conclusion,jobStatus:v.job_status,jobConclusion:v.job_conclusion,jobCompletedAt:v.job_completed_at,evidenceKind:v.evidence_kind==='NFL_RELEASE_TIMELINE_CATCHUP'?'NFL_RELEASE_TIMELINE_CATCHUP':'WORKFLOW_JOB'};
 }
 async function validate(row:Row){
  if(typeof row.payload!=='string'||new TextEncoder().encode(row.payload).length>64000||typeof row.receipt_sha!=='string'||!/^[a-f0-9]{64}$/.test(row.receipt_sha)||await digest(row.payload)!==row.receipt_sha)throw Error('CHECKSUM');
@@ -63,6 +63,10 @@ export async function d1PilotSourceHealth(request:Request,env:Env){
    const receipt=await validate(rows[0]);
    const age=Math.max(0,(Date.now()-Date.parse(receipt.finishedAt))/3600000);
    return reply({ok:true,status:'VERIFIED_SOURCE_HEALTH_RECEIPT',receipt,receiptAgeHours:age,receiptStale:age>36,warning});
-  }catch{return reply({ok:true,status:'INVALID_LATEST_RECEIPT',receipt:null,warning})}
+  }catch(e){
+   const allowed=['CHECKSUM','RECEIPT_SCHEMA','ATTEMPT','ATTEMPT_STATE','ATTEMPT_TIME','WORKFLOW_SCHEMA','SUCCESS_SCHEMA','AGE_SCHEMA','LATEST_SCHEMA','LANE_SCHEMA','COVERAGE_SCHEMA','MISSING_SCHEMA'];
+   const reason=e instanceof Error&&allowed.includes(e.message)?e.message:'INVALID_RECEIPT_FORMAT';
+   return reply({ok:true,status:'INVALID_LATEST_RECEIPT',validationReason:reason,receipt:null,warning});
+  }
  }catch{return reply({ok:false,reason:'SOURCE_HEALTH_UNAVAILABLE'},503)}
 }

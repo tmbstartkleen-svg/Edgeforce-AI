@@ -505,10 +505,22 @@ jobs:
           set -euo pipefail
           BASE="https://edgeforce-d1-pilot.tmbstartkleen.workers.dev"
           URL="$BASE/api/operations/d1-pilot/source-health"
-          DENIED=$(curl -sS --max-time 15 -o /tmp/health-denied.json -w '%{http_code}' "$URL")
-          test "$DENIED" = "401"
-          curl -fsS --max-time 20 -H "Authorization: Bearer $D1_PILOT_CRON_SECRET" "$URL" -o /tmp/health-receipt.json
-          jq -e '.ok==true and .forecastAuthorized==false and .liveFeedCertified==false and (.status=="VERIFIED_SOURCE_HEALTH_RECEIPT" or .status=="NO_PUBLISHED_EVIDENCE")' /tmp/health-receipt.json >/dev/null
-          curl -fsS --max-time 15 "$BASE/player-intelligence" -o /tmp/health-dashboard.html
-          grep -q 'Historical source health' /tmp/health-dashboard.html
-          echo 'Source health route certified; audit publication is a separate gate.' >> "$GITHUB_STEP_SUMMARY"
+          certified=false
+          for attempt in 1 2 3 4 5; do
+            DENIED=$(curl -sS --max-time 15 -o /tmp/health-denied.json -w '%{http_code}' "$URL" || true)
+            AUTH=$(curl -sS --max-time 20 -H "Authorization: Bearer $D1_PILOT_CRON_SECRET" "$URL" -o /tmp/health-receipt.json -w '%{http_code}' || true)
+            echo "Source health attempt $attempt: unauthenticated=$DENIED authenticated=$AUTH"
+            if [ "$AUTH" = "200" ]; then
+              jq -c '{ok,status,reason,validationReason,forecastAuthorized,liveFeedCertified}' /tmp/health-receipt.json || true
+            fi
+            if [ "$DENIED" = "401" ] && [ "$AUTH" = "200" ] &&
+               jq -e '.ok==true and .forecastAuthorized==false and .liveFeedCertified==false and .status=="VERIFIED_SOURCE_HEALTH_RECEIPT"' /tmp/health-receipt.json >/dev/null &&
+               curl -fsS --max-time 15 "$BASE/player-intelligence" -o /tmp/health-dashboard.html &&
+               grep -q 'Historical source health' /tmp/health-dashboard.html; then
+              certified=true
+              break
+            fi
+            if [ "$attempt" != "5" ]; then sleep 5; fi
+          done
+          test "$certified" = true
+          echo 'Source health authentication, stored receipt and dashboard certified.' >> "$GITHUB_STEP_SUMMARY"
