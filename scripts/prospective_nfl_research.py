@@ -140,7 +140,7 @@ def validate_estimate(row):
     p=json.loads(row["payload"])
     check(w.digest(p)==row["payload_sha"] and p["version"]==VERSION and p["game_id"]==row["game_id"] and p["kickoff"]==row["kickoff"] and p["research_only"] is True and p["actual_start_independently_certified"] is False and sha(p["source_sha"]) and sha(p["history_digest"]),"ESTIMATE_HASH_OR_LINEAGE")
     locked=parse_time(row["locked_at"]);kickoff=parse_time(row["kickoff"]);fetched=parse_time(p["source_fetched_at"])
-    check(fetched<=locked<=kickoff-dt.timedelta(minutes=LOCK_LEAD_MIN) and p["history_through"]<fetched.astimezone(ET).date().isoformat(),"ESTIMATE_TEMPORAL_GATE")
+    check(w.date_value(p["history_through"]) is not None and p["game_date"]==kickoff.astimezone(ET).date().isoformat() and fetched<=locked<=kickoff-dt.timedelta(minutes=LOCK_LEAD_MIN) and p["history_through"]<fetched.astimezone(ET).date().isoformat(),"ESTIMATE_TEMPORAL_GATE")
     probabilities(p["model"]);probabilities(p["baseline"])
     return p
 def estimate_row(db,p):
