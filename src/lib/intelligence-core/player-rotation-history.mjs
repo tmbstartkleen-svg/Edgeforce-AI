@@ -127,6 +127,23 @@ export function derivePlayerRotationGame(input){
   for(const w of p.windows)w.remainingGamePlayingMs=w.remainingPeriodPlayingMs+later;
   later+=p.playingMs;
  }
+ // Build retrospective targets separately for each window resolution. Never sum
+ // overlapping one- and three-minute windows or treat future totals as inputs.
+ for(const width of [60000,180000]){
+  const running=new Map(definitions.map(d=>[d.key,0]));
+  const final=new Map(reconciliation.metrics.filter(m=>m.status==='MATCHED_REFERENCE').map(m=>[m.key,m.reconstructed]));
+  for(const period of periods)for(const w of period.windows.filter(w=>w.widthMs===width)){
+   for(const m of w.metrics){
+    const d=definitions.find(x=>x.key===m.key),factor=10**d.precision;
+    const before=running.get(m.key),increment=Math.round(m.total*factor),end=Math.round(final.get(m.key)*factor);
+    if(![before,increment,end,before+increment,end-before].every(Number.isSafeInteger))return blocked('UNSAFE_REMAINING_STAT_TARGET');
+    m.statBeforeWindow=before/factor;
+    m.retrospectiveRemainingGameTotal=(end-before)/factor;
+    running.set(m.key,before+increment);
+   }
+  }
+  if(definitions.some(d=>running.get(d.key)!==Math.round(final.get(d.key)*10**d.precision)))return blocked('WINDOW_TOTAL_MISMATCH');
+ }
  return {...base,status:'REFERENCE_ROTATION_RECONCILED',reason:null,completedAt:coverage.completedAt,
   coverageRef:coverage.evidenceRef,participationRef:r.evidenceRef,totalPlayingMs,totalBenchMs,periods,
   metricDefinitions:definitions,withheldMetricKeys};
@@ -181,8 +198,10 @@ export function summarizePlayerRotationHistory({scope,asOfMs,games}={}){
   for(const metric of w.metrics){
    const d=g.metricDefinitions.find(x=>x.key===metric.key);
    const mk=JSON.stringify([d.key,d.unit,d.precision,d.absenceMeansZero,d.definitionEvidenceRef]);
-   const m=b.metrics.get(mk)||{definition:d,totals:[],on:[],off:[],exposureMs:0};
-   m.totals.push(metric.total);m.on.push(metric.duringParticipation);m.off.push(metric.outsideParticipation);m.exposureMs+=w.playingMs;b.metrics.set(mk,m);
+   const m=b.metrics.get(mk)||{definition:d,totals:[],on:[],off:[],before:[],remaining:[],exposureMs:0};
+   m.totals.push(metric.total);m.on.push(metric.duringParticipation);m.off.push(metric.outsideParticipation);
+   m.before.push(metric.statBeforeWindow);m.remaining.push(metric.retrospectiveRemainingGameTotal);
+   m.exposureMs+=w.playingMs;b.metrics.set(mk,m);
   }
   bins.set(key,b);
  }
@@ -191,6 +210,7 @@ export function summarizePlayerRotationHistory({scope,asOfMs,games}={}){
   remainingPeriodPlayingMs:describe(b.remaining),remainingGamePlayingMs:describe(b.remainingGame),
   metrics:[...b.metrics.values()].map(m=>({definition:m.definition,total:describe(m.totals),
    duringParticipation:describe(m.on),outsideParticipation:describe(m.off),
+   statBeforeWindow:describe(m.before),retrospectiveRemainingGameTotal:describe(m.remaining),
    observedDuringParticipationPerMinute:m.exposureMs>0?m.on.reduce((n,v)=>n+v,0)*60000/m.exposureMs:null})).sort((a,b)=>JSON.stringify(a.definition).localeCompare(JSON.stringify(b.definition)))
  })).sort((a,b)=>a.ordinal-b.ordinal||a.widthMs-b.widthMs||a.startMs-b.startMs);
  return {...base,status:accepted.length?'REFERENCE_DISTRIBUTIONS_ONLY':'NO_ACCEPTED_GAMES',reason:null,
