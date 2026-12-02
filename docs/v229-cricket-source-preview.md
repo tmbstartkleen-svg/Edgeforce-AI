@@ -1,0 +1,14 @@
+# V229 — Cricket historical event source preview
+
+The new read-only source lane validates Cricsheet T20 match data for the Indian Premier League and Major League Cricket. Source: https://cricsheet.org/downloads/ and https://cricsheet.org/format/json/. Data is licensed under the Open Data Commons Attribution 1.0 license (https://cricsheet.org/licensing/; https://opendatacommons.org/licenses/by/1.0/). Data: Cricsheet (https://cricsheet.org/), normalized by EdgeForce. Public use and derivative data must preserve attribution and applicable source notices. The source does not independently certify scores, availability or third-party rights.
+
+## Source scope and verification
+
+- Two fixed HTTPS archive URLs, no redirect or credential, bounded compressed and uncompressed sizes, member counts and file sizes, no extraction to disk. Source archive and match-byte SHA-256 hashes, canonical normalized digest and original notice filenames/checksums; no raw source archive is redistributed.
+- 365/730-day UTC calendar scope; source-local single-day match dates, excluding today. Only men's regulation club T20 games in the named competitions. Exact stable Cricsheet registry IDs, team membership, unique roster identity, documented data version and revision.
+- Normal two-innings results with explicit run or wicket victory margins, standard target and completion reconciliation. Unusual results, DLS, super overs, missing source fields, nonstandard innings and unsupported dismissal types are quarantined. This deliberately sacrifices coverage rather than guessing.
+- Independently aggregate selected recorded delivery metrics from source events, then reconcile team innings totals and player/phase totals. Batting runs, boundary fours and sixes, batting delivery events; bowling delivery events, legal deliveries and credited wickets. Wides and no-balls are not legal deliveries; run-outs are not credited bowler wickets. Delivery-event counts are not official balls faced.
+- Phase groups: overs 1–6, 7–15 and 16–20. Report only observed roles and phases; missing participation is not zero. No player stats inferred merely from roster membership. No playing-time, injury, lineup availability or market estimates.
+- Credential-free regression tests and actual archive preview on relevant changes or manual dispatch; summary only, with counts, quarantines, source dates, checksums and normalized byte measurements. No scheduled ingestion, D1 schema/writes, source archive storage, paid service, production forecasting, deletion or model promotion.
+
+The provider's catalogue includes more matches than the retention window or acceptance scope. Real archive preview counts must be checked before enabling persistence or claiming coverage. This initial cricket pilot was selected for its documented open license, stable player identifiers and event granularity; college basketball/football credentials and NBA source-rights gates remain separate.
