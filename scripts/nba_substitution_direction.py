@@ -38,8 +38,8 @@ def clock_window(period, clock):
     return "INTERIOR"
 
 
-def reconcile_exchanges(before, changes, *, study_closed_loops=False):
-    """Resolve a team's exchanges at one clock without using feed order."""
+def exchange_structure(changes):
+    """Identify net membership changes and closed components in one batch."""
     if len(changes) > MAX_TEAM_CLOCK_EXCHANGES:
         return None, "BATCH_LIMIT"
     pending = set(changes)
@@ -60,8 +60,17 @@ def reconcile_exchanges(before, changes, *, study_closed_loops=False):
         while player in successors:
             visited.add(player)
             player = successors[player]
-    if len(visited) != len(changes) and not study_closed_loops:
+    return (entrants - exits, exits - entrants, len(visited) != len(changes)), None
+
+
+def reconcile_exchanges(before, changes, *, study_closed_loops=False):
+    """Resolve a team's exchanges at one clock without using feed order."""
+    structure, cause = exchange_structure(changes)
+    if cause:
+        return None, cause
+    if structure[2] and not study_closed_loops:
         return None, "CLOSED_LOOP"
+    pending = set(changes)
 
     # An enabled exchange requires its outgoing player on court and its
     # incoming player off court. Enabled exchanges cannot share a player:
@@ -201,7 +210,7 @@ def observe_closed_loop_study(players, starters, events, periods, comparable_box
             counts["scoring_and_box_within_60s_games"] += 1
 
 
-def probe(rows,boxes,plays,*,identifier,day,clock_seconds):
+def probe(rows,boxes,plays,*,identifier,day,clock_seconds,observe_game=None):
     if not isinstance(rows,list) or len(rows)>MAX_ROWS or len(plays)>MAX_EVENTS:
         raise ValueError("DIRECTION_SCOPE_LIMIT")
     roster=defaultdict(dict);dates={}
@@ -276,6 +285,9 @@ def probe(rows,boxes,plays,*,identifier,day,clock_seconds):
         duration=sum((period_length(q) for q in range(1,last+1)),ZERO)
         minute_complete=all(m[0] is not None and ZERO<=m[0]<=duration for m,_ in boxes_by_game[g].values())
         if minute_complete:eligibility["full_game_box_comparable_games"]+=1
+        comparable_boxes = boxes_by_game[g] if minute_complete else None
+        if observe_game is not None:
+            observe_game(dates[g], players, starts, events[g], range(1,last+1), comparable_boxes)
         for scope,qs in (("first_quarter",[1]),("full_game_carry",list(range(1,last+1)))):
             # Require actual substitution and scoring observations in each evaluated scope.
             relevant=[group for q in qs for group in events[g].get(q,{}).values()]
@@ -295,7 +307,6 @@ def probe(rows,boxes,plays,*,identifier,day,clock_seconds):
                     if scope == "full_game_carry" and direction == "ATHLETE_1_IN" and any(
                         cause == "CLOSED_LOOP" for _, _, _, cause in first_failure
                     ):
-                        comparable_boxes = boxes_by_game[g] if minute_complete else None
                         observe_closed_loop_study(
                             players, starts, events[g], qs, comparable_boxes, loop_study_counts,
                             loop_study_rejections,

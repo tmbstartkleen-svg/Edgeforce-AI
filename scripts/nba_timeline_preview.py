@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 from nba_scoring_replay import replay
 from nba_exposure_source_audit import audit as audit_exposure
 from nba_substitution_direction import probe as probe_direction
+from nba_period_opening_audit import PeriodOpeningAudit
 
 BASE="https://github.com/sportsdataverse/sportsdataverse-data/releases/download/"
 ASSETS={
@@ -263,7 +264,12 @@ def main():
                 raise ValueError("NO_RECONCILED_NBA_GAMES")
             report["scoring_replay"]=replay(rows,today)
             report["exposure_source_audit"]=audit_exposure(rows,datasets["box"],datasets["plays"],identifier=identifier,day=day,clock_seconds=clock_seconds)
-            report["substitution_direction_probe"]=probe_direction(rows,datasets["box"],datasets["plays"],identifier=identifier,day=day,clock_seconds=clock_seconds)
+            opening_audit = PeriodOpeningAudit()
+            report["substitution_direction_probe"]=probe_direction(
+                rows, datasets["box"], datasets["plays"], identifier=identifier, day=day,
+                clock_seconds=clock_seconds, observe_game=opening_audit.observe,
+            )
+            report["period_opening_audit"] = opening_audit.report()
         report["result"]="PREVIEW"
     except Exception as exc:
         report["result"]="STOPPED";report["error"]=str(exc)[:200]
