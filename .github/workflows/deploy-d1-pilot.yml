@@ -6,6 +6,8 @@ on:
     paths:
       - 'worker/d1-standalone.ts'
       - 'worker/d1-pilot-calibration.ts'
+      - 'worker/d1-pilot-prospective.ts'
+      - 'tests/d1-pilot-prospective.test.mjs'
       - 'tests/d1-pilot-calibration.test.mjs'
       - 'worker/d1-pilot-mlb-history.ts'
       - 'tests/d1-pilot-mlb-history.test.mjs'
@@ -69,6 +71,7 @@ jobs:
           node --test tests/d1-player-intelligence-dashboard.test.mjs
           node --test tests/d1-pilot-mlb-history.test.mjs
           node --test tests/d1-pilot-calibration.test.mjs
+          node --test tests/d1-pilot-prospective.test.mjs
           node --test tests/d1-pilot-player-history-research.test.mjs
           node --test tests/d1-pilot.test.mjs tests/d1-observations.test.mjs tests/d1-gateway.test.mjs tests/d1-persistence-cert.test.mjs tests/d1-workspaces.test.mjs tests/d1-sports-snapshots.test.mjs tests/d1-sports-ingest.test.mjs tests/d1-verified-sports-coverage.test.mjs tests/d1-score-collector.test.mjs tests/d1-multi-sport-collector.test.mjs tests/d1-score-coverage.test.mjs
       - name: Gate D1 collection activation on stable credentials
@@ -437,3 +440,18 @@ jobs:
           curl -fsS --max-time 15 "$BASE/player-intelligence" -o /tmp/calibration-dashboard.html
           grep -q 'Historical calibration evidence' /tmp/calibration-dashboard.html
           echo 'Calibration route authenticated. Stored report availability is certified separately by its publishing workflows.' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Certify protected prospective research evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE="https://edgeforce-d1-pilot.tmbstartkleen.workers.dev"
+          URL="$BASE/api/operations/d1-pilot/prospective-calibration"
+          DENIED=$(curl -sS --max-time 15 -o /tmp/prospective-denied.json -w '%{http_code}' "$URL")
+          AUTH=$(curl -sS --max-time 20 -H "Authorization: Bearer $D1_PILOT_CRON_SECRET" -o /tmp/prospective-receipt.json -w '%{http_code}' "$URL")
+          test "$DENIED" = "401"
+          test "$AUTH" = "200"
+          jq -e '.ok==true and .forecastAuthorized==false and .actualStartIndependentlyCertified==false and (.status=="VERIFIED_PROSPECTIVE_AGGREGATE_RECEIPT" or .status=="NO_PUBLISHED_EVIDENCE")' /tmp/prospective-receipt.json >/dev/null
+          curl -fsS --max-time 15 "$BASE/player-intelligence" -o /tmp/prospective-dashboard.html
+          grep -q 'Prospective NFL accuracy' /tmp/prospective-dashboard.html
+          echo 'Prospective aggregate route certified; publication and actual outcome evidence are separately gated.' >> "$GITHUB_STEP_SUMMARY"

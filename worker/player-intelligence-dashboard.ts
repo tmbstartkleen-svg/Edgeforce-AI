@@ -14,13 +14,13 @@ button{background:#165e54;border-color:#268c78;cursor:pointer;font-weight:600}bu
 button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid #55d7bc;outline-offset:2px}
 table{width:100%;border-collapse:collapse}th,td{text-align:left;border-bottom:1px solid #2a394b;padding:10px;white-space:nowrap}th{font-size:12px;color:#a5b4c6}
 .scroll{overflow-x:auto;max-height:430px}a{color:#7bd9cf}#message{min-height:22px;color:#f0c987}
-#pattern-summary,#calibration-status{white-space:pre-wrap}#profile-title{margin-top:12px}#research{white-space:pre-wrap;line-height:1.6}.hide{display:none}.chip{color:#e9c98c;border:1px solid #755f38;padding:6px 10px;border-radius:6px;font-size:12px}
+#pattern-summary,#calibration-status,#prospective-status{white-space:pre-wrap}#profile-title{margin-top:12px}#research{white-space:pre-wrap;line-height:1.6}.hide{display:none}.chip{color:#e9c98c;border:1px solid #755f38;padding:6px 10px;border-radius:6px;font-size:12px}
 `;
 const js=String.raw`
 'use strict';
 const $=id=>document.getElementById(id);
 const root='/api/operations/d1-pilot/';
-let token='',selected=null,sequence=0,controller=null;
+let token='',selected=null,sequence=0,controller=null,prospectiveController=null,prospectiveSequence=0;
 const sport=()=>$('sport').value;
 const directory=()=>sport()==='mlb'?'mlb-history':'player-directory';
 for(let q=1;q<=4;q++)for(let b=1;b<=3;b++){const o=document.createElement('option');o.value='q'+q+'_bin'+b;o.textContent='Q'+q+' · '+(15-(b-1)*5)+'–'+(15-b*5)+' min remaining';$('interval').append(o)}
@@ -41,7 +41,54 @@ function configureSport(){
  text('coverage-note',mlb?'Stored verified Retrosheet history through the 2025 season only. Name directory and current rosters are not available.':'Only stored verified NFL rows are counted. Historical backfill is incomplete.');
 }
 function text(id,v){$(id).textContent=v===null||v===undefined?'Unavailable':String(v)}
-function clearData(){clearCalibration();selected=null;$('rows').replaceChildren();$('profile').classList.add('hide');for(const k of ['games','players','records','range'])text(k,'—');text('profile-title','Select a recorded player');text('research','');clearPattern();$('run').disabled=true}
+function clearData(){clearProspective();clearCalibration();selected=null;$('rows').replaceChildren();$('profile').classList.add('hide');for(const k of ['games','players','records','range'])text(k,'—');text('profile-title','Select a recorded player');text('research','');clearPattern();$('run').disabled=true}
+function clearProspective(){
+ if(prospectiveController)prospectiveController.abort();
+ prospectiveSequence++;
+ $('prospective-refresh').disabled=true;
+ for(const id of ['prospective-locked','prospective-evaluated','prospective-awaiting','prospective-revisions'])text(id,'—');
+ $('prospective-rows').replaceChildren();
+ text('prospective-status','Connect to load stored prospective evidence.');
+}
+async function loadProspective(){
+ if(!token)return;
+ if(prospectiveController)prospectiveController.abort();
+ prospectiveController=new AbortController();
+ const scope={id:++prospectiveSequence,signal:prospectiveController.signal};
+ const current=()=>scope.id===prospectiveSequence&&!scope.signal.aborted;
+ $('prospective-refresh').disabled=true;
+ $('prospective-rows').replaceChildren();
+ for(const id of ['prospective-locked','prospective-evaluated','prospective-awaiting','prospective-revisions'])text(id,'—');
+ text('prospective-status','Reading latest completed collection receipt…');
+ try{
+  const d=await get('prospective-calibration',scope);
+  if(!current())return;
+  const r=d.receipt;
+  if(!r){text('prospective-status',d.status.replace(/_/g,' ').toLowerCase()+'. '+d.warning);return}
+  const a=r.accuracy;
+  text('prospective-locked',r.lockedTotal.toLocaleString());
+  text('prospective-evaluated',a.evaluatedGames.toLocaleString());
+  text('prospective-awaiting',(r.unscored.AWAITING_RESULT??0).toLocaleString());
+  text('prospective-revisions',r.outcomeRevisions.toLocaleString());
+  const f=v=>typeof v==='number'&&Number.isFinite(v)?v.toFixed(4):'—';
+  for(const [label,m] of [['Elo research',a.model],['Historical outcome baseline',a.baseline]]){
+   const tr=document.createElement('tr');
+   for(const v of [label,a.evaluatedGames.toLocaleString(),f(m.multiclass_brier),f(m.log_loss)]){const td=document.createElement('td');td.textContent=String(v);tr.append(td)}
+   $('prospective-rows').append(tr);
+  }
+  const excluded=Object.entries(r.unscored).map(([k,v])=>k.replace(/_/g,' ').toLowerCase()+': '+v).join(' · ');
+  text('prospective-status',[
+   'Completed: '+r.finishedAt+' · source fetched '+r.sourceFetchedAt,
+   (d.collectionEvidenceStale?'Stale collection evidence (older than 36 hours). ':'')+'Historical training through '+r.historyThrough+' · '+r.historyGames+' games',
+   a.status.replace(/_/g,' ').toLowerCase()+' · 100-game descriptive review threshold',
+   'Unscored: '+(excluded||'None')+' · outcomes: '+Object.entries(a.outcomes).map(([k,v])=>k+': '+v).join(' / '),
+   'Minimum scheduled lead: '+r.minimumLockLeadMinutes+' minutes. Receipt: '+r.receiptSha.slice(0,12)+'… · run '+r.runId,
+   d.warning
+  ].join('\n'));
+ }catch(e){if(current())text('prospective-status','Prospective evidence unavailable: '+(e instanceof Error?e.message:'Request failed'))}
+ finally{if(current())$('prospective-refresh').disabled=!token}
+}
+$('prospective-refresh').addEventListener('click',()=>{if(token)loadProspective()});
 function clearCalibration(){
  $('calibration-rows').replaceChildren();text('calibration-status','Connect to load stored calibration evidence.');
  $('calibration-refresh').disabled=true;
@@ -118,7 +165,7 @@ async function loadSummary(){
  text('message','Reading verified stored records…');
  try{const d=await get(directory()+'?mode=summary',scope);if(!active(scope))return;
  text('games',d.verifiedGamesWithPlayerRows.toLocaleString());text('players',d.uniquePlayers.toLocaleString());text('records',d.playerGameRows.toLocaleString());text('range',d.oldest&&d.newest?d.oldest+' to '+d.newest:'No recorded games');
- $('search-button').disabled=false;$('calibration-refresh').disabled=false;loadCalibration(scope);text('message',sport()==='mlb'?'Connected to verified historical MLB records. Incomplete backfill; no current-season feed.':'Connected to verified NFL history. Backfill is incomplete.');
+ $('search-button').disabled=false;$('calibration-refresh').disabled=false;loadCalibration(scope);loadProspective();text('message',sport()==='mlb'?'Connected to verified historical MLB records. Incomplete backfill; no current-season feed.':'Connected to verified NFL history. Backfill is incomplete.');
  }catch(e){error(e,scope);if(active(scope)&&['UNAUTHORIZED','AUTH_NOT_CONFIGURED'].includes(e.message))token=''}
 }
 $('connect').addEventListener('submit',async e=>{
@@ -169,7 +216,7 @@ const html=String.raw`<!doctype html><html lang="en"><head><meta charset="utf-8"
 <header><div><div class="eyebrow">EdgeForce / Historical intelligence</div><h1>Player Intelligence</h1><div class="muted">Verified NFL &amp; MLB warehouse · Operator research</div></div><span class="chip">No live forecast authorization</span></header>
 <section class="panel"><h2>Connect to stored history</h2><p class="muted">Use your existing pilot operator token. It stays in this tab's memory and is sent only to this same-origin, authenticated read endpoint. No token is stored in browser storage.</p><form id="connect" class="controls"><label>Sport<select id="sport"><option value="nfl">NFL</option><option value="mlb">MLB historical</option></select></label><label>Operator token<input id="token" type="password" autocomplete="off" required minlength="32"></label><button type="submit">Connect</button><button id="disconnect" type="button">Disconnect</button></form><p id="message" role="status" aria-live="polite">Connect to load actual records.</p></section>
 <section class="panel"><h2>Verified stored coverage</h2><div class="grid"><div class="stat"><span id="game-label">NFL games</span><strong id="games">—</strong></div><div class="stat">Players<strong id="players">—</strong></div><div class="stat">Player-game records<strong id="records">—</strong></div><div class="stat">Recorded dates<p id="range">—</p></div></div><p id="coverage-note" class="muted">Only stored verified NFL rows are counted. Historical backfill is incomplete.</p></section>
-<section class="panel"><header><h2>Historical calibration evidence</h2><button id="calibration-refresh" type="button" disabled>Refresh evidence</button></header><p class="muted">Lower Brier is better. NFL uses a neutral baseline and MLB uses a strictly prior population baseline; compare methods within the same target only. No live forecast or profitability certification.</p><p id="calibration-status" role="status" aria-live="polite">Connect to load stored calibration evidence.</p><div class="scroll"><table><thead><tr><th>Sport</th><th>Target</th><th>Evaluations</th><th>Games</th><th>Observed coverage</th><th>Personal Brier</th><th>Smoothed Brier</th><th>Baseline Brier</th><th>Population-shrunk Brier</th><th>Personal ECE</th><th>Research status</th></tr></thead><tbody id="calibration-rows"></tbody></table></div></section><section class="panel"><h2>Player directory</h2><form class="controls" id="lookup"><label><span id="search-label">Search recorded player name, team code or source ID</span><input id="search" minlength="2" maxlength="64" required placeholder="Search NFL players"></label><button id="search-button" type="submit" disabled>Search</button></form><div class="scroll"><table><thead><tr><th>Player</th><th>Last recorded team</th><th>Position</th><th>Recorded games</th><th>Latest game</th></tr></thead><tbody id="rows"></tbody></table></div></section>
+<section class="panel"><header><h2>Prospective NFL accuracy</h2><button id="prospective-refresh" type="button" disabled>Refresh prospective evidence</button></header><p class="muted">Previously locked research estimates compared against later source-reported outcomes. No individual estimates, picks or market prices shown.</p><div class="grid"><div class="stat">Locked estimates<strong id="prospective-locked">—</strong></div><div class="stat">Evaluated games<strong id="prospective-evaluated">—</strong></div><div class="stat">Awaiting result<strong id="prospective-awaiting">—</strong></div><div class="stat">Outcome revisions<strong id="prospective-revisions">—</strong></div></div><p id="prospective-status" role="status" aria-live="polite">Connect to load stored prospective evidence.</p><div class="scroll"><table><thead><tr><th>Research method</th><th>Games evaluated</th><th>Three-class Brier (0–2)</th><th>Log loss</th></tr></thead><tbody id="prospective-rows"></tbody></table></div></section><section class="panel"><header><h2>Historical calibration evidence</h2><button id="calibration-refresh" type="button" disabled>Refresh evidence</button></header><p class="muted">Lower Brier is better. NFL uses a neutral baseline and MLB uses a strictly prior population baseline; compare methods within the same target only. No live forecast or profitability certification.</p><p id="calibration-status" role="status" aria-live="polite">Connect to load stored calibration evidence.</p><div class="scroll"><table><thead><tr><th>Sport</th><th>Target</th><th>Evaluations</th><th>Games</th><th>Observed coverage</th><th>Personal Brier</th><th>Smoothed Brier</th><th>Baseline Brier</th><th>Population-shrunk Brier</th><th>Personal ECE</th><th>Research status</th></tr></thead><tbody id="calibration-rows"></tbody></table></div></section><section class="panel"><h2>Player directory</h2><form class="controls" id="lookup"><label><span id="search-label">Search recorded player name, team code or source ID</span><input id="search" minlength="2" maxlength="64" required placeholder="Search NFL players"></label><button id="search-button" type="submit" disabled>Search</button></form><div class="scroll"><table><thead><tr><th>Player</th><th>Last recorded team</th><th>Position</th><th>Recorded games</th><th>Latest game</th></tr></thead><tbody id="rows"></tbody></table></div></section>
 <form class="panel hide" id="profile"><h2 id="profile-title">Select a recorded player</h2><p id="profile-meta" class="muted"></p><div class="controls"><label>Statistic<select id="metric"><option value="passing_yards">Passing yards</option><option value="rushing_yards">Rushing yards</option><option value="receiving_yards">Receiving yards</option><option value="receptions">Receptions</option><option value="passing_tds">Passing touchdowns</option><option value="rushing_tds">Rushing touchdowns</option><option value="receiving_tds">Receiving touchdowns</option></select></label>
 <label>Game interval<select id="interval"><option value="full_game">Full game</option><option value="q1">First quarter</option><option value="q2">Second quarter</option><option value="q3">Third quarter</option><option value="q4">Fourth quarter</option><option value="first_half">First half</option><option value="second_half">Second half</option><option value="regulation">Regulation</option><option value="overtime">Overtime</option></select></label>
 <label>Recent games<select id="window"><option>5</option><option>10</option><option selected>20</option><option>50</option></select></label><label>Lookback days<select id="retention"><option>365</option><option selected>730</option></select></label><label id="threshold-label">Optional research threshold<input id="threshold" type="number" step="0.0001"></label><button id="run" type="submit" disabled>Review history</button></div><p id="research" role="status" aria-live="polite"></p><section id="pattern-panel" class="hide"><h2>Historical performance checkpoints</h2><p id="pattern-explanation" class="muted"></p><p id="pattern-summary" role="status" aria-live="polite"></p><div class="scroll"><table><thead><tr><th id="checkpoint-label">Elapsed clock</th><th>Games</th><th>Interval mean</th><th>Cumulative mean</th><th>10th percentile</th><th>Median</th><th>90th percentile</th></tr></thead><tbody id="pattern-rows"></tbody></table></div></section></form>

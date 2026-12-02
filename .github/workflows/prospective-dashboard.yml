@@ -1,0 +1,30 @@
+name: V227 prospective accuracy dashboard
+on:
+  pull_request:
+    paths:
+      - 'scripts/prospective_nfl_receipt.py'
+      - 'scripts/prospective_nfl_research.py'
+      - 'tests/test_prospective_nfl_receipt.py'
+      - 'worker/d1-pilot-prospective.ts'
+      - 'worker/d1-standalone.ts'
+      - 'worker/player-intelligence-dashboard.ts'
+      - 'tests/d1-pilot-prospective.test.mjs'
+      - '.github/workflows/prospective-dashboard.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_prospective_nfl_receipt.py -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: node --test tests/d1-pilot-prospective.test.mjs tests/d1-pilot-calibration.test.mjs tests/d1-player-intelligence-dashboard.test.mjs
