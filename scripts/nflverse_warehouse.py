@@ -183,21 +183,36 @@ class D1:
             raise ValueError("D1_API_FAILURE")
         return data
     def capacity(self):
-        total=0;pilot=None
+        total=0;pilot=None;seen=set();expected_total=None;page_size=None
         for page in range(1,21):
             r=self.request(f"/d1/database?per_page=100&page={page}")
-            for db in r["result"]:
-                size=db.get("file_size")
-                if type(size) is not int or size<0:
-                    raise ValueError("CAPACITY_UNVERIFIED")
-                total+=size
-                if db["uuid"]==PILOT_DB:
-                    pilot=size
-            pages=r.get("result_info",{}).get("total_pages")
-            if type(pages) is not int or pages<1 or pages>20:
+            rows=r.get("result");info=r.get("result_info")
+            if not isinstance(rows,list) or not isinstance(info,dict):
                 raise ValueError("CAPACITY_PAGINATION_UNVERIFIED")
-            if page>=pages:
+            n=info.get("total_count");size=info.get("per_page")
+            if any(type(info.get(k)) is not int for k in ("page","count","per_page","total_count")) or info["page"]!=page or info["count"]!=len(rows) or not 1<=size<=100 or n<0:
+                raise ValueError("CAPACITY_PAGINATION_UNVERIFIED")
+            pages=max(1,(n+size-1)//size)
+            if pages>20 or page>pages or len(rows)!=min(size,max(0,n-(page-1)*size)):
+                raise ValueError("CAPACITY_PAGINATION_UNVERIFIED")
+            if "total_pages" in info and (type(info["total_pages"]) is not int or info["total_pages"]!=pages):
+                raise ValueError("CAPACITY_PAGINATION_UNVERIFIED")
+            if expected_total is not None and (n!=expected_total or size!=page_size):
+                raise ValueError("CAPACITY_PAGINATION_UNVERIFIED")
+            expected_total=n;page_size=size
+            for db in rows:
+                if not isinstance(db,dict):
+                    raise ValueError("CAPACITY_UNVERIFIED")
+                db_id=db.get("uuid");db_size=db.get("file_size")
+                if not isinstance(db_id,str) or not db_id or db_id in seen or type(db_size) is not int or db_size<0:
+                    raise ValueError("CAPACITY_UNVERIFIED")
+                seen.add(db_id);total+=db_size
+                if db_id==PILOT_DB:
+                    pilot=db_size
+            if page==pages:
                 break
+        if expected_total is None or len(seen)!=expected_total:
+            raise ValueError("CAPACITY_PAGINATION_UNVERIFIED")
         if pilot is None or pilot>=400_000_000 or total>=4_000_000_000:
             raise ValueError("CAPACITY_GUARDRAIL")
         return {"pilot_bytes":pilot,"account_bytes":total}

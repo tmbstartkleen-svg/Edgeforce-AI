@@ -1,6 +1,6 @@
 // V202: scheduled historical ingestion for the isolated pilot only.
 // Node 22+, no new packages or credentials exposed. Preview performs no D1 writes.
-import {PILOT_DB,HOST,FEEDS,easternDay,planDays,capacity,scoreboardUrl,summaryUrl,normalizeEvent,normalizeBoxScore} from './lib/daily-sports-warehouse.mjs';
+import {PILOT_DB,HOST,FEEDS,easternDay,planDays,accountCapacity,scoreboardUrl,summaryUrl,normalizeEvent,normalizeBoxScore} from './lib/daily-sports-warehouse.mjs';
 import {SCHEMA,gameStatements,playerStatements,pendingStatement,readbackStatement,verifiedPlayers,completeStatement,stateStatement,receiptStatement} from './lib/daily-sports-store.mjs';
 import {randomUUID} from 'node:crypto';
 import {writeFile} from 'node:fs/promises';
@@ -48,21 +48,8 @@ async function sql(batch,{write=false,estimate=0}={}){
  return data.result;
 }
 async function checkCapacity(){
- let total=0,pilot=null,count=0;
- for(let page=1;page<=20;page++){
-  const data=await cf('/d1/database?per_page=100&page='+page);
-  if(!Array.isArray(data.result))stop('CAPACITY_LIST_UNVERIFIED');
-  for(const db of data.result){
-   if(!Number.isSafeInteger(db.file_size)||db.file_size<0)stop('CAPACITY_SIZE_UNVERIFIED');
-   total+=db.file_size;count++;
-   if(db.uuid===PILOT_DB){if(pilot!==null)stop('CAPACITY_DUPLICATE');pilot=db.file_size;}
-  }
-  if(!Number.isInteger(data.result_info?.total_pages)||data.result_info.total_pages<1)stop('CAPACITY_PAGINATION_UNVERIFIED');
-  if(page>=data.result_info.total_pages)break;
-  if(page===20)stop('CAPACITY_PAGINATION_LIMIT');
- }
- if(pilot===null)stop('PILOT_DATABASE_NOT_FOUND');
- report.capacity={...capacity(pilot,total),databaseCount:count,checkedAt:now()};
+ const inventory=await accountCapacity(page=>cf('/d1/database?per_page=100&page='+page));
+ report.capacity={...inventory,checkedAt:now()};
  if(report.capacity.status==='STOP'&&mode==='collect')stop('STORAGE_GUARDRAIL');
 }
 async function upstream(url){

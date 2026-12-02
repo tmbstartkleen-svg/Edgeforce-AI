@@ -54,6 +54,30 @@ class TestNBA(unittest.TestCase):
         _,q=self.derive()
         self.assertEqual(q["rejection_reasons"],{})
         self.assertEqual(q["reason_combinations"],{})
+    def test_fractional_and_unpadded_clocks(self):
+        for value in ("0:9.8","0:09.8","9.8",":9.8"," 9.8 ",".8","0:0.8","0:00.8"):
+            self.assertEqual(n.slot(1,value),3,value)
+            self.assertEqual(n.slot(5,value),16,value)
+        self.assertEqual(n.slot(2,"9:0"),5)
+        self.assertEqual(n.slot(2,"8:59.999"),5)
+        self.assertEqual(n.slot(2,"9:00.001"),4)
+        for value in ("13:00","12:00.001","0:60","1:90","-1",".","0:1:00","NaN","inf","1e1",None,9.8):
+            self.assertIsNone(n.slot(1,value),value)
+        self.assertIsNone(n.slot(5,"5:00.001"))
+    def test_recovery_retains_totals(self):
+        _,q=self.derive(plays=[{**P[0],"clock_display_value":"0:9.8"},P[1]])
+        self.assertEqual(q["verified_games"],1)
+        self.assertEqual(q["legacy_clock_recovery"],{"MINUTE_SECOND":1})
+        _,q=self.derive(plays=[{**P[0],"clock_display_value":"0:60"},P[1]])
+        self.assertEqual(q["verified_games"],0)
+        self.assertEqual(q["rejection_reasons"]["PLAY_CLOCK_INVALID"],1)
+        self.assertEqual(q["unparsed_clock_samples"],{"0:60 | period=1":1})
+    def test_legacy_accepted_clock_bins_are_stable(self):
+        for period in range(1,8):
+            end=720 if period<=4 else 300
+            for seconds in range(end+1):
+                value=f"{seconds//60}:{seconds%60:02d}"
+                self.assertEqual(n.slot(period,value),n.legacy_slot(period,value))
     def test_large_integer_ids(self):
         self.assertEqual(n.identifier(9007199254740993),9007199254740993)
         self.assertIsNone(n.identifier(float(9007199254740993)))
