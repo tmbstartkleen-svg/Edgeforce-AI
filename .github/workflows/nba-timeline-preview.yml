@@ -8,10 +8,13 @@ on:
       - 'tests/test_nba_timeline_preview.py'
       - '.github/workflows/nba-timeline-preview.yml'
   workflow_dispatch:
+  schedule:
+    - cron: '17 16 * * 1'
 permissions:
   contents: read
 jobs:
   preview:
+    if: github.event_name != 'schedule' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:

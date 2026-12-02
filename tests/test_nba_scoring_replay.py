@@ -74,4 +74,31 @@ class ReplayTests(unittest.TestCase):
         self.assertIsNone(q["mean_recent_effective_games"])
         self.assertIsNone(q["scores"]["recent_smoothed"]["brier"])
         self.assertIsNone(q["recent_skill_vs_personal"]["recent_smoothed"])
+    def test_frozen_champion_and_new_date_shadow(self):
+        rows=[row(1,1,D,q1=0),row(2,1,D+dt.timedelta(days=14),q1=6),row(3,1,D+dt.timedelta(days=28),q1=6)]
+        with patch.object(r,"MIN_PLAYER",2),patch.object(r,"MIN_POPULATION",2),patch.object(r,"SHADOW_START",D+dt.timedelta(days=28)):
+            t=r.replay(rows,D+dt.timedelta(days=29))["targets"]
+        q=t["q1_points_gt_5_5"]
+        self.assertEqual(q["shadow"]["champion"],"personal_smoothed")
+        self.assertEqual(q["shadow"]["evaluations"],1)
+        self.assertEqual(t["q2_points_gt_5_5"]["shadow"]["champion"],"population_shrunk")
+        self.assertAlmostEqual(q["scores"]["prior_recent_blend"]["mean_probability"],.75*.5+.25*3/5.75)
+        self.assertAlmostEqual(q["shadow"]["scores"]["prior_recent_blend"]["brier"],q["scores"]["prior_recent_blend"]["brier"])
+        self.assertFalse(q["shadow"]["automatic_promotion"])
+        self.assertFalse(q["shadow"]["point_in_time_certified"])
+        self.assertEqual(q["shadow"]["status"],"INSUFFICIENT_NEW_DATE_EVIDENCE")
+    def test_shadow_ignores_selection_history_but_retains_training(self):
+        rows=[row(1,1,D),row(2,1,D+dt.timedelta(days=1)),row(3,1,D+dt.timedelta(days=2),q1=0)]
+        with patch.object(r,"SHADOW_START",D+dt.timedelta(days=2)):
+            q=self.run_small(rows)["targets"]["q1_points_gt_5_5"]
+        self.assertEqual(q["evaluations"],2)
+        self.assertEqual(q["shadow"]["evaluations"],1)
+        self.assertEqual(q["shadow"]["observed_rate"],0)
+        self.assertAlmostEqual(q["shadow"]["scores"]["personal_smoothed"]["brier"],.75**2)
+    def test_shadow_empty_does_not_promote_or_fabricate_scores(self):
+        q=self.run_small([row(1,1,D),row(2,1,D+dt.timedelta(days=1))])["targets"]["q1_points_gt_5_5"]
+        self.assertEqual(q["evaluations"],1)
+        self.assertEqual(q["shadow"]["evaluations"],0)
+        self.assertIsNone(q["shadow"]["scores"]["personal_smoothed"]["brier"])
+        self.assertTrue(all(v is None for v in q["shadow"]["brier_skill_vs_champion"].values()))
 if __name__=="__main__":unittest.main()
