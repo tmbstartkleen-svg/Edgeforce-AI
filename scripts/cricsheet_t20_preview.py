@@ -112,6 +112,7 @@ def normalize(gid,data,league,cutoff,today):
             legal_over=0
             for d in deliveries:
                 require(isinstance(d,dict),"DELIVERY_SHAPE")
+                require(legal_over<6 and (idx==0 or totals["runs"]<=summaries[0]["runs"]),"DELIVERY_AFTER_COMPLETION")
                 batter,bowler,non=(d.get(k) for k in ("batter","bowler","non_striker"))
                 require(all(label(x) and x in by_name for x in (batter,bowler,non)) and batter!=non and players[by_name[non]]["team"]==team and batter not in dismissed and non not in dismissed,"DELIVERY_IDENTITY")
                 runs=d.get("runs")
