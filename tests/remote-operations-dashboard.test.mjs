@@ -122,3 +122,17 @@ test('in-game workspace exposes separate score and movement lanes without implyi
  assert.match(panel,/Recent at review time/);
  assert.match(panel,/document.visibilityState==='visible'/);
 });
+
+test('release readiness remains accessible when the regular dashboard fails and resets with operator session',()=>{
+ const panel=read('src/components/WorkspaceReleaseReview.tsx');
+ const worker=read('worker/index.ts');
+ assert.match(ui,/view==='release-review'\?<WorkspaceReleaseReview key=\{sessionRevision\} operatorToken=\{token\}\/>:!snapshot/);
+ assert.match(ui,/setSessionRevision\(n=>n\+1\)/);
+ assert.match(worker,/withDatabaseScope\(\(\)=>workspaceReleaseReview\(request,env\),env,ctx\)/);
+ assert.match(panel,/Launch not certified/);
+ assert.match(panel,/schemaBlockers/);
+ assert.match(panel,/evidenceBlockers/);
+ assert.match(panel,/data\.productionPromotionAuthorized!==false/);
+ assert.match(panel,/request\.isCurrent\(\)/);
+ assert.doesNotMatch(panel,/localStorage|sessionStorage/);
+});
