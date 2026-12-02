@@ -1,5 +1,6 @@
 import datetime as dt
 import json
+import sqlite3
 import sys
 import unittest
 from pathlib import Path
@@ -53,4 +54,26 @@ class AuditTests(unittest.TestCase):
         r,m=s.audit(Broken(),[g],[g],NOW)
         self.assertEqual(r["status"],"AUDIT_UNAVAILABLE");self.assertEqual(r["matched"],0)
         self.assertEqual(m,set());self.assertNotIn("private",str(r))
+    def test_sqlite_actual_query_and_batch_boundary(self):
+        class SqliteDB:
+            def __init__(self):
+                self.db=sqlite3.connect(":memory:");self.db.row_factory=sqlite3.Row;self.calls=0
+                self.db.executescript("""CREATE TABLE warehouse_game_evidence(event_id TEXT PRIMARY KEY,source_event_id TEXT,source_id TEXT,league TEXT,game_date TEXT,observed_at TEXT,completed INTEGER,home_score INTEGER,away_score INTEGER);
+                CREATE TABLE events(id TEXT PRIMARY KEY,start_time TEXT,status TEXT,league TEXT,provider_event_id TEXT,home_team_id TEXT,away_team_id TEXT);
+                CREATE TABLE teams(id TEXT PRIMARY KEY,name TEXT);
+                INSERT INTO teams VALUES('h','Detroit Lions'),('a','Chicago Bears');""")
+            def sql(self,batch):
+                self.calls+=1
+                return [{"results":[dict(r) for r in self.db.execute(query,params)]} for query,params in batch]
+        db=SqliteDB();self.addCleanup(db.db.close);games=[]
+        for i in range(101):
+            g=game(ref=str(900000+i),gid=f"g{i}");games.append(g)
+            if i==100:continue
+            key=s.event_key(g["espn_reference"])
+            db.db.execute("INSERT INTO warehouse_game_evidence VALUES(?,?,?,?,?,?,?,?,?)",(key,g["espn_reference"],"espn-scoreboard-nfl","nfl",g["game_date"],"2026-11-26T22:00:00.000Z",1,35,38 if i==99 else 39))
+            db.db.execute("INSERT INTO events VALUES(?,?,?,?,?,?,?)",(key,"2026-11-26T18:00:00.000Z","STATUS_FINAL","nfl",key,"h","a"))
+        result,matched=s.audit(db,games,games,NOW)
+        self.assertEqual(result["counts"],{"AGREED":99,"SCOREBOARD_NOT_FOUND":1,"SCORE_DISAGREEMENT":1})
+        self.assertEqual(len(matched),99);self.assertEqual(db.calls,3)
+        self.assertEqual(result["status"],"RECONCILIATION_PARTIAL")
 if __name__=="__main__":unittest.main()
