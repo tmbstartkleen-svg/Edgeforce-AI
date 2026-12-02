@@ -78,4 +78,45 @@ class ReceiptTests(unittest.TestCase):
             db.db.execute("UPDATE historical_calibration_receipts SET payload='{}'");db.db.commit()
             with self.assertRaisesRegex(ValueError,"RECEIPT_READBACK"):c.publish(db,receipt)
         finally:db.db.close()
+class CricketReceiptTests(unittest.TestCase):
+    def fixture(self):
+        import cricket_historical_calibration as cr
+        import cricsheet_t20_preview as src
+        from collections import Counter,defaultdict
+        cases=defaultdict(list);skips=defaultdict(Counter);cohort=defaultdict(Counter)
+        for target in cr.TARGETS:
+            for league in src.SOURCES:
+                key=(league,target)
+                cases[key].append({"game_id":league+"g","player_id":"p","game_date":"2026-05-01","actual":1,"mean":1,"outcome":1,"empirical":.4,"smoothed":.5,"population":.3,"population_shrunk":.35})
+                cohort[key].update(recorded=2,role_eligible=1,observed=1)
+                skips[key]["ROLE_NOT_OBSERVED"]=1
+        return {"version":cr.VERSION,"mode":"RETROSPECTIVE_RESEARCH_ONLY","result":"RETROSPECTIVE_EVALUATED","forecast_authorized":False,"model_authorized":False,"point_in_time_certified":False,"independent_result_verification":False,"role_conditioned":True,"persisted_rows":0,"source":"https://cricsheet.org/","license":src.LICENSE,"attribution":src.ATTRIBUTION,"cutoff":"2024-12-03","before":"2026-12-02","latest_source_game":"2026-05-01","finished_at":"2026-12-02T10:00:00+00:00","retention_days":730,"holdout_start":cr.HOLDOUT.isoformat(),"window_role_games":cr.WINDOW,"min_player_observations":cr.MIN_PLAYER,"min_phase_coverage":cr.MIN_COVERAGE,"min_population_observations":cr.MIN_POOL,"population_shrinkage":cr.SHRINK,"evaluation_digest":"a"*64,"source_games":2,"source_player_rows":4,"sources":{k:{"url":v[1],"archive_sha256":"b"*64,"evaluation_digest":"c"*64,"quality":{"accepted_games":1,"player_game_rows":2},"latest_accepted_date":"2026-05-01"} for k,v in src.SOURCES.items()},"targets":cr.all_summaries(cases,skips,cohort)}
+    def test_cricket_competition_receipt(self):
+        r=c.normalize("cricket",self.fixture(),"123","a"*40)
+        self.assertEqual(len(r["metrics"]),10)
+        m=r["metrics"]["runs_full"]
+        self.assertEqual(m["evaluations"],2)
+        self.assertEqual(m["players"],1)
+        self.assertEqual(m["by_league"]["IPL"]["evaluations"],1)
+        self.assertEqual(m["threshold"],19.5)
+        self.assertEqual(len(m["models"]["personal"]["bins"]),10)
+        self.assertNotIn("bins",m["by_league"]["MLC"]["models"]["personal"])
+        self.assertLessEqual(len(c.w.stable(r).encode()),c.MAX_BYTES)
+        db=LocalDB()
+        try:
+            first=c.publish(db,r)
+            self.assertEqual(first,c.publish(db,r))
+            self.assertEqual(first["sport"],"cricket")
+        finally:db.db.close()
+    def test_cricket_reject_bad_scope_and_accounting(self):
+        for reason,mutate in [
+            ("CRICKET_AUTHORIZATION",lambda r:r.update(role_conditioned=False)),
+            ("CRICKET_SOURCE_ACCOUNTING",lambda r:r.update(source_games=3)),
+            ("CRICKET_TARGET_PROTOCOL",lambda r:r["targets"]["runs_full"].update(fixed_statistical_threshold=2.5)),
+            ("CRICKET_COHORT_ACCOUNTING",lambda r:r["targets"]["runs_full"]["overall"]["skipped"].update(ROLE_NOT_OBSERVED=1)),
+            ("CRICKET_SCORE_ACCOUNTING",lambda r:r["targets"]["runs_full"]["overall"]["models"]["population"].update(brier=.123)),
+        ]:
+            r=self.fixture();mutate(r)
+            with self.subTest(reason=reason),self.assertRaisesRegex(ValueError,reason):c.normalize("cricket",r,"123","a"*40)
 if __name__=="__main__":unittest.main()
+
