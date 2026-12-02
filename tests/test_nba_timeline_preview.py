@@ -35,6 +35,25 @@ class TestNBA(unittest.TestCase):
         self.assertEqual(self.derive(boxes=[{**B[0],"three_point_field_goals_made":0},*B[1:]])[1]["verified_games"],0)
         self.assertEqual(self.derive(games=[{**G,"status_type_completed":False}])[1]["eligible_games"],0)
         self.assertEqual(self.derive(boxes=[{**B[0],"points":None},*B[1:]])[1]["verified_games"],0)
+    def test_rejection_diagnostics_are_complete(self):
+        _,q=self.derive(plays=[{**P[0],"team_id":2,"clock_display_value":"13:00"},P[1]])
+        self.assertEqual(q["verified_games"],0)
+        self.assertEqual(q["quarantined_games"],1)
+        self.assertEqual(q["rejection_reasons"]["PLAY_TEAM_MISMATCH"],1)
+        self.assertEqual(q["rejection_reasons"]["PLAY_CLOCK_INVALID"],1)
+        self.assertEqual(sum(q["reason_combinations"].values()),1)
+        self.assertEqual(q["row_diagnostics"]["PLAY_CLOCK_INVALID_ROWS"],1)
+    def test_missing_box_and_date_offsets_reported(self):
+        _,q=self.derive(boxes=[])
+        self.assertEqual(q["rejection_reasons"]["NO_BOX_PLAYERS"],1)
+        self.assertEqual(q["rejection_reasons"]["BOX_TEAM_COVERAGE_INCOMPLETE"],1)
+        _,q=self.derive(plays=[{**P[0],"game_date":D+dt.timedelta(days=1)},P[1]])
+        self.assertEqual(q["rejection_reasons"]["PLAY_DATE_MISMATCH"],1)
+        self.assertEqual(q["row_diagnostics"]["PLAY_DATE_OFFSET_1"],1)
+    def test_success_has_no_rejection_reasons(self):
+        _,q=self.derive()
+        self.assertEqual(q["rejection_reasons"],{})
+        self.assertEqual(q["reason_combinations"],{})
     def test_large_integer_ids(self):
         self.assertEqual(n.identifier(9007199254740993),9007199254740993)
         self.assertIsNone(n.identifier(float(9007199254740993)))
