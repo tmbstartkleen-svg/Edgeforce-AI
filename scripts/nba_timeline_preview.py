@@ -15,6 +15,7 @@ from decimal import Decimal
 from pathlib import Path
 from zoneinfo import ZoneInfo
 from nba_scoring_replay import replay
+from nba_exposure_source_audit import audit as audit_exposure
 
 BASE="https://github.com/sportsdataverse/sportsdataverse-data/releases/download/"
 ASSETS={
@@ -22,6 +23,7 @@ ASSETS={
     "box":("espn_nba_player_boxscores/player_box_{season}.parquet",["game_id","game_date","athlete_id","team_id","did_not_play","points","three_point_field_goals_made","free_throws_made"]),
     "plays":("espn_nba_pbp/play_by_play_{season}.parquet",["game_id","id","game_date","period_number","clock_display_value","team_id","athlete_id_1","scoring_play","score_value"])
 }
+OPTIONAL_COLUMNS={"box":["minutes","starter"],"plays":["type_text","athlete_id_2"]}
 METRICS=("points","three_point_field_goals_made","free_throws_made")
 VERSION="nba-clock-scoring-v3"
 
@@ -242,7 +244,8 @@ def download(kind,season,directory):
     table=pq.ParquetFile(path)
     if table.metadata.num_rows>1_000_000 or not set(columns)<=set(table.schema_arrow.names):
         raise ValueError("SOURCE_SCHEMA_OR_ROW_LIMIT")
-    return table.read(columns=columns).to_pylist(),{"url":url,"sha256":sha.hexdigest(),"bytes":size,"rows":table.metadata.num_rows}
+    optional=[c for c in OPTIONAL_COLUMNS.get(kind,[]) if c in table.schema_arrow.names]
+    return table.read(columns=columns+optional).to_pylist(),{"url":url,"sha256":sha.hexdigest(),"bytes":size,"rows":table.metadata.num_rows,"optional_columns":{c:str(table.schema_arrow.field(c).type) if c in optional else None for c in OPTIONAL_COLUMNS.get(kind,[])}}
 
 def main():
     today=dt.datetime.now(ZoneInfo("America/New_York")).date()
@@ -258,6 +261,7 @@ def main():
             if quality["verified_games"]==0 or quality["timeline_rows"]==0:
                 raise ValueError("NO_RECONCILED_NBA_GAMES")
             report["scoring_replay"]=replay(rows,today)
+            report["exposure_source_audit"]=audit_exposure(rows,datasets["box"],datasets["plays"],identifier=identifier,day=day,clock_seconds=clock_seconds)
         report["result"]="PREVIEW"
     except Exception as exc:
         report["result"]="STOPPED";report["error"]=str(exc)[:200]

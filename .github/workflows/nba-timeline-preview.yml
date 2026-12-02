@@ -4,6 +4,8 @@ on:
     paths:
       - 'scripts/nba_timeline_preview.py'
       - 'scripts/nba_scoring_replay.py'
+      - 'scripts/nba_exposure_source_audit.py'
+      - 'tests/test_nba_exposure_source_audit.py'
       - 'tests/test_nba_scoring_replay.py'
       - 'tests/test_nba_timeline_preview.py'
       - '.github/workflows/nba-timeline-preview.yml'
@@ -24,6 +26,7 @@ jobs:
           python-version: '3.12'
       - run: python -m unittest discover -s tests -p test_nba_timeline_preview.py -v
       - run: python -m unittest discover -s tests -p test_nba_scoring_replay.py -v
+      - run: python -m unittest discover -s tests -p test_nba_exposure_source_audit.py -v
       - run: python -m pip install pyarrow==22.0.0
       - run: python scripts/nba_timeline_preview.py
       - uses: actions/upload-artifact@v4
