@@ -8,57 +8,136 @@ from collections import Counter, defaultdict
 from decimal import Decimal
 from nba_exposure_source_audit import minutes_seconds
 
-VERSION="nba-substitution-direction-probe-v1"
+VERSION="nba-substitution-direction-probe-v2"
 DIRECTIONS=("ATHLETE_1_IN","ATHLETE_2_IN")
 MAX_ROWS=30000
 MAX_EVENTS=1000000
+MAX_TEAM_CLOCK_EXCHANGES = 8
 ZERO=Decimal(0)
 
 def period_length(q):
     return Decimal(720 if q<=4 else 300)
 
+def reconcile_exchanges(before, changes):
+    """Resolve a team's exchanges at one clock without using feed order."""
+    if len(changes) > MAX_TEAM_CLOCK_EXCHANGES:
+        return None, "SIMULTANEOUS_EXCHANGE_LIMIT"
+
+    # One incoming and one outgoing edge per player at most. Distinct feed
+    # events with identical pairs count as repeated edges, as do forks/joins.
+    entrants = {incoming for incoming, _ in changes}
+    successors = {outgoing: incoming for incoming, outgoing in changes}
+    exits = successors.keys()
+    if len(entrants) != len(changes) or len(exits) != len(changes):
+        return None, "SIMULTANEOUS_EXCHANGES_AMBIGUOUS"
+
+    # Every edge must lie on an open path. A closed loop has no net change
+    # and supplies no evidence for a simultaneous exchange of lineup members.
+    visited = set()
+    for player in exits - entrants:
+        while player in successors:
+            visited.add(player)
+            player = successors[player]
+    if len(visited) != len(changes):
+        return None, "SIMULTANEOUS_EXCHANGES_AMBIGUOUS"
+
+    # An enabled exchange requires its outgoing player on court and its
+    # incoming player off court. Enabled exchanges cannot share a player:
+    # the two edges at a shared player require opposite membership states.
+    # Applying every enabled edge therefore preserves all feasible continuations.
+    after = set(before)
+    pending = set(changes)
+    while pending:
+        ready = {(incoming, outgoing) for incoming, outgoing in pending
+                 if outgoing in after and incoming not in after}
+        if not ready:
+            return None, "IMPOSSIBLE_LINEUP_TRANSITION"
+        after.difference_update(outgoing for _, outgoing in ready)
+        after.update(incoming for incoming, _ in ready)
+        pending.difference_update(ready)
+
+    # Each directed edge is consumed once. Net entries/exits fix the final
+    # lineup across all legal orders, and intermediate states earn zero time.
+    return after, None
+
+
 def run_hypothesis(players,starters,events,periods,direction):
-    """Apply simultaneous distinct exchanges; reject chains and ambiguous states."""
-    teams=set(players.values())
-    if len(teams)!=2 or set(starters)!=teams or any(len(starters[t])!=5 or any(players.get(p)!=t for p in starters[t]) for t in teams):
-        return None,"STARTER_LINEUP_INVALID"
-    if direction not in DIRECTIONS:raise ValueError("UNKNOWN_DIRECTION")
-    active={t:set(starters[t]) for t in teams}
-    totals={p:ZERO for p in players}
-    checked=0;boundary=0;swaps=0;scoring_mismatch=0
-    for q in periods:
-        previous=period_length(q)
-        # No assumption of a new starting five: carry end-of-period lineup.
-        for clock,group in sorted(events.get(q,{}).items(),reverse=True):
-            if not ZERO<=clock<=previous:return None,"CLOCK_ORDER_INVALID"
+    """Apply only defensible exchanges and check scorer and exposure evidence."""
+    teams = set(players.values())
+    if len(teams) != 2 or set(starters) != teams:
+        return None, "STARTER_LINEUP_INVALID"
+    active = {team: set(starters[team]) for team in teams}
+    if any(len(starters[team]) != 5 or len(lineup) != 5 or any(players.get(p) != team for p in lineup)
+           for team, lineup in active.items()):
+        return None, "STARTER_LINEUP_INVALID"
+    if direction not in DIRECTIONS:
+        raise ValueError("UNKNOWN_DIRECTION")
+
+    totals = {p: ZERO for p in players}
+    checked = boundary = swaps = scoring_mismatch = chain_batches = 0
+    for period in periods:
+        previous = period_length(period)
+        # Carry the end-of-period lineup into the next period.
+        for clock, group in sorted(events.get(period, {}).items(), reverse=True):
+            if not ZERO <= clock <= previous:
+                return None, "CLOCK_ORDER_INVALID"
             for lineup in active.values():
-                for p in lineup:totals[p]+=previous-clock
-            previous=clock
-            by_team=defaultdict(list)
-            for team,p1,p2 in group["subs"]:
-                incoming,outgoing=(p1,p2) if direction=="ATHLETE_1_IN" else (p2,p1)
-                by_team[team].append((incoming,outgoing))
-            for team,changes in by_team.items():
-                entrants={p[0] for p in changes};exits={p[1] for p in changes}
-                if len(entrants)!=len(changes) or len(exits)!=len(changes) or entrants&exits:
-                    return None,"SIMULTANEOUS_EXCHANGES_AMBIGUOUS"
-                if not exits<=active[team] or entrants&active[team]:
-                    return None,"IMPOSSIBLE_LINEUP_TRANSITION"
-                after=(active[team]-exits)|entrants
-                if len(after)!=5:return None,"LINEUP_SIZE_INVALID"
-                active[team]=after;swaps+=len(changes)
-            for team,p in group["scoring"]:
-                # Clock alone cannot order a score versus a same-team substitution.
-                if team in by_team:
-                    boundary+=1;continue
-                checked+=1
-                if p not in active[team]:scoring_mismatch+=1
+                for p in lineup:
+                    totals[p] += previous - clock
+            previous = clock
+
+            by_team = defaultdict(list)
+            for team, p1, p2 in group["subs"]:
+                if team not in teams or p1 == p2 or players.get(p1) != team or players.get(p2) != team:
+                    return None, "SUBSTITUTION_IDENTITY_INVALID"
+                incoming, outgoing = (p1, p2) if direction == "ATHLETE_1_IN" else (p2, p1)
+                by_team[team].append((incoming, outgoing))
+            after = {}
+            for team, changes in sorted(by_team.items()):
+                lineup, reason = reconcile_exchanges(active[team], changes)
+                if reason:
+                    return None, reason
+                if len(lineup) != 5:
+                    return None, "LINEUP_SIZE_INVALID"
+                after[team] = lineup
+                swaps += len(changes)
+                entrants, exits = map(set, zip(*changes))
+                if entrants & exits:
+                    chain_batches += 1
+
+            for team, p in group["scoring"]:
+                if team not in teams or players.get(p) != team:
+                    return None, "SCORING_IDENTITY_INVALID"
+                if team in after:
+                    # Require membership at a boundary, without relying on
+                    # the order of the score or on a transient lineup.
+                    if p not in active[team] and p not in after[team]:
+                        return None, "SAME_CLOCK_SCORER_NOT_ON_EITHER_BOUNDARY"
+                    boundary += 1
+                else:
+                    checked += 1
+                    if p not in active[team]:
+                        scoring_mismatch += 1
+            active.update(after)
+
         for lineup in active.values():
-            for p in lineup:totals[p]+=previous
-    duration=sum((period_length(q) for q in periods),ZERO)
-    if any(t<0 or t>duration for t in totals.values()) or any(sum(totals[p] for p in players if players[p]==team)!=5*duration for team in teams):
+            for p in lineup:
+                totals[p] += previous
+
+    duration = sum((period_length(period) for period in periods), ZERO)
+    if any(t < 0 or t > duration for t in totals.values()) or any(
+        sum(totals[p] for p in players if players[p] == team) != 5 * duration for team in teams
+    ):
         raise ValueError("EXPOSURE_CONSERVATION")
-    return {"totals":totals,"swaps":swaps,"scoring_checked":checked,"scoring_boundary_excluded":boundary,"scoring_mismatches":scoring_mismatch},None
+    return {
+        "totals": totals,
+        "swaps": swaps,
+        "scoring_checked": checked,
+        "scoring_boundary_excluded": boundary,
+        "scoring_mismatches": scoring_mismatch,
+        "chain_batches": chain_batches,
+    }, None
+
 
 def probe(rows,boxes,plays,*,identifier,day,clock_seconds):
     if not isinstance(rows,list) or len(rows)>MAX_ROWS or len(plays)>MAX_EVENTS:
@@ -140,9 +219,11 @@ def probe(rows,boxes,plays,*,identifier,day,clock_seconds):
                 if reason:
                     reasons[scope][direction][reason]+=1;verdicts[direction]=False;continue
                 c["legal_transition_games"]+=1
-                for k in ("swaps","scoring_checked","scoring_boundary_excluded","scoring_mismatches"):c[k]+=out[k]
+                for k in ("swaps","scoring_checked","scoring_boundary_excluded","scoring_mismatches","chain_batches"):c[k]+=out[k]
                 clean=out["scoring_checked"]>0 and out["scoring_mismatches"]==0
-                if clean:c["scoring_consistent_games"]+=1
+                if clean:
+                    c["scoring_consistent_games"]+=1
+                    if out["chain_batches"]:c["scoring_consistent_chain_games"]+=1
                 else:reasons[scope][direction]["SCORER_NOT_ACTIVE_OR_NO_CHECKS"]+=1
                 verdicts[direction]=clean
                 if scope=="full_game_carry" and minute_complete:
@@ -156,4 +237,4 @@ def probe(rows,boxes,plays,*,identifier,day,clock_seconds):
             paired[scope][label]+=1
     for scope in stats:
         if sum(paired[scope].values())!=eligibility["common_games"]:raise ValueError("DIRECTION_ACCOUNTING")
-    return {"version":VERSION,"scope":"SCORING_RECONCILED_GAMES_ONLY","games":len(roster),"common_eligible_games":eligibility["common_games"],"full_game_box_comparable_games":eligibility["full_game_box_comparable_games"],"excluded_game_reasons":dict(sorted(excluded.items())),"hypotheses":{scope:{d:{"counts":dict(sorted(stats[scope][d].items())),"rejections":dict(sorted(reasons[scope][d].items()))} for d in DIRECTIONS} for scope in stats},"paired_scoring_consistency":{scope:dict(sorted(c.items())) for scope,c in paired.items()},"minute_tolerance_seconds":[30,60],"same_clock_scoring_excluded":True,"period_boundary_carry_is_hypothesis":True,"direction_certified":False,"minutes_certified":False,"model_authorized":False,"persisted_rows":0}
+    return {"version":VERSION,"scope":"SCORING_RECONCILED_GAMES_ONLY","games":len(roster),"common_eligible_games":eligibility["common_games"],"full_game_box_comparable_games":eligibility["full_game_box_comparable_games"],"excluded_game_reasons":dict(sorted(excluded.items())),"hypotheses":{scope:{d:{"counts":dict(sorted(stats[scope][d].items())),"rejections":dict(sorted(reasons[scope][d].items()))} for d in DIRECTIONS} for scope in stats},"paired_scoring_consistency":{scope:dict(sorted(c.items())) for scope,c in paired.items()},"minute_tolerance_seconds":[30,60],"same_clock_scoring_excluded":True,"same_clock_scorer_requires_boundary_membership":True,"max_exchanges_per_team_clock":MAX_TEAM_CLOCK_EXCHANGES,"period_boundary_carry_is_hypothesis":True,"direction_certified":False,"minutes_certified":False,"model_authorized":False,"persisted_rows":0}
