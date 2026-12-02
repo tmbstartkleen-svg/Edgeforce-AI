@@ -6,6 +6,12 @@ on:
       - 'scripts/lib/daily-sports-*.mjs'
       - 'tests/daily-sports-warehouse.test.mjs'
       - '.github/workflows/daily-sports-warehouse.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/daily-sports-warehouse.mjs'
+      - 'scripts/lib/daily-sports-*.mjs'
+      - '.github/workflows/daily-sports-warehouse.yml'
   schedule:
     - cron: '15 8 * * *'
   workflow_dispatch:
@@ -40,7 +46,7 @@ jobs:
       - run: node --test tests/daily-sports-warehouse.test.mjs
   collect:
     needs: validate
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     concurrency:
@@ -49,7 +55,7 @@ jobs:
     env:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
-      WAREHOUSE_MODE: ${{ github.event_name == 'schedule' && 'collect' || inputs.mode || 'preview' }}
+      WAREHOUSE_MODE: ${{ (github.event_name == 'schedule' || github.event_name == 'push') && 'collect' || inputs.mode || 'preview' }}
       WAREHOUSE_LEAGUE: ${{ inputs.league || 'all' }}
       WAREHOUSE_RETENTION_DAYS: ${{ vars.WAREHOUSE_RETENTION_DAYS || '730' }}
       WAREHOUSE_FROM: ${{ inputs.from }}
