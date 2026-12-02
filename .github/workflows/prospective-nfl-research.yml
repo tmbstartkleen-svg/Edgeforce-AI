@@ -3,15 +3,18 @@ on:
   pull_request:
     paths:
       - 'scripts/prospective_nfl_research.py'
+      - 'scripts/prospective_nfl_scoreboard.py'
       - 'scripts/prospective_nfl_receipt.py'
       - 'scripts/nflverse_warehouse.py'
       - 'tests/test_prospective_nfl_research.py'
+      - 'tests/test_prospective_nfl_scoreboard.py'
       - 'tests/test_prospective_nfl_receipt.py'
       - '.github/workflows/prospective-nfl-research.yml'
   push:
     branches: [main]
     paths:
       - 'scripts/prospective_nfl_research.py'
+      - 'scripts/prospective_nfl_scoreboard.py'
       - 'scripts/prospective_nfl_receipt.py'
       - '.github/workflows/prospective-nfl-research.yml'
   schedule:
@@ -36,6 +39,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m unittest discover -s tests -p test_prospective_nfl_research.py -v
+      - run: python -m unittest discover -s tests -p test_prospective_nfl_scoreboard.py -v
       - run: python -m unittest discover -s tests -p test_prospective_nfl_receipt.py -v
       - name: Verify actual NFL schedule contract without credentials
         run: python scripts/prospective_nfl_research.py
@@ -77,6 +81,8 @@ jobs:
               print(k,":",r.get(k,"N/A"))
           if "accuracy" in r:
               print("Accuracy:",r["accuracy"])
+          if "scoreboard_reconciliation" in r:
+              print("Scoreboard reconciliation:",r["scoreboard_reconciliation"])
           print("Research only. Reported scheduled kickoff and source-reported scores; no independent start/result certification or production authorization.")
           PY
       - uses: actions/upload-artifact@v4
