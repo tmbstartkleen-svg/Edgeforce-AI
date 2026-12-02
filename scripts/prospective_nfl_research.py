@@ -249,6 +249,7 @@ def main():
     except Exception as exc:
         report["error"]=str(exc)[:180];raise
     finally:
+        report["finished_at"]=iso(dt.datetime.now(UTC))
         Path("prospective-nfl-report.json").write_text(json.dumps(report,indent=2,allow_nan=False)+"\n")
         print(json.dumps(report,allow_nan=False))
 if __name__=="__main__":main()

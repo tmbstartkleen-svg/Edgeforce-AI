@@ -20,6 +20,7 @@ import {d1PilotPlayerHistoryResearch} from './d1-pilot-player-history-research';
 import {d1PilotPlayerDirectory} from './d1-pilot-player-directory';
 import {d1PilotMlbHistory} from './d1-pilot-mlb-history';
 import {d1PilotCalibration} from './d1-pilot-calibration';
+import {d1PilotProspective} from './d1-pilot-prospective';
 import {playerIntelligenceAsset} from './player-intelligence-dashboard';
 type Env={CRON_SECRET?:string;INGEST_SECRET?:string;INTELLIGENCE_D1_WRITE_ENABLED?:string;SPORTS_D1_WRITE_ENABLED?:string;SPORTS_SCORE_COLLECT_ENABLED?:string;STORAGE_STEWARD_SCHEDULE_ENABLED?:string;SOURCE_FRESHNESS_SCHEDULE_ENABLED?:string;INTELLIGENCE_DB?:any};
 export default {
@@ -43,6 +44,7 @@ export default {
   if(pathname==='/api/operations/d1-pilot/player-directory')return d1PilotPlayerDirectory(request,env);
   if(pathname==='/api/operations/d1-pilot/mlb-history')return d1PilotMlbHistory(request,env);
   if(pathname==='/api/operations/d1-pilot/calibration')return d1PilotCalibration(request,env);
+  if(pathname==='/api/operations/d1-pilot/prospective-calibration')return d1PilotProspective(request,env);
   if(pathname==='/player-intelligence'||pathname==='/player-intelligence/style.css'||pathname==='/player-intelligence/app.js')return Promise.resolve(playerIntelligenceAsset(request));
   if(pathname==='/api/operations/d1-pilot/market-snapshots')return d1PilotMarketRead(request,env);
   if(pathname==='/api/operations/d1-pilot/score-coverage')return d1ScoreCoverage(request,env);

@@ -3,13 +3,16 @@ on:
   pull_request:
     paths:
       - 'scripts/prospective_nfl_research.py'
+      - 'scripts/prospective_nfl_receipt.py'
       - 'scripts/nflverse_warehouse.py'
       - 'tests/test_prospective_nfl_research.py'
+      - 'tests/test_prospective_nfl_receipt.py'
       - '.github/workflows/prospective-nfl-research.yml'
   push:
     branches: [main]
     paths:
       - 'scripts/prospective_nfl_research.py'
+      - 'scripts/prospective_nfl_receipt.py'
       - '.github/workflows/prospective-nfl-research.yml'
   schedule:
     - cron: '40 11 * * *'
@@ -33,6 +36,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m unittest discover -s tests -p test_prospective_nfl_research.py -v
+      - run: python -m unittest discover -s tests -p test_prospective_nfl_receipt.py -v
       - name: Verify actual NFL schedule contract without credentials
         run: python scripts/prospective_nfl_research.py
       - uses: actions/upload-artifact@v4
@@ -60,6 +64,8 @@ jobs:
         with:
           python-version: '3.12'
       - run: python scripts/prospective_nfl_research.py
+      - name: Publish completed prospective aggregate receipt
+        run: python scripts/prospective_nfl_receipt.py
       - name: Summarize locked estimates and observed outcome evidence
         if: always()
         run: |
