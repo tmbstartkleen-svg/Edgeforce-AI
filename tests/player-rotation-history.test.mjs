@@ -50,6 +50,10 @@ test('rotation reconstructs explicit playing and bench stints and separates prod
  const windows=p.windows.filter(w=>w.widthMs===minutes(1));
  assert.equal(windows.length,12);assert.equal(windows[0].metrics.find(m=>m.key==='points').total,0);
  assert.equal(windows[1].metrics.find(m=>m.key==='points').duringParticipation,2);
+ assert.equal(windows[1].metrics.find(m=>m.key==='points').statBeforeWindow,0);
+ assert.equal(windows[1].metrics.find(m=>m.key==='points').retrospectiveRemainingGameTotal,8);
+ assert.equal(windows[2].metrics.find(m=>m.key==='points').statBeforeWindow,2);
+ assert.equal(windows[2].metrics.find(m=>m.key==='points').retrospectiveRemainingGameTotal,6);
  assert.equal(windows[6].playingMs,0);assert.equal(windows[6].benchMs,minutes(1));
  assert.equal(windows[11].metrics.find(m=>m.key==='technical_fouls').outsideParticipation,1);
  assert.equal(windows[0].remainingGamePlayingMs,minutes(24));assert.equal(windows[6].remainingGamePlayingMs,minutes(18));
