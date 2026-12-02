@@ -1,0 +1,60 @@
+name: V233 cricket historical calibration
+on:
+  pull_request:
+    paths:
+      - 'scripts/cricket_historical_calibration.py'
+      - 'scripts/cricsheet_warehouse.py'
+      - 'scripts/cricsheet_t20_preview.py'
+      - 'scripts/nfl_historical_calibration.py'
+      - 'scripts/nflverse_warehouse.py'
+      - 'tests/test_cricket_historical_calibration.py'
+      - '.github/workflows/cricket-historical-calibration.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/cricket_historical_calibration.py'
+      - '.github/workflows/cricket-historical-calibration.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p 'test_cricsheet*.py' -v
+      - run: python -m unittest discover -s tests -p test_cricket_historical_calibration.py -v
+      - name: Replay actual source archives without credentials
+        run: python scripts/cricket_historical_calibration.py
+      - name: Validate actual replay accounting and report sample quality
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          r=json.load(open("cricket-historical-calibration.json"))
+          assert r["result"]=="RETROSPECTIVE_EVALUATED"
+          assert r["persisted_rows"]==0 and r["forecast_authorized"] is False and r["point_in_time_certified"] is False
+          assert len(r["targets"])==10
+          print("## Historical cricket calibration")
+          print("Source games:",r["source_games"],"; observed player-game rows:",r["source_player_rows"])
+          print("| Target | Evaluations | Population Brier | Personal Brier | Shrunk Brier | Status |")
+          print("|---|---:|---:|---:|---:|---|")
+          for key,target in r["targets"].items():
+              m=target["overall"]
+              assert m["evaluated_player_games"]+sum(m["skipped"].values())==m["holdout_recorded_rows"]
+              assert m["evaluated_player_games"]==sum(x["evaluated_player_games"] for x in target["by_league"].values())
+              for model in m["models"].values():
+                  assert model["brier"] is None if not m["evaluated_player_games"] else 0<=model["brier"]<=1
+              print(f"| {key} | {m['evaluated_player_games']} | {m['models']['population']['brier']} | {m['models']['empirical']['brier']} | {m['models']['population_shrunk']['brier']} | {m['status']} |")
+          print("Role/phase-conditioned retrospective research only; no production authorization.")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cricket-historical-calibration-evidence
+          path: cricket-historical-calibration.json
+          if-no-files-found: warn
+          retention-days: 30
