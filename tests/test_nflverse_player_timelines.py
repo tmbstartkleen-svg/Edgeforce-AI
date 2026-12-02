@@ -20,10 +20,10 @@ def person(pid,team,opp,stats):
     p={"game_id":GID,"player_id":pid,"player_name":"Test "+pid,"team":team,"opponent":opp,"position":"QB","game_date":DATE,"stats":stats}
     p["row_hash"]=w.digest(p)
     return p
-PLAYERS=[person(PID,"BUF","KC",{"passing_yards":23,"passing_tds":1,"rushing_yards":-2}),person(RID,"KC","BUF",{"receiving_yards":23,"receptions":2,"receiving_tds":1})]
+PLAYERS=[person(PID,"BUF","KC",{"passing_yards":23,"passing_tds":1,"rushing_yards":-2}),person(RID,"BUF","KC",{"receiving_yards":23,"receptions":2,"receiving_tds":1})]
 def play(id,q,clock,**kw):
     r={k:"" for k in t.REQUIRED}
-    r.update(game_id=GID,play_id=str(id),drive="1",game_date=DATE,home_team="BUF",away_team="KC",qtr=str(q),quarter_seconds_remaining=str(clock),play_type="pass",two_point_attempt="0",total_home_score="28",total_away_score="24")
+    r.update(game_id=GID,play_id=str(id),drive="1",game_date=DATE,home_team="BUF",away_team="KC",posteam="BUF",qtr=str(q),quarter_seconds_remaining=str(clock),play_type="pass",two_point_attempt="0",total_home_score="28",total_away_score="24")
     r.update({k:str(v) for k,v in kw.items()})
     return r
 PLAYS=[
@@ -60,6 +60,7 @@ class TimelineTest(unittest.TestCase):
         self.assertEqual(derive(PLAYS+[PLAYS[0]])[0],derive()[0])
         self.assertFalse(derive(PLAYS+[{**PLAYS[0],"passing_yards":"99"}])[0])
         self.assertFalse(derive([{**r,"total_home_score":"27"} for r in PLAYS])[0])
+        self.assertFalse(derive([{**PLAYS[0],"posteam":"KC"},*PLAYS[1:]])[0])
         self.assertFalse(derive([{**PLAYS[0],"quarter_seconds_remaining":"NA"},*PLAYS[1:]])[0])
         skipped=play(4,3,100,play_type="no_play",passer_player_id=PID,passing_yards=1000)
         two=play(5,4,100,two_point_attempt=1,passer_player_id=PID,passing_yards=1000)
