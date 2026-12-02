@@ -1,0 +1,182 @@
+"""V205 NBA source preview. No persistence or forecast authorization.
+SportsDataverse/hoopR NBA data (ESPN upstream); publisher states CC BY 4.0.
+Upstream rights and production source approval remain separate gates.
+"""
+import datetime as dt
+import hashlib
+import json
+import math
+import re
+import tempfile
+import urllib.request
+import urllib.parse
+from collections import defaultdict
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+BASE="https://github.com/sportsdataverse/sportsdataverse-data/releases/download/"
+ASSETS={
+    "schedule":("espn_nba_schedules/nba_schedule_{season}.parquet",["game_id","game_date","status_type_completed","status_type_name","home_id","away_id","home_score","away_score"]),
+    "box":("espn_nba_player_boxscores/player_box_{season}.parquet",["game_id","game_date","athlete_id","team_id","did_not_play","points","three_point_field_goals_made","free_throws_made"]),
+    "plays":("espn_nba_pbp/play_by_play_{season}.parquet",["game_id","id","game_date","period_number","clock_display_value","team_id","athlete_id_1","scoring_play","score_value"])
+}
+METRICS=("points","three_point_field_goals_made","free_throws_made")
+VERSION="nba-clock-scoring-v1"
+
+def integer(v):
+    if isinstance(v,bool) or v is None:
+        return None
+    if isinstance(v,int):
+        return v
+    if isinstance(v,float) and math.isfinite(v) and v.is_integer() and abs(v)<2**53:
+        return int(v)
+    if isinstance(v,str) and re.fullmatch(r"\d+",v):
+        return int(v)
+    return None
+
+def identifier(v):
+    n=integer(v)
+    return n if n is not None and n>0 else None
+
+def day(v):
+    if isinstance(v,dt.datetime):
+        return v.date()
+    if isinstance(v,dt.date):
+        return v
+    if isinstance(v,str):
+        try:
+            return dt.date.fromisoformat(v)
+        except ValueError:
+            pass
+    return None
+
+def slot(period,clock):
+    q=integer(period)
+    if q is None or not 1<=q<=20 or not isinstance(clock,str):
+        return None
+    if re.fullmatch(r"\d{1,2}:[0-5]\d(?:\.\d+)?",clock):
+        m,s=clock.split(":");seconds=int(m)*60+float(s)
+    elif re.fullmatch(r"\d{1,2}(?:\.\d+)?",clock):
+        seconds=float(clock)
+    else:
+        return None
+    if not 0<=seconds<=(720 if q<=4 else 300):
+        return None
+    return (q-1)*4+min(3,int((720-seconds)//180)) if q<=4 else 16
+
+def reconcile(schedules,boxes,plays,cutoff,today):
+    games={};bad=set()
+    for row in schedules:
+        g=identifier(row["game_id"]);d=day(row["game_date"])
+        h=identifier(row["home_id"]);a=identifier(row["away_id"])
+        hs=integer(row["home_score"]);aws=integer(row["away_score"])
+        if not g or not d or not cutoff<=d<=today or row["status_type_completed"] is not True or row["status_type_name"]!="STATUS_FINAL":
+            continue
+        if not h or not a or h==a or hs is None or aws is None or min(hs,aws)<1:
+            continue
+        record=(d,h,a,hs,aws)
+        if g in games and games[g]!=record:
+            bad.add(g)
+        games[g]=record
+    roster=defaultdict(dict)
+    for row in boxes:
+        g=identifier(row["game_id"])
+        if g not in games:
+            continue
+        if row["did_not_play"] is True:
+            continue
+        pid=identifier(row["athlete_id"]);team=identifier(row["team_id"])
+        totals=tuple(integer(row[k]) for k in METRICS)
+        if row["did_not_play"] is not False or not pid or team not in games[g][1:3] or day(row["game_date"])!=games[g][0] or any(n is None or n<0 for n in totals):
+            bad.add(g);continue
+        item=(team,totals)
+        if pid in roster[g] and roster[g][pid]!=item:
+            bad.add(g)
+        roster[g][pid]=item
+    bins=defaultdict(lambda:[[0]*17 for _ in METRICS])
+    seen={};game_plays=set()
+    for row in plays:
+        g=identifier(row["game_id"])
+        if g not in games:
+            continue
+        if day(row["game_date"])!=games[g][0]:
+            bad.add(g);continue
+        if row["scoring_play"] is not True:
+            if row["scoring_play"] is None:
+                bad.add(g)
+            continue
+        game_plays.add(g)
+        play=identifier(row["id"]);pid=identifier(row["athlete_id_1"]);team=identifier(row["team_id"])
+        s=slot(row["period_number"],row["clock_display_value"]);points=integer(row["score_value"])
+        if not play or not pid or pid not in roster[g] or team!=roster[g][pid][0] or s is None or points not in (1,2,3):
+            bad.add(g);continue
+        signature=(pid,team,s,points)
+        if (g,play) in seen:
+            if seen[g,play]!=signature:
+                bad.add(g)
+            continue
+        seen[g,play]=signature
+        b=bins[g,pid];b[0][s]+=points;b[1][s]+=int(points==3);b[2][s]+=int(points==1)
+    out=[];quality={"eligible_games":len(games),"verified_games":0,"quarantined_games":0,"timeline_rows":0,"mismatched_player_rows":0}
+    for g,(d,h,a,hs,aws) in sorted(games.items()):
+        p=roster[g]
+        if g in bad or g not in game_plays or not p or {v[0] for v in p.values()}!={h,a} or sum(v[1][0] for v in p.values() if v[0]==h)!=hs or sum(v[1][0] for v in p.values() if v[0]==a)!=aws:
+            quality["quarantined_games"]+=1;continue
+        rows=[];mismatch=0
+        for pid,(team,totals) in sorted(p.items()):
+            values=bins[g,pid]
+            if tuple(map(sum,values))!=totals:
+                mismatch+=1;continue
+            rows.append({"game_id":g,"player_id":pid,"team_id":team,"game_date":d.isoformat(),"metrics":{k:{"bins":b,"total":total} for k,b,total in zip(METRICS,values,totals)}})
+        quality["mismatched_player_rows"]+=mismatch
+        if mismatch:
+            quality["quarantined_games"]+=1;continue
+        out.extend(rows);quality["verified_games"]+=1
+    quality["timeline_rows"]=len(out)
+    return out,quality
+
+def download(kind,season,directory):
+    rel,columns=ASSETS[kind]
+    url=BASE+rel.format(season=season)
+    path=Path(directory)/(kind+".parquet")
+    sha=hashlib.sha256();size=0
+    req=urllib.request.Request(url,headers={"User-Agent":"EdgeForce-NBA-research/205"})
+    with urllib.request.urlopen(req,timeout=60) as res,path.open("wb") as f:
+        parsed=urllib.parse.urlparse(res.geturl())
+        if parsed.scheme!="https" or parsed.hostname not in {"github.com","release-assets.githubusercontent.com","objects.githubusercontent.com"}:
+            raise ValueError("UNAPPROVED_REDIRECT")
+        while chunk:=res.read(1024*1024):
+            size+=len(chunk)
+            if size>60_000_000:
+                raise ValueError("SOURCE_ASSET_SIZE_CAP")
+            f.write(chunk);sha.update(chunk)
+    if not size:
+        raise ValueError("EMPTY_SOURCE_ASSET")
+    import pyarrow.parquet as pq
+    table=pq.ParquetFile(path)
+    if table.metadata.num_rows>1_000_000 or not set(columns)<=set(table.schema_arrow.names):
+        raise ValueError("SOURCE_SCHEMA_OR_ROW_LIMIT")
+    return table.read(columns=columns).to_pylist(),{"url":url,"sha256":sha.hexdigest(),"bytes":size,"rows":table.metadata.num_rows}
+
+def main():
+    today=dt.datetime.now(ZoneInfo("America/New_York")).date()
+    season=today.year+int(today.month>=10)
+    report={"mode":"preview","version":VERSION,"season":season,"source":"SportsDataverse/hoopR NBA; upstream ESPN","publisher_license":"https://github.com/sportsdataverse/hoopR-nba-data/blob/main/LICENSE.md","production_rights_certified":False,"model_authorized":False,"persisted_rows":0,"assets":[]}
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            datasets={}
+            for kind in ASSETS:
+                datasets[kind],asset=download(kind,season,d);report["assets"].append({"kind":kind,**asset})
+            _,quality=reconcile(datasets["schedule"],datasets["box"],datasets["plays"],today-dt.timedelta(days=729),today)
+            report["quality"]=quality
+            if quality["verified_games"]==0 or quality["timeline_rows"]==0:
+                raise ValueError("NO_RECONCILED_NBA_GAMES")
+        report["result"]="PREVIEW"
+    except Exception as exc:
+        report["result"]="STOPPED";report["error"]=str(exc)[:200]
+        raise
+    finally:
+        Path("nba-timeline-preview.json").write_text(json.dumps(report,indent=2)+"\n")
+        print(json.dumps(report))
+if __name__=="__main__":
+    main()
