@@ -70,6 +70,7 @@ export default function PlayerStatsExplorer(){
  },[recent]);
  return <main style={{maxWidth:1150,margin:'0 auto',padding:'clamp(12px,3vw,24px)',color:'inherit'}}>
   <h1>Player Stats Explorer</h1>
+  <section style={{padding:16,border:"1px solid #8885",borderRadius:10,marginBottom:16}}><h2>Verified NFL Player Intelligence</h2><p>Open the isolated historical warehouse to search actual stored player records and review game-clock intervals. Operator authentication is required. This source is separate from the directory below.</p><a href="https://edgeforce-d1-pilot.tmbstartkleen.workers.dev/player-intelligence" target="_blank" rel="noopener noreferrer">Open verified player intelligence</a></section>
   <PregameEntryComparisonPanel comparison={null}/>
   <MarketEntryAccuracyPanel report={null}/>
   <GuaranteedPayoutResearchPanel/>
