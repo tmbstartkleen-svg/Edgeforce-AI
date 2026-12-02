@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'scripts/mlb_historical_calibration.py'
+      - 'scripts/calibration_receipt.py'
+      - 'tests/test_calibration_receipt.py'
       - 'scripts/nfl_historical_calibration.py'
       - 'scripts/retrosheet*.py'
       - 'tests/test_mlb_historical_calibration.py'
@@ -11,6 +13,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'scripts/calibration_receipt.py'
       - 'scripts/mlb_historical_calibration.py'
       - '.github/workflows/mlb-historical-calibration.yml'
   workflow_dispatch:
@@ -27,6 +30,7 @@ jobs:
           python-version: '3.12'
       - run: python -m unittest discover -s tests -p test_mlb_historical_calibration.py -v
       - run: python -m unittest discover -s tests -p 'test_retrosheet*.py' -v
+      - run: python -m unittest discover -s tests -p test_calibration_receipt.py -v
       - name: Replay the available 2025 historical archive
         env:
           WAREHOUSE_RETENTION_DAYS: '730'
@@ -52,6 +56,12 @@ jobs:
               assert m["status"]=="RETROSPECTIVE_REVIEW_ONLY", k
               print(f"| {k} | {m['evaluated_player_games']} | {m['evaluation_coverage_of_observed_targets']:.1%} | {m['models']['empirical']['brier']:.4f} | {m['models']['population']['brier']:.4f} | {m['models']['population_shrunk']['brier']:.4f} |")
           PY
+      - name: Publish verified historical calibration receipt to isolated D1
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+        run: python scripts/calibration_receipt.py mlb
       - uses: actions/upload-artifact@v4
         if: always()
         with:

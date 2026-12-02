@@ -3,9 +3,16 @@ on:
   pull_request:
     paths:
       - 'scripts/nfl_historical_calibration.py'
+      - 'scripts/calibration_receipt.py'
+      - 'tests/test_calibration_receipt.py'
       - 'scripts/nflverse_warehouse.py'
       - 'scripts/nfl_player_profiles.py'
       - 'tests/test_nfl_historical_calibration.py'
+      - '.github/workflows/nfl-historical-calibration.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/calibration_receipt.py'
       - '.github/workflows/nfl-historical-calibration.yml'
   schedule:
     - cron: '20 12 * * *'
@@ -26,6 +33,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_calibration_receipt.py -v
       - name: Validate chronological isolation and scoring
         run: python -m unittest discover -s tests -p test_nfl_historical_calibration.py -v
       - name: Evaluate current corrected source snapshots
@@ -46,6 +54,12 @@ jobs:
           for m,s in r["metrics"].items():
               print(f"| {m} | {s['evaluated_player_games']} | {s['distinct_games']} | {f(s['empirical']['brier'])} | {f(s['laplace_smoothed']['brier'])} | {f(s['neutral_baseline']['brier'])} |")
           PY
+      - name: Publish verified historical calibration receipt to isolated D1
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+        run: python scripts/calibration_receipt.py nfl
       - uses: actions/upload-artifact@v4
         if: always()
         with:

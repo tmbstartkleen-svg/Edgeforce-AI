@@ -1,0 +1,29 @@
+name: V223 calibration evidence dashboard
+on:
+  pull_request:
+    paths:
+      - 'worker/d1-pilot-calibration.ts'
+      - 'worker/player-intelligence-dashboard.ts'
+      - 'worker/d1-standalone.ts'
+      - 'tests/d1-pilot-calibration.test.mjs'
+      - 'scripts/calibration_receipt.py'
+      - 'tests/test_calibration_receipt.py'
+      - '.github/workflows/calibration-dashboard.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p test_calibration_receipt.py -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: node --test tests/d1-pilot-calibration.test.mjs tests/d1-pilot-mlb-history.test.mjs tests/d1-player-intelligence-dashboard.test.mjs tests/d1-pilot-player-history-research.test.mjs
