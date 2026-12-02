@@ -157,7 +157,7 @@ def normalize(gid,data,league,cutoff,today):
     return {"game_id":"cricsheet:"+gid,"league":league,"date":day.isoformat(),"source_revision":meta["revision"],
             "winner":outcome["winner"],"innings":summaries,"players":sorted(rows,key=lambda p:p["player_id"])}
 
-def preview(raw,league,cutoff,today):
+def preview(raw,league,cutoff,today,on_match=None):
     stream=archive(raw);metadata=next(stream);counts=Counter();people=set();metrics=Counter();hashes=[];latest=None;size=0;seen=set()
     for gid,data,checksum in stream:
         require(gid not in seen,"DUPLICATE_MATCH");seen.add(gid)
@@ -167,6 +167,7 @@ def preview(raw,league,cutoff,today):
         counts["accepted_games"]+=1;counts["player_game_rows"]+=len(match["players"])
         latest=max(latest or "",match["date"]);size+=len(w.stable(match).encode())
         hashes.append([gid,checksum,w.digest(match)])
+        if on_match is not None:on_match(match,checksum)
         for p in match["players"]:
             people.add(p["player_id"])
             for role,r in p["roles"].items():
