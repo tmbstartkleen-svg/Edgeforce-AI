@@ -1,0 +1,97 @@
+import datetime as dt
+import sqlite3
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
+import multisport_warehouse_capacity as c
+import nflverse_warehouse as w
+import nflverse_player_timelines as t
+import retrosheet_warehouse as m
+import retrosheet_inning_warehouse as it
+
+class LocalDB:
+    def __init__(self):
+        self.db=sqlite3.connect(":memory:");self.db.row_factory=sqlite3.Row
+        self.reads=0;self.writes=0
+        for sql in w.SCHEMA+t.SCHEMA+m.SCHEMA+it.SCHEMA:self.db.execute(sql)
+    def sql(self,batch):
+        results=[]
+        for sql,params in batch:
+            if not sql.startswith("SELECT "):raise AssertionError("READ_ONLY")
+            rows=[dict(r) for r in self.db.execute(sql,params)]
+            self.reads+=len(rows);results.append({"results":rows})
+        return results
+    def tables(self):
+        return {r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    def close(self):self.db.close()
+
+class CapacityTests(unittest.TestCase):
+    def test_actual_payloads_and_parent_scope_are_separate(self):
+        db=LocalDB()
+        try:
+            db.db.execute("INSERT INTO nflverse_games VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("g","2026-11-30",2026,13,"KC","BUF",10,20,None,"url","sha","time",2,"hash","VERIFIED"))
+            db.db.execute("INSERT INTO nflverse_player_games VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("g","00-0000001","Player","KC","BUF","QB","2026-11-30",'{"yards":0}',"hash","url","sha","time"))
+            db.db.execute("INSERT INTO nflverse_player_games VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("pending","00-0000001","Player","KC","BUF","QB","2026-11-30",'{"yards":12}',"hash","url","sha","time"))
+            result=c.measure(db,db.tables())
+            lane=result["nfl_full"]
+            self.assertEqual(lane["physical_rows"],2)
+            self.assertEqual(lane["json_payload_bytes"],23)
+            self.assertEqual(lane["active_verified_games"],1)
+            self.assertEqual(lane["active_declared_player_rows"],2)
+            self.assertEqual(lane["active_coverage_status"],"VERIFIED_PARENT_METADATA")
+            self.assertEqual(result["mlb_innings"]["physical_rows"],0)
+            self.assertEqual(db.writes,0)
+            with patch.object(c,"SCAN_LIMIT",1):
+                db.db.execute("INSERT INTO nflverse_player_games VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                    ("extra","00-0000001","Player","KC","BUF","QB","2026-11-30",'{"yards":99}',"hash","url","sha","time"))
+                lane=c.measure(db,db.tables())["nfl_full"]
+                self.assertEqual(lane["physical_status"],"BOUNDED_LOWER_BOUND")
+                self.assertIsNone(lane["physical_rows"])
+                self.assertEqual(lane["physical_rows_at_least"],2)
+                self.assertIsNone(lane["json_payload_bytes"])
+                self.assertGreater(lane["json_payload_bytes_at_least"],0)
+            self.assertEqual(c.measure(db,set())["mlb_full"]["physical_status"],"MISSING_TABLE")
+        finally:db.close()
+    def test_current_parent_revision_controls_mlb_coverage(self):
+        db=LocalDB()
+        try:
+            for snapshot,state in (("old","VERIFIED"),("new","VERIFIED")):
+                db.db.execute("INSERT INTO retrosheet_game_revisions VALUES(?,?,?,?,?,?,?,?,?,?)",
+                    ("retrosheet:BOS202510010",snapshot,"2025-10-01",'{}',2,"url","sha","notice","time",state))
+            db.db.execute("INSERT INTO retrosheet_active_games VALUES(?,?,?,?)",("retrosheet:BOS202510010","new","2025-10-01","time"))
+            db.db.execute("INSERT INTO retrosheet_inning_revisions VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("retrosheet:BOS202510010","old","t","2025-10-01","retrosheet-innings-v1","url","sha","notice","time",1,2,"VERIFIED"))
+            db.db.execute("INSERT INTO retrosheet_active_innings VALUES(?,?,?,?)",("retrosheet:BOS202510010","old","t","time"))
+            result=c.measure(db,db.tables())
+            self.assertEqual(result["mlb_full"]["active_verified_games"],1)
+            self.assertEqual(result["mlb_innings"]["active_verified_games"],0)
+        finally:db.close()
+    def test_available_source_window_sizing(self):
+        today=dt.date(2026,12,2);targets=c.empty_targets()
+        c.add_game(targets,"mlb_full","2025-10-01",[{"stats":{"b_h":2}}],"stats",today)
+        c.add_game(targets,"nfl_full","2026-11-30",[{"stats":{"rushing_yards":-2}}],"stats",today)
+        self.assertEqual(targets[365]["mlb_full"]["source_games"],0)
+        self.assertEqual(targets[730]["mlb_full"]["source_player_rows"],1)
+        self.assertEqual(targets[730]["mlb_full"]["source_json_payload_bytes"],9)
+        self.assertEqual(targets[365]["nfl_full"],targets[730]["nfl_full"])
+        with self.assertRaisesRegex(ValueError,"SOURCE_DATE_INVALID"):
+            c.add_game(targets,"nfl_full",today.isoformat(),[{"stats":{}}],"stats",today)
+    def test_scenarios_are_additive_and_do_not_credit_deletion(self):
+        targets=c.empty_targets()
+        targets[730]["nfl_full"]={"source_games":510,"source_player_rows":35000,"source_json_payload_bytes":100_000_000}
+        targets[730]["mlb_innings"]={"source_games":2450,"source_player_rows":70000,"source_json_payload_bytes":30_000_000}
+        r=c.scenarios(14_000_000,117_000_000,targets)
+        self.assertEqual(len(r),6)
+        self.assertEqual(r[-1]["pilot_bytes_scenario"],404_000_000)
+        self.assertEqual(r[-1]["planning_status"],"STOP")
+        self.assertEqual(r[0]["pilot_bytes_scenario"],14_000_000)
+        self.assertEqual(r[-2]["account_bytes_scenario"],377_000_000)
+        self.assertEqual(c.status(350_000_000,350_000_000),"WARN")
+        self.assertEqual(c.status(1,4_000_000_000),"STOP")
+        with self.assertRaises(ValueError):c.status(2,1)
+if __name__=="__main__":unittest.main()
