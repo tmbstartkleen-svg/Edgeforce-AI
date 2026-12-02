@@ -1,7 +1,7 @@
 // V202: scheduled historical ingestion for the isolated pilot only.
 // Node 22+, no new packages or credentials exposed. Preview performs no D1 writes.
 import {PILOT_DB,HOST,FEEDS,easternDay,planDays,capacity,scoreboardUrl,summaryUrl,normalizeEvent,normalizeBoxScore} from './lib/daily-sports-warehouse.mjs';
-import {SCHEMA,gameStatements,playerStatements,pendingStatement,readbackStatement,stateStatement,receiptStatement} from './lib/daily-sports-store.mjs';
+import {SCHEMA,gameStatements,playerStatements,pendingStatement,readbackStatement,verifiedPlayers,completeStatement,stateStatement,receiptStatement} from './lib/daily-sports-store.mjs';
 import {randomUUID} from 'node:crypto';
 import {writeFile} from 'node:fs/promises';
 
@@ -118,9 +118,13 @@ async function collectPlayers(feed,approved,cutoff){
    if(status==='OK'){
     await sql(playerStatements(event,feed,box.players,url,at),{write:true,estimate:box.players.length*12+10});
     const [verified]=await sql([readbackStatement(event.eventId,feed.statSource)]);
-    count=Number(verified.results?.[0]?.count);
-    if(count!==box.players.length)status='READBACK_MISMATCH';
-    else{status='COMPLETE';report.players+=count;}
+    count=Array.isArray(verified.results)?verified.results.length:0;
+    if(!verifiedPlayers(verified.results,box.players,event.gameDate))status='READBACK_MISMATCH';
+    else{
+     const [finalized]=await sql([completeStatement(event.eventId,at,count)],{write:true,estimate:4});
+     if(finalized.meta?.changes!==1)stop('PLAYER_COMPLETION_UNVERIFIED');
+     status='COMPLETE';report.players+=count;
+    }
    }
   }catch(e){if(fatal(e))throw e;status='FAILED';error=err(e);}
   if(status!=='COMPLETE')await sql([stateStatement(event.eventId,status,at)],{write:true,estimate:4});
