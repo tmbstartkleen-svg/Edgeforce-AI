@@ -151,6 +151,65 @@ class DirectionTests(unittest.TestCase):
             "cause": "REPEATED_PAIR", "games": 1,
         }])
 
+    def test_closed_loop_study_preserves_strict_failure_and_matches_box_exposure(self):
+        rows, boxes, plays = fixture()
+        plays.extend([
+            {**plays[0], "period_number": 4, "clock_display_value": "0:05", "id": 900},
+            {**plays[0], "period_number": 4, "clock_display_value": "0:05", "id": 901,
+             "athlete_id_1": 100, "athlete_id_2": 105},
+        ])
+        result = probe(rows, boxes, plays)
+        self.assertEqual(result, probe(rows[::-1], boxes[::-1], plays[::-1]))
+        strict = result["hypotheses"]["full_game_carry"]["ATHLETE_1_IN"]
+        self.assertEqual(strict["first_exchange_failures"][0]["cause"], "CLOSED_LOOP")
+        self.assertNotIn("legal_transition_games", strict["counts"])
+        study = result["closed_loop_study"]
+        self.assertTrue(study["research_only"])
+        self.assertEqual(set(study["counts"].values()), {1})
+        self.assertEqual(study["rejections"], {})
+        self.assertEqual(probe(rows, boxes, plays[:-2])["closed_loop_study"]["counts"]["attempted_games"], 0)
+
+    def test_closed_loop_study_rejects_unstartable_loop(self):
+        rows, boxes, plays = fixture()
+        plays.extend([
+            {**plays[0], "period_number": 4, "clock_display_value": "0:05", "id": 900,
+             "athlete_id_1": 101, "athlete_id_2": 102},
+            {**plays[0], "period_number": 4, "clock_display_value": "0:05", "id": 901,
+             "athlete_id_1": 102, "athlete_id_2": 101},
+        ])
+        study = probe(rows, boxes, plays)["closed_loop_study"]
+        self.assertEqual(study["counts"]["attempted_games"], 1)
+        self.assertEqual(study["counts"]["first_closed_loop_batch_legal_games"], 0)
+        self.assertEqual(study["counts"]["scoring_consistent_games"], 0)
+        self.assertEqual(study["rejections"], {"IMPOSSIBLE_LINEUP_TRANSITION": 1})
+
+    def test_closed_loop_study_requires_scorer_membership_at_boundary(self):
+        rows, boxes, plays = fixture()
+        plays.extend([
+            {**plays[0], "period_number": 4, "clock_display_value": "0:05", "id": 900},
+            {**plays[0], "period_number": 4, "clock_display_value": "0:05", "id": 901,
+             "athlete_id_1": 100, "athlete_id_2": 105},
+            {**plays[1], "period_number": 4, "clock_display_value": "0:05", "id": 902,
+             "athlete_id_1": 100},
+        ])
+        study = probe(rows, boxes, plays)["closed_loop_study"]
+        self.assertEqual(study["counts"]["first_closed_loop_batch_legal_games"], 1)
+        self.assertEqual(study["counts"]["scoring_consistent_games"], 0)
+        self.assertEqual(study["rejections"], {"SAME_CLOCK_SCORER_NOT_ON_EITHER_BOUNDARY": 1})
+
+    def test_closed_loop_study_still_rejects_later_conflicting_exchanges(self):
+        rows, boxes, plays = fixture()
+        plays.extend([
+            {**plays[0], "period_number": 4, "clock_display_value": "0:05", "id": 900},
+            {**plays[0], "period_number": 4, "clock_display_value": "0:05", "id": 901,
+             "athlete_id_1": 100, "athlete_id_2": 105},
+            {**plays[0], "period_number": 4, "clock_display_value": "0:04", "id": 902},
+        ])
+        study = probe(rows, boxes, plays)["closed_loop_study"]
+        self.assertEqual(study["counts"]["first_closed_loop_batch_legal_games"], 1)
+        self.assertEqual(study["counts"]["legal_transition_games"], 0)
+        self.assertEqual(study["rejections"], {"IMPOSSIBLE_LINEUP_TRANSITION": 1})
+
     def test_clock_windows_include_regulation_and_overtime_boundaries(self):
         for period, opening in ((1, 720), (5, 300)):
             cases = (
