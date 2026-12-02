@@ -1,0 +1,84 @@
+name: V215 Retrosheet historical warehouse
+on:
+  pull_request:
+    paths:
+      - 'scripts/retrosheet_warehouse.py'
+      - 'scripts/retrosheet_history_preview.py'
+      - 'scripts/nflverse_warehouse.py'
+      - 'tests/test_retrosheet_warehouse.py'
+      - 'tests/test_retrosheet_history_preview.py'
+      - '.github/workflows/retrosheet-warehouse.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'scripts/retrosheet_warehouse.py'
+      - '.github/workflows/retrosheet-warehouse.yml'
+  schedule:
+    - cron: '35 14 * * *'
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [preview, collect]
+        default: preview
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest discover -s tests -p 'test_retrosheet*.py' -v
+      - name: Verify historical source without credentials or writes
+        env:
+          RETROSHEET_MODE: preview
+          WAREHOUSE_RETENTION_DAYS: '730'
+        run: python scripts/retrosheet_warehouse.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: retrosheet-warehouse-preview
+          path: retrosheet-warehouse-report.json
+          if-no-files-found: warn
+          retention-days: 14
+  collect:
+    needs: validate
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: edgeforce-isolated-daily-warehouse
+      cancel-in-progress: false
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+      RETROSHEET_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'collect' }}
+      WAREHOUSE_RETENTION_DAYS: ${{ vars.WAREHOUSE_RETENTION_DAYS || '730' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python scripts/retrosheet_warehouse.py
+      - name: Check ingestion progress
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          r=json.load(open("retrosheet-warehouse-report.json"))
+          print("## MLB historical source (not a live feed)")
+          for k in ("result","latest_source_game","eligible_games","active_after","newly_verified_games","newly_verified_player_rows","remaining_eligible_games"):
+              print(k,":",r.get(k,"N/A"))
+          print("Model and deletion authorization: false.")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: retrosheet-warehouse-receipt
+          path: retrosheet-warehouse-report.json
+          if-no-files-found: warn
+          retention-days: 30

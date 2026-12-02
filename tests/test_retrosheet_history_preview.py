@@ -54,6 +54,12 @@ class HistoryTest(unittest.TestCase):
         for name in d:
             d[name].extend([{**x,"gid":"BOS202505012"} for x in d[name]])
         self.assertEqual(derive(d)[1]["verified_games"],2)
+    def test_observed_postseason_types_and_allstar_exclusion(self):
+        for kind in ("wildcard","divisionseries","lcs","worldseries"):
+            d=fixture();d["gameinfo.csv"][0]["gametype"]=kind
+            self.assertEqual(derive(d)[1]["verified_games"],1,kind)
+        d=fixture();d["gameinfo.csv"][0]["gametype"]="allstar"
+        self.assertEqual(derive(d)[1]["excluded_games"]["GAME_TYPE"],1)
     def test_duplicate_and_alternative_stats(self):
         d=fixture();d["batting.csv"].append(dict(d["batting.csv"][0]))
         self.assertEqual(derive(d)[1]["verified_games"],1)
