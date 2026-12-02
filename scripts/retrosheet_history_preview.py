@@ -73,7 +73,7 @@ def reconcile(data,cutoff,end):
         game_types[str(r["gametype"])]+=1
         # Only regular and postseason MLB games, no exhibitions or unfinished,
         # forfeited or suspended games (completion-date semantics deferred).
-        if r["gametype"] not in {"regular","regular-season","post","postseason","post-season","playoff"}:
+        if r["gametype"] not in {"regular","regular-season","post","postseason","post-season","playoff","wildcard","divisionseries","lcs","worldseries"}:
             excluded["GAME_TYPE"]+=1;continue
         h=r["hometeam"];a=r["visteam"];hs=integer(r["hruns"]);aws=integer(r["vruns"])
         if not GID.fullmatch(gid or "") or not TEAM.fullmatch(h or "") or not TEAM.fullmatch(a or "") or h==a or gid[:3]!=h or gid[3:11]!=day.strftime("%Y%m%d") or integer(r["season"])!=day.year:
