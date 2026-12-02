@@ -18,6 +18,7 @@ from nba_scoring_replay import replay
 from nba_exposure_source_audit import audit as audit_exposure
 from nba_substitution_direction import probe as probe_direction
 from nba_period_opening_audit import PeriodOpeningAudit
+from nba_unresolved_exchange_audit import UnresolvedExchangeAudit
 
 BASE="https://github.com/sportsdataverse/sportsdataverse-data/releases/download/"
 ASSETS={
@@ -265,11 +266,13 @@ def main():
             report["scoring_replay"]=replay(rows,today)
             report["exposure_source_audit"]=audit_exposure(rows,datasets["box"],datasets["plays"],identifier=identifier,day=day,clock_seconds=clock_seconds)
             opening_audit = PeriodOpeningAudit()
+            unresolved_audit = UnresolvedExchangeAudit()
             report["substitution_direction_probe"]=probe_direction(
                 rows, datasets["box"], datasets["plays"], identifier=identifier, day=day,
-                clock_seconds=clock_seconds, observe_game=opening_audit.observe,
+                clock_seconds=clock_seconds, game_observers=(opening_audit.observe, unresolved_audit.observe),
             )
             report["period_opening_audit"] = opening_audit.report()
+            report["unresolved_exchange_audit"] = unresolved_audit.report()
         report["result"]="PREVIEW"
     except Exception as exc:
         report["result"]="STOPPED";report["error"]=str(exc)[:200]

@@ -66,6 +66,18 @@ def infer_opening(roster, batches):
     return (candidate, "UNIQUE_LINEUP") if candidate is not None else (None, "NO_FEASIBLE_LINEUP")
 
 
+def team_batches(period_events):
+    """Collect chronologically ordered exchanges, grouped by team and clock."""
+    batches = defaultdict(list)
+    for _, group in sorted(period_events.items(), reverse=True):
+        simultaneous = defaultdict(list)
+        for team, entrant, exiting in group["subs"]:
+            simultaneous[team].append((entrant, exiting))
+        for team, changes in simultaneous.items():
+            batches[team].append(changes)
+    return batches
+
+
 class PeriodOpeningAudit:
     """Collect aggregate evidence on the existing validated-game cohort."""
 
@@ -97,13 +109,7 @@ class PeriodOpeningAudit:
         # Substitution direction was fixed before this study. Scoring events
         # and minute totals do not select lineups or supply carry evidence.
         for period in periods:
-            batches = defaultdict(list)
-            for _, group in sorted(events.get(period, {}).items(), reverse=True):
-                simultaneous = defaultdict(list)
-                for team, entrant, exiting in group["subs"]:
-                    simultaneous[team].append((entrant, exiting))
-                for team, changes in simultaneous.items():
-                    batches[team].append(changes)
+            batches = team_batches(events.get(period, {}))
             inferred = {}
             for team, roster in rosters.items():
                 carried_end = replay_team(carry[team], batches[team])
