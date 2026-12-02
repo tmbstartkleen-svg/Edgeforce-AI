@@ -36,6 +36,13 @@ class PriorExchangeOmissionTests(unittest.TestCase):
         current = observe(events, boxes, audit=SingleExchangeOmissionAudit())
         self.assertEqual(histogram(current, 'scoring_consistent'), {1: 1})
         self.assertEqual(histogram(current, 'box_within_60s'), {0: 1})
+        comparison = report['comparison_with_first_failing_clock']
+        self.assertEqual(comparison['games_by_scope_with_passing_candidates']['scoring_consistent'],
+                         {'BOTH_SCOPES': 1})
+        self.assertEqual(comparison['games_by_combined_passing_candidate_count']['scoring_consistent'],
+                         [{'passing_candidates': 2, 'games': 1}])
+        self.assertEqual(comparison['games_by_scope_with_passing_candidates']['box_within_60s'],
+                         {'EARLIER_CLOCK_ONLY': 1})
         self.assertFalse(report['source_corrections_authorized'])
         self.assertEqual(report['persisted_rows'], 0)
 
