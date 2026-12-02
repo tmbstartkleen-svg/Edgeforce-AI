@@ -16,6 +16,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 from nba_scoring_replay import replay
 from nba_exposure_source_audit import audit as audit_exposure
+from nba_substitution_direction import probe as probe_direction
 
 BASE="https://github.com/sportsdataverse/sportsdataverse-data/releases/download/"
 ASSETS={
@@ -262,6 +263,7 @@ def main():
                 raise ValueError("NO_RECONCILED_NBA_GAMES")
             report["scoring_replay"]=replay(rows,today)
             report["exposure_source_audit"]=audit_exposure(rows,datasets["box"],datasets["plays"],identifier=identifier,day=day,clock_seconds=clock_seconds)
+            report["substitution_direction_probe"]=probe_direction(rows,datasets["box"],datasets["plays"],identifier=identifier,day=day,clock_seconds=clock_seconds)
         report["result"]="PREVIEW"
     except Exception as exc:
         report["result"]="STOPPED";report["error"]=str(exc)[:200]
