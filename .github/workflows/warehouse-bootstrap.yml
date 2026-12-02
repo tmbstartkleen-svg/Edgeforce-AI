@@ -1,0 +1,64 @@
+name: V205 warehouse activation
+on:
+  pull_request:
+    paths:
+      - 'scripts/warehouse_bootstrap.py'
+      - 'tests/test_warehouse_bootstrap.py'
+      - '.github/workflows/warehouse-bootstrap.yml'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/warehouse-bootstrap.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m unittest discover -s tests -p test_warehouse_bootstrap.py -v
+      - run: python -m unittest discover -s tests -p test_nflverse_warehouse.py -v
+      - run: python -m unittest discover -s tests -p test_nflverse_player_timelines.py -v
+      - run: node --test tests/daily-sports-warehouse.test.mjs
+  activate:
+    needs: validate
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: edgeforce-isolated-daily-warehouse
+      cancel-in-progress: false
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || 'de9b84b39940a0b5b622ae5d27b415dc' }}
+      CLOUDFLARE_D1_API_TOKEN: ${{ secrets.CLOUDFLARE_D1_API_TOKEN }}
+      WAREHOUSE_BOOTSTRAP: 'true'
+      WAREHOUSE_RETENTION_DAYS: ${{ vars.WAREHOUSE_RETENTION_DAYS || '730' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Populate and verify isolated database
+        run: python scripts/warehouse_bootstrap.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: warehouse-activation-evidence
+          path: |
+            warehouse-bootstrap-receipt.json
+            nflverse-warehouse-report.json
+            nflverse-timeline-report.json
+            warehouse-report.json
+          if-no-files-found: warn
+          retention-days: 14
