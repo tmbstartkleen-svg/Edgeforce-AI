@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {FEEDS,easternDay,planDays,capacity,normalizeEvent,normalizeBoxScore,scoreboardUrl,summaryUrl} from '../scripts/lib/daily-sports-warehouse.mjs';
+import {PILOT_DB,FEEDS,easternDay,planDays,capacity,accountCapacity,normalizeEvent,normalizeBoxScore,scoreboardUrl,summaryUrl} from '../scripts/lib/daily-sports-warehouse.mjs';
 import {SCHEMA,gameStatements,playerStatements,pendingStatement,readbackStatement,verifiedPlayers,completeStatement,stateStatement,receiptStatement} from '../scripts/lib/daily-sports-store.mjs';
 const feed=FEEDS.find(f=>f.id==='nba');
 const at='2026-12-01T14:00:00.000Z';
@@ -27,6 +27,18 @@ test('Eastern date, retention and capacity boundaries',()=>{
  assert.equal(capacity(400000000,400000000).status,'STOP');
  assert.equal(capacity(1,4000000000).status,'STOP');
  assert.throws(()=>capacity(null,1));
+});
+test('documented D1 pagination and complete inventory safeguards',async()=>{
+ const rows=[{uuid:PILOT_DB,file_size:360448},{uuid:'other',file_size:500}];
+ const single={result:rows,result_info:{page:1,count:2,per_page:100,total_count:2}};
+ assert.equal((await accountCapacity(async()=>single)).accountBytes,360948);
+ const multi=async page=>({result:[rows[page-1]],result_info:{page,count:1,per_page:1,total_count:2}});
+ assert.equal((await accountCapacity(multi)).databaseCount,2);
+ await assert.rejects(()=>accountCapacity(async()=>({...single,result:[rows[0]]})),/CAPACITY_PAGINATION_UNVERIFIED/);
+ await assert.rejects(()=>accountCapacity(async()=>({...single,result:[rows[0],rows[0]]})),/CAPACITY_LIST_UNVERIFIED/);
+ await assert.rejects(()=>accountCapacity(async()=>({...single,result_info:{...single.result_info,total_pages:2}})),/CAPACITY_PAGINATION_UNVERIFIED/);
+ const guarded=await accountCapacity(async()=>({...single,result:[{...rows[0],file_size:400000000},rows[1]]}));
+ assert.equal(guarded.status,'STOP');
 });
 test('provider scoped identities and completed-game evidence',()=>{
  assert.equal(event.gameDate,'2026-11-30');
