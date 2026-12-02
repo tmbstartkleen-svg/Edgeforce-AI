@@ -77,7 +77,7 @@ class SoccerCalibrationTests(unittest.TestCase):
         self.assertGreaterEqual(skip["half_time"]["EPL"]["INSUFFICIENT_VENUE_TEAM_HISTORY"],1)
     def test_observed_halftime_is_only_used_in_conditional_target(self):
         rows=fixture();before,_,_=replay(rows)
-        rows[4]=item(DAY,"Home FC","Away FC",[2,2],[0,1])
+        rows[4]=item(DAY,"Home FC","Away FC",[2,2],[1,1])
         after,_,_=replay(rows)
         for target in ("full_time","half_time","second_half"):
             for model in c.MODELS:
