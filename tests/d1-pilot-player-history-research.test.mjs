@@ -95,6 +95,55 @@ test('missing tables and corrupt reconciled totals fail closed',async()=>{
  assert.equal((await d1PilotPlayerHistoryResearch(req(),env)).status,503);
  db.close();
 });
+test('performance curve uses a fixed reconciled cohort at every checkpoint',async()=>{
+ const {db,env}=setup();
+ const r=await (await d1PilotPlayerHistoryResearch(req('&pattern=1'),env)).json();
+ const p=r.performancePattern;
+ assert.equal(r.observedGames,11);
+ assert.equal(p.matchedTimelineGames,10);
+ assert.equal(p.weeklyMetricGames,11);
+ assert.equal(p.missingTimelineGames,2);
+ assert.equal(p.coverage,10/12);
+ assert.equal(p.checkpoints.length,12);
+ assert.equal(p.checkpoints[0].elapsedMinutes,5);
+ assert.equal(p.checkpoints[11].elapsedMinutes,60);
+ assert.ok(p.checkpoints.every(x=>x.cumulative.n===10&&x.intervalIncrement.n===10));
+ assert.equal(p.checkpoints[0].cumulative.mean, p.pairedFullGame.mean);
+ assert.equal(p.checkpoints[0].cumulative.min,0);
+ assert.equal(p.checkpoints[1].intervalIncrement.mean,0);
+ assert.equal(p.overtimeIncrement.mean,0);
+ assert.equal(p.status,'DESCRIPTIVE_SAMPLE');
+ assert.equal(r.forecastAuthorized,false);
+ const legacy=await (await d1PilotPlayerHistoryResearch(req(),env)).json();
+ assert.equal(legacy.performancePattern,null);
+ assert.equal((await d1PilotPlayerHistoryResearch(req('&pattern=other'),env)).status,400);
+ db.close();
+});
+test('cumulative yardage may fall and overtime stays separate',async()=>{
+ const {db,env}=setup();
+ db.prepare("UPDATE nflverse_player_timeline SET metrics=? WHERE game_id=?").run(JSON.stringify({passing_yards:{bins:[10,-4,...Array(10).fill(0),95],total:101}}),'2026_02_KC_BUF');
+ // Change the weekly observed total to 101 so the same game still reconciles.
+ db.prepare("UPDATE nflverse_player_games SET stats=? WHERE game_id=?").run(JSON.stringify({passing_yards:101}),'2026_02_KC_BUF');
+ // Narrow to the five latest games; all five have matching timelines.
+ const d=await (await d1PilotPlayerHistoryResearch(req('&pattern=1&window=5'),env)).json();
+ const p=d.performancePattern;
+ assert.equal(p.status,'SMALL_SAMPLE');
+ assert.equal(p.checkpoints[1].intervalIncrement.min,-4);
+ assert.ok(p.checkpoints[1].cumulative.mean<p.checkpoints[0].cumulative.mean);
+ assert.equal(p.overtimeIncrement.max,95);
+ assert.equal(p.pairedFullGame.mean,p.regulationTotal.mean+p.overtimeIncrement.mean);
+ db.close();
+});
+test('pattern marks absent timelines without manufacturing zero curves',async()=>{
+ const {db,env}=setup();
+ db.exec("DROP TABLE nflverse_timeline_games;DROP TABLE nflverse_player_timeline");
+ const d=await (await d1PilotPlayerHistoryResearch(req('&pattern=1'),env)).json();
+ assert.equal(d.observedGames,11);
+ assert.equal(d.performancePattern.status,'NO_VERIFIED_TIMELINE_SAMPLES');
+ assert.equal(d.performancePattern.checkpoints[0].cumulative.mean,null);
+ assert.equal(d.performancePattern.checkpoints[0].cumulative.n,0);
+ db.close();
+});
 test('route is confined to pilot worker',()=>{
  assert.match(fs.readFileSync('worker/d1-standalone.ts','utf8'),/d1PilotPlayerHistoryResearch/);
  assert.doesNotMatch(fs.readFileSync('worker/index.ts','utf8'),/d1PilotPlayerHistoryResearch/);
