@@ -1,0 +1,9 @@
+# V236 — Hosted source-health certification repair
+
+V234 published a valid receipt in the isolated database, but the hosted certification step failed. The stored aggregate receipt hash and all six game-age calculations were independently checked and matched. The failed deployment log did not distinguish HTTP authorization, receipt validation or dashboard markup failure; the precise hosted root cause is not yet established.
+
+V236 preserves the strict authentication boundary and requires a verified stored receipt rather than accepting missing evidence. The bounded five-attempt smoke test reports only HTTP statuses and allowlisted response flags/reason codes, and fails if certification does not pass. It tolerates brief deployment propagation delays without accepting unauthorized, stale-fallback or invalid responses. The receipt reader returns allowlisted validation categories without raw records, credentials or internal exception text.
+
+The operational audit now recognizes two concrete evidence gaps: the older NFL/MLB manual workflows can complete their collect-named jobs in preview mode, so a successful ambiguous manual attempt is not certified as collection; its earlier verified success remains separately visible. NFL timeline collection performed by the exact named release catch-up step is recognized only when no dedicated collection attempt was observed and its parent release job and catch-up step succeeded. A failed or pending dedicated attempt is not masked by catch-up. The evidence type is displayed separately.
+
+Regression fixtures cover populated historical records, checksum and date validation, manual mode ambiguity and exact catch-up identification. No new source authorization or data deletion, no production prediction changes, and no new paid infrastructure. The hosted certification remains a separate gate; the repair is not considered verified until the actual deployed endpoint passes.
