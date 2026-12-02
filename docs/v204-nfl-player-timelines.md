@@ -1,0 +1,11 @@
+# V204 — NFL player performance timelines
+
+Research-only, source-attributed derived clock histories. Sources: [nflverse play-by-play](https://github.com/nflverse/nflverse-data/releases/tag/pbp), [data dictionary](https://nflreadr.nflverse.com/articles/dictionary_pbp.html), V203 weekly player stats and NFL schedules. Preserve nflverse attribution and CC BY 4.0 licensing.
+
+- Twelve regulation five-minute intervals plus a separate combined overtime bin. Values are increments assigned by the provider's play-start game clock; these are NOT minutes a player participated or exact play-end clock values.
+- Seven metrics: passing/rushing/receiving yards, receptions, passing/rushing/receiving touchdowns. Only explicit player IDs and team-compatible contributions; no-play and two-point attempts excluded. Negative yards retained. Duplicate plays ignored, conflicting duplicates quarantine a game.
+- A game must agree with schedule date, teams and final scores. Each metric must agree with the weekly total independently. Nonzero totals lacking timed contributions are mismatches, and unsupported/missing statistics are omitted. Zero bins represent no recorded contribution within a reconciled metric, not player availability. Agreement is a source consistency check, not an independent official certification.
+- Compact JSON arrays reduce row and index overhead. Dedicated pilot tables track source hash, version, weekly snapshot, and verified row readback. No raw play history is stored or automatically deleted.
+- Consumers MUST join nflverse_timeline_games to nflverse_games on game_id and matching weekly_snapshot_hash/snapshot_hash, require both verification fields to be VERIFIED, and enforce as-of date. A source correction can make prior timelines stale. No Monte or live model authorization in V204.
+- Daily workflow at 11:25 UTC after the V203 workflow, shared concurrency group and prerequisite V203 persisted snapshot. Each run bounded to ten recent and ten historical games, 15,000 estimated writes and conservative capacity checks. 365/730-day collection eligibility, no destructive retention.
+- Source preview validates actual compressed data in CI with no database credentials or writes. Remote persistence and complete historical coverage must be demonstrated separately. Other sports require their own event/clock adapters and source permissions.
