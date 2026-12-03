@@ -1,0 +1,76 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {buildNbaExchangeSlate,readNbaExchangeSlate} from '../scripts/nba-exchange-slate.mjs';
+
+const date='2026-12-03';
+const start='2026-12-04T00:30:00Z';
+const eventTicker='KXNBAGAME-26DEC03WASMIA';
+const eventSlug='nba-was-mia-2026-12-03';
+const marketSlug='aec-'+eventSlug;
+const espnGame={id:'123',date:start,status:{type:{state:'pre'}},competitions:[{competitors:[
+ {homeAway:'home',team:{abbreviation:'MIA'}},{homeAway:'away',team:{abbreviation:'WSH'}}
+]}]};
+const kalshiEvent={series_ticker:'KXNBAGAME',event_ticker:eventTicker,markets:['WAS','MIA'].map(code=>({
+ ticker:eventTicker+'-'+code,event_ticker:eventTicker,status:'active',market_type:'binary',
+ occurrence_datetime:'2026-12-04T03:30:00Z'
+}))};
+const sides=[
+ {id:'128',tradable:true,long:true,team:{abbreviation:'mia'}},
+ {id:'217',tradable:true,long:false,team:{abbreviation:'was'}}
+];
+const polyMarket={slug:marketSlug,active:true,closed:false,status:'MARKET_STATUS_OPEN',
+ sportsMarketType:'basketball_team_full_game_winner',marketType:'moneyline',gameStartTime:start,marketSides:sides};
+const polyEvent={slug:eventSlug,startDate:start,active:true,closed:false,teams:[{abbreviation:'was'},{abbreviation:'mia'}],markets:[polyMarket]};
+const data={espn:{events:[espnGame]},kalshi:{events:[kalshiEvent],cursor:''},polymarketUS:{events:[polyEvent]}};
+
+test('matches Eastern games across UTC midnight using both team codes and each exchange identity',()=>{
+ const report=buildNbaExchangeSlate(date,data);
+ assert.equal(report.bothVenues,1);
+ assert.equal(report.games[0].eventId,'espn:nba:123');
+ assert.deepEqual(report.games[0].kalshi.tickerByTeam,{WAS:eventTicker+'-WAS',MIA:eventTicker+'-MIA'});
+ assert.deepEqual(report.games[0].polymarketUS.long,{team:'MIA',outcomeId:'128'});
+ assert.deepEqual(report.games[0].polymarketUS.short,{team:'WAS',outcomeId:'217'});
+ assert.equal(report.settlementEquivalenceVerified,false);
+ assert.equal(buildNbaExchangeSlate('2026-12-04',data).scheduledGames,0);
+});
+
+test('marks venue gaps and ambiguous identities without guessing from incomplete lists',()=>{
+ const report=buildNbaExchangeSlate(date,{...data,
+  kalshi:{events:[kalshiEvent,kalshiEvent],cursor:'more'},
+  polymarketUS:{events:[{...polyEvent,markets:[{...polyMarket,gameStartTime:'2026-12-04T00:45:00Z'}]}]}
+ });
+ assert.equal(report.sourceStatus.kalshi,'PARTIAL');
+ assert.equal(report.games[0].kalshi.status,'AMBIGUOUS');
+ assert.equal(report.games[0].polymarketUS.status,'NO_CONFIRMED_MATCH');
+ assert.equal(report.bothVenues,0);
+ assert.equal(buildNbaExchangeSlate(date,{...data,polymarketUS:null}).games[0].polymarketUS.status,'SOURCE_UNAVAILABLE');
+ const duplicateFixture=buildNbaExchangeSlate(date,{...data,espn:{events:[espnGame,{...espnGame,id:'124'}]}});
+ assert.ok(duplicateFixture.games.every(game=>game.kalshi.status==='AMBIGUOUS'));
+});
+
+test('only reads official public endpoints and confirms positive size on both sides',async()=>{
+ const calls=[];
+ const fetchImpl=async(raw,options)=>{
+  const url=new URL(raw);
+  assert.equal(options.method,'GET');
+  assert.equal(options.redirect,'error');
+  assert.deepEqual(Object.keys(options.headers),['Accept']);
+  calls.push(url);
+  if(url.hostname==='site.api.espn.com')return Response.json(data.espn);
+  if(url.pathname.endsWith('/events'))return Response.json(url.hostname==='gateway.polymarket.us'?data.polymarketUS:data.kalshi);
+  if(url.hostname==='api.elections.kalshi.com')return Response.json({orderbook_fp:{
+   yes_dollars:[['0.40','5.25'],['0.50','0']],no_dollars:[['0.55','2']]
+  }});
+  return Response.json({marketData:{marketSlug,state:'MARKET_STATE_OPEN',transactTime:start,
+   bids:[{px:{currency:'USD',value:'0.45'},qty:'3'}],
+   offers:[{px:{currency:'USD',value:'0.48'},qty:'5'},{px:{currency:'CAD',value:'0.48'},qty:'5'}]
+  }});
+ };
+ const result=await readNbaExchangeSlate(date,{fetchImpl,includeBooks:true});
+ assert.equal(calls.length,6);
+ assert.equal(result.gamesWithTwoSidedDepth,1);
+ assert.equal(result.games[0].bookAudit.kalshi.WAS.yesDepthLevels,1);
+ assert.equal(result.games[0].bookAudit.polymarketUS.offers,1);
+ assert.equal(result.ordersPlaced,0);
+ assert.equal(result.paidOddsApiCreditsSpent,0);
+});
