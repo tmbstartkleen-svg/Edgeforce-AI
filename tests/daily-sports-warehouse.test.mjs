@@ -224,3 +224,27 @@ test('accepted final score correction invalidates prior player verification with
   assert.equal(Number(write(d,completeStatement(event.eventId,at,2)).changes),0);
  }finally{d.close();}
 });
+
+test('conflicting player stats are quarantined rather than overwritten',()=>{
+ const conflict=structuredClone(box);
+ const group=conflict.boxscore.players[0].statistics[0];
+ group.athletes.push({...group.athletes[0],stats:['25','9','5','32:30','10-16','3-7']});
+ const result=normalizeBoxScore(conflict,event,feed);
+ assert.equal(result.status,'PARTIAL');
+ assert.ok(result.conflictingStats>0);
+ const duplicate=structuredClone(box);
+ duplicate.boxscore.players[0].statistics[0].athletes.push(structuredClone(duplicate.boxscore.players[0].statistics[0].athletes[0]));
+ assert.equal(normalizeBoxScore(duplicate,event,feed).status,'OK');
+});
+test('unusable participating player rows cannot silently disappear',()=>{
+ const incomplete=structuredClone(box);
+ const group=incomplete.boxscore.players[0].statistics[0];
+ group.athletes.push({athlete:{id:'99',displayName:'Missing Athlete'},stats:['-','-','-','-','-','-']});
+ const result=normalizeBoxScore(incomplete,event,feed);
+ assert.equal(result.status,'PARTIAL');
+ assert.equal(result.missingPlayerStats,1);
+ assert.equal(result.players.length,2);
+ const badShooting=structuredClone(box);
+ badShooting.boxscore.players[0].statistics[0].athletes[0].stats[4]='11-10';
+ assert.equal(normalizeBoxScore(badShooting,event,feed).status,'PARTIAL');
+});
