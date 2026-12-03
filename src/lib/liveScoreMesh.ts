@@ -568,6 +568,7 @@ export function readCachedLiveScoreMesh(){
 
 async function acquireLiveScoreMesh(options:{deadlineMs?:number}){
  const budget=meshDeadlineMs(options.deadlineMs),deadline=Date.now()+budget,concurrency=meshConcurrency();
+ const cloudflare=process.env.DEPLOYMENT_PLATFORM==='cloudflare';
  const sources=primarySources();
  collection={partial:false,deadlineReached:false,deadlineMs:budget,concurrency,
   sources:sources.map(source=>({id:source.id,label:source.label,status:'DEFERRED',gameCount:0,referenceCount:0}))};
@@ -580,7 +581,10 @@ async function acquireLiveScoreMesh(options:{deadlineMs?:number}){
   }
   return true;
  }).sort((a,b)=>(sourceAttempts.get(a.id)||0)-(sourceAttempts.get(b.id)||0));
- await boundedWork(pending,deadline,concurrency,async source=>{
+ // A quick response frees a lane but still consumes a Worker subrequest.
+ // Limit starts as well as concurrency to leave room for odds and backups.
+ const primaryBatch=cloudflare?pending.slice(0,16):pending;
+ await boundedWork(primaryBatch,deadline,concurrency,async source=>{
   sourceAttempts.set(source.id,++attemptSequence);
   const state=collection!.sources.find(row=>row.id===source.id)!;
   try{
@@ -599,7 +603,7 @@ async function acquireLiveScoreMesh(options:{deadlineMs?:number}){
  const upgrades=ESPN_LEAGUES.flatMap(([sport,league,label])=>recentGames(cache.get('espn:'+sport+':'+league)?.games||[],Date.now())
   .filter(game=>game.status==='LIVE'&&ESPN_CDN_SLUG[label])
   .map(game=>({game,league,label,id:'espn-cdn:'+label+':'+game.id})))
-  .sort((a,b)=>(sourceAttempts.get(a.id)||0)-(sourceAttempts.get(b.id)||0)).slice(0,12);
+  .sort((a,b)=>(sourceAttempts.get(a.id)||0)-(sourceAttempts.get(b.id)||0)).slice(0,cloudflare?3:12);
  const optional:Array<()=>Promise<unknown>>=upgrades.map(row=>async()=>{
   sourceAttempts.set(row.id,++attemptSequence);
   await espnCdn(row.game,row.label,row.league,deadline).catch(error=>collectionWarnings.push(`${row.label} game detail: ${error instanceof Error?error.message:'unavailable'}`));

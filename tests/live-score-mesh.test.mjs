@@ -365,6 +365,43 @@ test('bounded primary queue gives deferred leagues the next opportunity without 
  assert.equal(active,0);
 });
 
+test('Cloudflare bounds request starts even when every score source responds immediately',async t=>{
+ const savedFetch=globalThis.fetch;
+ const savedPlatform=process.env.DEPLOYMENT_PLATFORM;
+ process.env.DEPLOYMENT_PLATFORM='cloudflare';
+ t.after(()=>{
+  globalThis.fetch=savedFetch;
+  if(savedPlatform===undefined)delete process.env.DEPLOYMENT_PLATFORM;
+  else process.env.DEPLOYMENT_PLATFORM=savedPlatform;
+ });
+ const api=acquisitionRuntime(registry.ESPN_SCOREBOARD_FEEDS.map(feed=>feed.id));
+ const board=futureScoreboard();
+ board.events=Array.from({length:5},(_,i)=>{
+  const event=structuredClone(board.events[0]);
+  event.id='live-'+i;
+  event.status={type:{state:'in'}};
+  return event;
+ });
+ const calls=[];
+ globalThis.fetch=async url=>{
+  url=String(url);
+  calls.push(url);
+  return nativeResponse(url)||response(url.includes('/basketball/nba/scoreboard')?board:{events:[]});
+ };
+ const first=await api.fetchLiveScoreMesh();
+ const firstPrimary=calls.filter(url=>!url.includes('cdn.espn.com'));
+ assert.equal(firstPrimary.length,16);
+ assert.equal(calls.length-firstPrimary.length,3);
+ assert.equal(first.collection.deadlineReached,false);
+ assert.equal(first.collection.partial,true);
+ assert.ok(first.collection.sources.some(source=>source.status==='DEFERRED'));
+ const split=calls.length;
+ await api.fetchLiveScoreMesh();
+ const nextPrimary=calls.slice(split).filter(url=>!url.includes('cdn.espn.com'));
+ assert.equal(nextPrimary.length,16);
+ assert.ok(nextPrimary.every(url=>!firstPrimary.includes(url)));
+});
+
 test('all primary scoreboards precede optional CDN details and the bounded detail queue rotates',async t=>{
  const savedFetch=globalThis.fetch;t.after(()=>{globalThis.fetch=savedFetch});
  const api=acquisitionRuntime(['nba','nfl']),calls=[];
