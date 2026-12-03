@@ -1,0 +1,201 @@
+import {pathToFileURL} from 'node:url';
+
+const nbaDay=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',dateStyle:'short'});
+const months=['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
+const aliases=new Map(Object.entries({BRK:'BKN',GS:'GSW',NO:'NOP',NY:'NYK',PHO:'PHX',SA:'SAS',UTAH:'UTA',WSH:'WAS'}));
+const phases=new Map([['pre','SCHEDULED'],['in','LIVE'],['post','FINAL']]);
+const nbaTeams=new Set('ATL BOS BKN CHA CHI CLE DAL DEN DET GSW HOU IND LAC LAL MEM MIA MIL MIN NOP NYK OKC ORL PHI PHX POR SAC SAS TOR UTA WAS'.split(' '));
+const slug=value=>typeof value==='string'&&/^[a-z0-9][a-z0-9_-]{0,239}$/.test(value);
+const array=value=>Array.isArray(value)?value:[];
+const time=value=>typeof value==='string'&&/(?:Z|[+-]\d{2}:\d{2})$/.test(value)?Date.parse(value):NaN;
+
+function team(value){
+ if(typeof value!=='string')return null;
+ const code=value.trim().toUpperCase();
+ const canonical=aliases.get(code)??code;
+ return nbaTeams.has(canonical)?canonical:null;
+}
+
+function dayKey(day){
+ if(typeof day!=='string'||!/^20\d{2}-\d{2}-\d{2}$/.test(day))throw Error('Use an NBA date in YYYY-MM-DD format.');
+ const parsed=new Date(day+'T12:00:00Z');
+ if(!Number.isFinite(+parsed)||parsed.toISOString().slice(0,10)!==day)throw Error('Invalid NBA calendar date.');
+ return day.slice(2,4)+months[parsed.getUTCMonth()]+day.slice(8);
+}
+
+function espnGame(event,day){
+ const start=time(event?.date);
+ if(!Number.isFinite(start)||nbaDay.format(start)!==day||typeof event.id!=='string'||!/^\d+$/.test(event.id))return null;
+ const competitors=event.competitions?.[0]?.competitors;
+ if(!Array.isArray(competitors)||competitors.length!==2)return null;
+ const home=team(competitors.find(row=>row?.homeAway==='home')?.team?.abbreviation);
+ const away=team(competitors.find(row=>row?.homeAway==='away')?.team?.abbreviation);
+ if(!home||!away||home===away)return null;
+ const status=event.status?.type?.state;
+ return {eventId:'espn:nba:'+event.id,home,away,startsAt:new Date(start).toISOString(),
+  phase:phases.get(status)??'UNKNOWN'};
+}
+
+function kalshiMarket(event,prefix,game){
+ const eventTicker=event?.event_ticker;
+ if(event?.series_ticker!=='KXNBAGAME'||typeof eventTicker!=='string'||!eventTicker.startsWith(prefix))return null;
+ const choices=array(event.markets).flatMap(market=>{
+  const ticker=market?.ticker;
+  if(typeof ticker!=='string'||!ticker.startsWith(eventTicker+'-')||market.event_ticker!==eventTicker||
+   market.status!=='active'||market.market_type!=='binary')return [];
+  const code=ticker.slice(eventTicker.length+1);
+  const canonical=team(code);
+  return canonical?[{ticker,team:canonical,code}]:[];
+ });
+ if(choices.length!==2)return null;
+ const home=choices.find(choice=>choice.team===game.home),away=choices.find(choice=>choice.team===game.away);
+ if(!home||!away||![prefix+away.code+home.code,prefix+home.code+away.code].includes(eventTicker))return null;
+ return {eventTicker,tickerByTeam:{[game.away]:away.ticker,[game.home]:home.ticker}};
+}
+
+function polymarketUSMarkets(event,game){
+ if(!slug(event?.slug)||event.active!==true||event.closed!==false||time(event.startDate)!==time(game.startsAt))return [];
+ const teams=array(event.teams).map(row=>team(row?.abbreviation));
+ if(teams.length!==2||!teams.includes(game.home)||!teams.includes(game.away))return [];
+ return array(event.markets).flatMap(market=>{
+  if(!slug(market?.slug)||market.sportsMarketType!=='basketball_team_full_game_winner'||market.marketType!=='moneyline'||
+   market.active!==true||market.closed!==false||market.status!=='MARKET_STATUS_OPEN'||time(market.gameStartTime)!==time(game.startsAt))return [];
+  const choices=array(market.marketSides);
+  if(choices.length!==2||choices.some(side=>side?.tradable!==true||
+   !['number','string'].includes(typeof side.id)||!/^\d+$/.test(String(side.id))))return [];
+  const long=choices.find(side=>side.long===true),short=choices.find(side=>side.long===false);
+  const longTeam=team(long?.team?.abbreviation),shortTeam=team(short?.team?.abbreviation);
+  if(!longTeam||!shortTeam||longTeam===shortTeam||!teams.includes(longTeam)||!teams.includes(shortTeam)||String(long.id)===String(short.id))return [];
+  return [{eventSlug:event.slug,marketSlug:market.slug,
+   long:{team:longTeam,outcomeId:String(long.id)},short:{team:shortTeam,outcomeId:String(short.id)}}];
+ });
+}
+
+function matched(matches,source){
+ if(!source)return {status:'SOURCE_UNAVAILABLE'};
+ if(matches.length>1)return {status:'AMBIGUOUS'};
+ if(matches.length===1)return {status:'MATCHED',...matches[0]};
+ return {status:'NO_CONFIRMED_MATCH'};
+}
+
+export function buildNbaExchangeSlate(day,{espn,kalshi,polymarketUS}){
+ const prefix='KXNBAGAME-'+dayKey(day);
+ const groups=new Map(),schedule=array(espn?.events).map(event=>espnGame(event,day)).filter(Boolean);
+ for(const game of schedule){
+  const pair=[game.home,game.away].sort().join(':');
+  groups.set(pair,(groups.get(pair)??0)+1);
+ }
+ const sourceStatus={
+  espn:Array.isArray(espn?.events)?'AVAILABLE':'UNAVAILABLE',
+  kalshi:Array.isArray(kalshi?.events)?(kalshi.cursor?'PARTIAL':'AVAILABLE'):'UNAVAILABLE',
+  polymarketUS:Array.isArray(polymarketUS?.events)?'AVAILABLE':'UNAVAILABLE'
+ };
+ const games=schedule.map(game=>{
+  const candidates=array(kalshi?.events).map(event=>kalshiMarket(event,prefix,game)).filter(Boolean);
+  const pair=[game.home,game.away].sort().join(':');
+  // Kalshi's occurrence/expiration timestamp can be after tipoff. Date and
+  // team codes establish the candidate. A repeated matchup needs more proof.
+  const kalshiMatch=groups.get(pair)>1&&candidates.length?{status:'AMBIGUOUS'}:
+   matched(candidates,sourceStatus.kalshi!=='UNAVAILABLE');
+  const polyMatch=matched(array(polymarketUS?.events).flatMap(event=>polymarketUSMarkets(event,game)),
+   sourceStatus.polymarketUS!=='UNAVAILABLE');
+  return {...game,kalshi:kalshiMatch,polymarketUS:polyMatch};
+ }).sort((a,b)=>a.startsAt.localeCompare(b.startsAt)||a.eventId.localeCompare(b.eventId));
+ return {
+  dateEastern:day,scope:'NBA_GAME_WINNER_DISCOVERY',sourceStatus,scheduledGames:games.length,
+  unmatchedScheduleRows:array(espn?.events).length-games.length,
+  bothVenues:games.filter(game=>game.kalshi.status==='MATCHED'&&game.polymarketUS.status==='MATCHED').length,
+  games,settlementEquivalenceVerified:false,ordersPlaced:0,paidOddsApiCreditsSpent:0
+ };
+}
+
+async function getJSON(fetchImpl,url){
+ const response=await fetchImpl(url,{method:'GET',redirect:'error',headers:{Accept:'application/json'},signal:AbortSignal.timeout(10000)});
+ if(!response.ok||!response.body)throw Error('PUBLIC_READ_FAILED');
+ const reader=response.body.getReader(),decoder=new TextDecoder();
+ let bytes=0,body='';
+ try{
+  for(;;){
+   const {value,done}=await reader.read();
+   if(done)break;
+   bytes+=value.byteLength;
+   if(bytes>8_000_000){void reader.cancel().catch(()=>undefined);throw Error('PUBLIC_RESPONSE_TOO_LARGE');}
+   body+=decoder.decode(value,{stream:true});
+  }
+  return JSON.parse(body+decoder.decode());
+ }finally{reader.releaseLock();}
+}
+
+function pricedLevels(levels,{price,quantity,scale=1}){
+ const valid=(value,maximum)=>['number','string'].includes(typeof value)&&/^\d+(?:\.\d+)?$/.test(String(value))&&
+  Number(value)>0&&Number(value)<maximum;
+ return array(levels).filter(row=>row&&valid(price(row),scale)&&valid(quantity(row),Infinity)).length;
+}
+
+async function auditBooks(game,fetchImpl){
+ const sides=Object.entries(game.kalshi.tickerByTeam);
+ const results=await Promise.allSettled([
+  ...sides.map(([,ticker])=>getJSON(fetchImpl,'https://api.elections.kalshi.com/trade-api/v2/markets/'+encodeURIComponent(ticker)+'/orderbook')),
+  getJSON(fetchImpl,'https://gateway.polymarket.us/v1/markets/'+encodeURIComponent(game.polymarketUS.marketSlug)+'/book')
+ ]);
+ const byTeam=Object.fromEntries(sides.map(([teamCode],i)=>{
+  const response=results[i];
+  if(response.status!=='fulfilled')return [teamCode,{status:'UNAVAILABLE'}];
+  const fp=response.value?.orderbook_fp,legacy=response.value?.orderbook;
+  const level=(name)=>Array.isArray(fp?.[name+'_dollars'])
+   ?pricedLevels(fp[name+'_dollars'],{price:row=>row[0],quantity:row=>row[1]})
+   :pricedLevels(legacy?.[name],{price:row=>row[0],quantity:row=>row[1],scale:100});
+  const yesDepthLevels=level('yes'),noDepthLevels=level('no');
+  return [teamCode,{status:yesDepthLevels&&noDepthLevels?'TWO_SIDED_DEPTH':'INCOMPLETE_DEPTH',yesDepthLevels,noDepthLevels}];
+ }));
+ const polyResult=results[2];
+ const book=polyResult.status==='fulfilled'?polyResult.value?.marketData:null;
+ const verified=book?.marketSlug===game.polymarketUS.marketSlug&&book?.state==='MARKET_STATE_OPEN';
+ const levels=(key)=>verified?pricedLevels(book[key],{price:row=>row.px?.currency==='USD'?row.px.value:null,quantity:row=>row.qty}):0;
+ const bids=levels('bids'),offers=levels('offers');
+ const observedAt=new Date().toISOString();
+ const bookTime=time(book?.transactTime);
+ return {observedAt,kalshi:byTeam,polymarketUS:{
+  status:verified?(bids&&offers?'TWO_SIDED_DEPTH':'INCOMPLETE_DEPTH'):'UNAVAILABLE_OR_MISMATCHED',
+  bids,offers,sourceBookTime:verified&&Number.isFinite(bookTime)&&bookTime<=Date.parse(observedAt)?book.transactTime:null
+ }};
+}
+
+export async function readNbaExchangeSlate(day,{fetchImpl=fetch,includeBooks=false}={}){
+ dayKey(day);
+ const requests=[
+  ['espn','https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates='+day.replaceAll('-','')],
+  ['kalshi','https://api.elections.kalshi.com/trade-api/v2/events?series_ticker=KXNBAGAME&status=open&with_nested_markets=true&limit=100'],
+  ['polymarketUS','https://gateway.polymarket.us/v2/leagues/nba/events']
+ ];
+ const responses=await Promise.allSettled(requests.map(([,url])=>getJSON(fetchImpl,url)));
+ const data=Object.fromEntries(requests.map(([name],i)=>[name,responses[i].status==='fulfilled'?responses[i].value:null]));
+ const report=buildNbaExchangeSlate(day,data);
+ let publicRequests=requests.length;
+ if(includeBooks){
+  const matched=report.games.filter(game=>game.kalshi.status==='MATCHED'&&game.polymarketUS.status==='MATCHED'&&game.phase!=='FINAL');
+  // One NBA slate has at most 15 simultaneous team pairings. Bound the pass
+  // and complete each game's independent reads before moving to the next.
+  for(const game of matched.slice(0,15)){
+   game.bookAudit=await auditBooks(game,fetchImpl);
+   publicRequests+=3;
+  }
+  report.bookAuditsSkipped=Math.max(0,matched.length-15);
+  report.gamesWithTwoSidedDepth=report.games.filter(game=>game.bookAudit?.polymarketUS.status==='TWO_SIDED_DEPTH'&&
+   Object.values(game.bookAudit.kalshi).every(book=>book.status==='TWO_SIDED_DEPTH')).length;
+ }
+ return {...report,observedAt:new Date().toISOString(),publicRequests};
+}
+
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+ try{
+  const args=process.argv.slice(2),dates=args.filter(arg=>arg!=='--books');
+  if(dates.length>1)throw Error('Usage: node scripts/nba-exchange-slate.mjs [YYYY-MM-DD] [--books]');
+  const result=await readNbaExchangeSlate(dates[0]??nbaDay.format(new Date()),{includeBooks:args.includes('--books')});
+  console.log(JSON.stringify(result,null,2));
+  if(Object.values(result.sourceStatus).includes('UNAVAILABLE'))process.exitCode=1;
+ }catch(error){
+  console.error(error.message);
+  process.exitCode=1;
+ }
+}
