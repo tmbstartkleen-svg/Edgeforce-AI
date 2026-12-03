@@ -78,3 +78,26 @@ test('same event cannot be split into different temporal blocks by changing its 
  const rows=[dateRow(1,0),dateRow(2,1,{eventId:'e1',selectionId:'s2'})];
  assert.throws(()=>score(rows),/CONFLICTING_EVENT_START/);
 });
+
+test('equal-event benchmark reports separate paired estimand without market-count domination',()=>{
+ const rows=[row(1,{modelProbability:.9,benchmarkProbability:.5}),
+  ...Array.from({length:9},(_,i)=>row(i+2,{eventId:'shared',selectionId:'s'+i,modelProbability:.1,benchmarkProbability:.5}))];
+ const r=score(rows),e=r.eventBalancedComparison;
+ assert.equal(e.events,2);assert.equal(e.pairedSelections,10);
+ assert.equal(e.maxEventShare,.9);
+ assert.ok(Math.abs(e.model.brier-.41)<1e-12);
+ assert.ok(Math.abs(e.benchmark.brier-.25)<1e-12);
+ assert.ok(Math.abs(e.brierImprovement+.16)<1e-12);
+ assert.ok(r.pairedBrierImprovement<e.brierImprovement);
+ assert.equal(e.status,'INSUFFICIENT_PAIRED_SAMPLE');
+ assert.equal(e.independenceCertified,false);assert.equal(e.interval,null);
+ assert.deepEqual(e,score([...rows].reverse()).eventBalancedComparison);
+});
+test('event-balanced comparison excludes missing benchmarks and unsettled outcomes',()=>{
+ const r=score([row(1),row(2,{benchmarkProbability:null,benchmarkObservedAt:null,benchmarkDigest:null}),
+  row(3,{result:'VOID'}),row(4,{result:'PENDING',resultObservedAt:null,resultDigest:null})]);
+ assert.equal(r.eventBalancedComparison.events,1);
+ assert.equal(r.eventBalancedComparison.pairedSelections,1);
+ const e=score([]).eventBalancedComparison;
+ assert.equal(e.model,null);assert.equal(e.benchmark,null);assert.equal(e.brierSkill,null);
+});
