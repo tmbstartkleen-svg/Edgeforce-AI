@@ -194,3 +194,9 @@ export async function nbaStreamProofGateway(request:Request,env:Env,fetchImpl=fe
    settlementEquivalenceVerified:false,ordersPlaced:0,paidOddsApiCreditsSpent:0});
  }finally{active=false;}
 }
+
+export default {
+ fetch(request:Request,env:Env){
+  return nbaStreamProofGateway(request,env);
+ }
+};
