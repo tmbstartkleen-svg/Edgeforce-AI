@@ -81,5 +81,19 @@ class TestNBA(unittest.TestCase):
     def test_large_integer_ids(self):
         self.assertEqual(n.identifier(9007199254740993),9007199254740993)
         self.assertIsNone(n.identifier(float(9007199254740993)))
+    def test_payload_sizing_windows_and_no_storage_claim(self):
+        rows,_=self.derive()
+        old=[{**r,"game_id":12,"game_date":(D-dt.timedelta(days=400)).isoformat()} for r in rows]
+        report=n.payload_sizing(rows+old,D)
+        self.assertEqual(report["windows"][365]["games"],1)
+        self.assertEqual(report["windows"][730]["games"],2)
+        self.assertEqual(report["windows"][365]["player_rows"],3)
+        self.assertEqual(report["windows"][730]["metrics_json_bytes"],2*report["windows"][365]["metrics_json_bytes"])
+        self.assertFalse(report["allocated_bytes_known"])
+        self.assertFalse(report["production_rights_certified"])
+        self.assertFalse(report["complete_history_certified"])
+        with self.assertRaisesRegex(ValueError,"PAYLOAD_IDENTITY_OR_DATE"):
+            n.payload_sizing(rows+rows,D)
+
 if __name__=="__main__":
     unittest.main()
