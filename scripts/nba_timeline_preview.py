@@ -248,6 +248,35 @@ def download(kind,season,directory):
     optional=[c for c in OPTIONAL_COLUMNS.get(kind,[]) if c in table.schema_arrow.names]
     return table.read(columns=columns+optional).to_pylist(),{"url":url,"sha256":sha.hexdigest(),"bytes":size,"rows":table.metadata.num_rows,"optional_columns":{c:str(table.schema_arrow.field(c).type) if c in optional else None for c in OPTIONAL_COLUMNS.get(kind,[])}}
 
+def payload_sizing(rows, today):
+    """Observed metrics JSON bytes, not storage forecasts or allocated bytes."""
+    if len(rows)>30000:
+        raise ValueError("PAYLOAD_SCOPE_LIMIT")
+    windows={days:{"games":set(),"player_rows":0,"metrics_json_bytes":0}
+             for days in (365,730)}
+    seen=set();game_dates={}
+    for row in rows:
+        g,p=identifier(row["game_id"]),identifier(row["player_id"])
+        d=day(row["game_date"])
+        if not g or not p or not d or d>today or (g,p) in seen:
+            raise ValueError("PAYLOAD_IDENTITY_OR_DATE")
+        if g in game_dates and game_dates[g]!=d:
+            raise ValueError("PAYLOAD_GAME_DATE_CONFLICT")
+        seen.add((g,p));game_dates[g]=d
+        size=len(json.dumps(row["metrics"],sort_keys=True,separators=(",",":"),allow_nan=False).encode("utf-8"))
+        for days,entry in windows.items():
+            if today-dt.timedelta(days=days-1)<=d<=today:
+                entry["games"].add(g)
+                entry["player_rows"]+=1
+                entry["metrics_json_bytes"]+=size
+    return {
+        "basis":"SCORING_RECONCILED_ROWS_FROM_CURRENT_SEASON_ASSETS_ONLY",
+        "complete_history_certified":False,
+        "allocated_bytes_known":False,
+        "production_rights_certified":False,
+        "windows":{days:{**entry,"games":len(entry["games"])} for days,entry in windows.items()},
+    }
+
 def main():
     today=dt.datetime.now(ZoneInfo("America/New_York")).date()
     season=today.year+int(today.month>=10)
@@ -259,6 +288,7 @@ def main():
                 datasets[kind],asset=download(kind,season,d);report["assets"].append({"kind":kind,**asset})
             rows,quality=reconcile(datasets["schedule"],datasets["box"],datasets["plays"],today-dt.timedelta(days=729),today)
             report["quality"]=quality
+            report["payload_sizing"]=payload_sizing(rows,today)
             if quality["verified_games"]==0 or quality["timeline_rows"]==0:
                 raise ValueError("NO_RECONCILED_NBA_GAMES")
             report["scoring_replay"]=replay(rows,today)
