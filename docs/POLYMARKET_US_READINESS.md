@@ -50,3 +50,9 @@ Run `node scripts/nba-exchange-stream-local.mjs --check-runtime` after installin
 To sample an Eastern NBA date, run `node scripts/nba-exchange-stream-local.mjs YYYY-MM-DD`. Supply `POLYMARKET_US_KEY_ID` and `POLYMARKET_US_SECRET_KEY`, or `KALSHI_API_KEY_ID` and `KALSHI_PRIVATE_KEY`, through the process environment using your secret manager. Either complete pair enables its venue. The command selects a matched winner market and uses the same team's outcome at both venues.
 
 The temporary Worker runs on localhost and uses only the market-data subscriptions. Its output lists observed lifetimes and source-to-receipt samples. An open ask at the end of the capture is an observation through that time. It supplies no evidence of a fill.
+
+Add `--capture-quotes` to include the timestamps, best ask, visible size, and market state where the venue supplies it. The runner records the matching ESPN event ID and team selection. Each venue's capture identifies its own instrument and side.
+
+`receivedAt` is the local receipt time. Kalshi deltas can supply `sourceUpdatedAt` separately from `sourceSentAt`. The initial Kalshi snapshot records only the send time when available. Polymarket US supplies the book transaction time as `sourceUpdatedAt`. Missing timestamps remain null. A Kalshi sequence gap ends the sample, and a Polymarket US suspension is recorded with zero available size.
+
+Quote capture runs for the same bounded window as the probe. The samples retain each venue's own contract identity and provide inputs for paper testing after event status, settlement rules, and fees are established.

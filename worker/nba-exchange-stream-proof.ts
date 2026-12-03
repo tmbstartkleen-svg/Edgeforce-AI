@@ -7,6 +7,11 @@ type StreamSpec={
  venue:'kalshi'|'polymarketUS';id:string;url:string;
  configured:boolean;sign:()=>Promise<Record<string,string>>;subscribe:unknown;
 };
+type BookOffer={price:number;quantity:number};
+type QuoteObservation={
+ receivedAt:number;sourceUpdatedAt:number|null;sourceSentAt:number|null;
+ marketState:string|null;askPerPayoutDollar:number|null;availableSize:number;
+};
 const PROBE_MS=8000;
 const MAX_FRAME_CHARS=256000;
 const MAX_FRAMES=512;
@@ -17,6 +22,8 @@ const object=(value:unknown)=>value!==null&&typeof value==='object'&&!Array.isAr
 const decimal=(value:unknown)=>typeof value==='string'&&/^-?\d+(?:\.\d{1,4})?$/.test(value)?Math.round(Number(value)*10000):NaN;
 const validPrice=(value:number)=>Number.isSafeInteger(value)&&value>0&&value<10000;
 const isoTime=(value:unknown)=>typeof value==='string'&&/(?:Z|[+-]\d{2}:\d{2})$/.test(value)?Date.parse(value):NaN;
+const sourceTime=(value:unknown,receivedAt:number)=>
+ typeof value==='number'&&Number.isSafeInteger(value)&&value>0&&value<=receivedAt?value:null;
 
 function kalshiSide(levels:unknown){
  if(!Array.isArray(levels)||levels.length>MAX_LEVELS)return null;
@@ -32,26 +39,34 @@ function kalshiSide(levels:unknown){
 
 function polyOffer(levels:unknown){
  if(!Array.isArray(levels)||levels.length>MAX_LEVELS)return undefined;
- let best:number|null=null;
+ let best:BookOffer|null=null;
  for(const raw of levels){
   const row=object(raw),px=object(row.px);
   const price=decimal(px.value),quantity=decimal(row.qty);
   if(px.currency!=='USD'||!validPrice(price)||!Number.isSafeInteger(quantity)||quantity<=0)return undefined;
-  if(best===null||price<best)best=price;
+  if(best===null||price<best.price)best={price,quantity};
  }
  return best;
 }
 
 /** One venue's observed top ask, with source and receipt clocks kept separate. */
-export function createExchangeStreamEvidence(venue:StreamSpec['venue'],id:string){
+export function createExchangeStreamEvidence(venue:StreamSpec['venue'],id:string,includeQuotes=false){
  let sequence:number|null=null,subscription:number|null=null;
  let bids:{yes:Map<number,number>;no:Map<number,number>}|null=null;
  let trustLost=false,books=0,changes=0,lastPolyTime:number|null=null,previous:{price:number;at:number;startSeen:boolean}|null=null;
  const providerToReceipt:number[]=[],observedLifetimes:number[]=[];
+ const observations:QuoteObservation[]=[];
  const invalidate=()=>{trustLost=true;previous=null;};
- const record=(price:number|null,sourceTime:number,receivedAt:number)=>{
+ const observe=(offer:BookOffer|null,receivedAt:number,updatedAt:number|null,sentAt:number|null,marketState:string|null)=>{
+  if(includeQuotes)observations.push({
+   receivedAt,sourceUpdatedAt:updatedAt,sourceSentAt:sentAt,marketState,
+   askPerPayoutDollar:offer===null?null:offer.price/10000,availableSize:offer===null?0:offer.quantity/10000
+  });
+ };
+ const record=(offer:BookOffer|null,timingStart:number|null,receivedAt:number)=>{
+  const price=offer?.price??null;
   books++;
-  if(Number.isFinite(sourceTime)&&sourceTime>0&&sourceTime<=receivedAt)providerToReceipt.push(receivedAt-sourceTime);
+  if(timingStart!==null)providerToReceipt.push(receivedAt-timingStart);
   if(price===previous?.price)return;
   if(previous){
    changes++;
@@ -67,15 +82,21 @@ export function createExchangeStreamEvidence(venue:StreamSpec['venue'],id:string
    if(venue==='polymarketUS'){
     const book=object(outer.market_data??outer.marketData);
     if((book.market_slug??book.marketSlug)!==id)return;
-    if(book.state!=='MARKET_STATE_OPEN'){previous=null;return;}
-    const source=isoTime(book.transact_time??book.transactTime);
-    if(Number.isFinite(source)){
+    const source=sourceTime(isoTime(book.transact_time??book.transactTime),receivedAt);
+    if(source!==null){
      if(lastPolyTime!==null&&source<lastPolyTime){invalidate();return;}
      lastPolyTime=source;
     }
-    const price=polyOffer(book.offers);
-    if(price===undefined){invalidate();return;}
-    record(price,source,receivedAt);
+    const marketState=text(book.state).slice(0,64)||null;
+    if(marketState!=='MARKET_STATE_OPEN'){
+     observe(null,receivedAt,source,null,marketState);
+     previous=null;
+     return;
+    }
+    const offer=polyOffer(book.offers);
+    if(offer===undefined){invalidate();return;}
+    observe(offer,receivedAt,source,null,marketState);
+    record(offer,source,receivedAt);
     return;
    }
 
@@ -101,8 +122,14 @@ export function createExchangeStreamEvidence(venue:StreamSpec['venue'],id:string
    }
    sequence=seq;
    const bestNo=Math.max(0,...bids.no.keys());
-   record(bestNo?10000-bestNo:null,typeof outer.sending_ts_ms==='number'?outer.sending_ts_ms:NaN,receivedAt);
+   const quantity=bids.no.get(bestNo);
+   const offer=quantity===undefined?null:{price:10000-bestNo,quantity};
+   const sentAt=sourceTime(outer.sending_ts_ms,receivedAt);
+   const updatedAt=outer.type==='orderbook_delta'?sourceTime(message.ts_ms,receivedAt):null;
+   observe(offer,receivedAt,updatedAt,sentAt,null);
+   record(offer,sentAt,receivedAt);
   },
+  quoteCapture(){return {marketId:id,side:venue==='kalshi'?'YES':'LONG',observations};},
   report(receivedAt:number){
    return {books,changes,trustLost,providerToReceiptMs:providerToReceipt,
     completedAskLifetimesMs:observedLifetimes,openAskObservedForMs:previous?Math.max(0,receivedAt-previous.at):null};
@@ -110,7 +137,7 @@ export function createExchangeStreamEvidence(venue:StreamSpec['venue'],id:string
  };
 }
 
-async function capture(spec:StreamSpec,fetchImpl:typeof fetch){
+async function capture(spec:StreamSpec,fetchImpl:typeof fetch,includeQuotes:boolean){
  if(!spec.configured)return {status:'CREDENTIALS_UNAVAILABLE'};
  let headers:Record<string,string>;
  try{headers=await spec.sign();}
@@ -128,7 +155,7 @@ async function capture(spec:StreamSpec,fetchImpl:typeof fetch){
   return {status:'HANDSHAKE_REJECTED',httpStatus:response.status};
  }
  const socket=response.webSocket;
- const evidence=createExchangeStreamEvidence(spec.venue,spec.id);
+ const evidence=createExchangeStreamEvidence(spec.venue,spec.id,includeQuotes);
  let frames=0,badFrames=0,firstBookAt:number|null=null;
  return new Promise(resolve=>{
   let finished=false;
@@ -139,7 +166,8 @@ async function capture(spec:StreamSpec,fetchImpl:typeof fetch){
    const ended=Date.now(),report=evidence.report(ended);
    try{socket.close(1000,'Probe complete');}catch{}
    resolve({status:report.trustLost?'UNRELIABLE_BOOK':report.books?'BOOK_OBSERVED':reason,
-    stopReason:reason,frames,badFrames,firstBookMs:firstBookAt===null?null:firstBookAt-started,...report});
+    stopReason:reason,frames,badFrames,firstBookMs:firstBookAt===null?null:firstBookAt-started,...report,
+    ...(includeQuotes?{quoteCapture:{...evidence.quoteCapture(),endedAt:ended}}:{})});
   };
   const timer=setTimeout(()=>finish('WINDOW_ENDED'),PROBE_MS);
   socket.addEventListener('message',event=>{
@@ -173,6 +201,7 @@ export async function nbaStreamProofGateway(request:Request,env:Env,fetchImpl=fe
  if(env.PREDICTION_US_ORDERBOOK_ENABLED!=='true')return json({ok:false,error:'STREAM_PROBE_DISABLED'},503);
  const params=new URL(request.url).searchParams;
  const ticker=params.get('kalshi')??'',slug=params.get('polyUs')??'';
+ const includeQuotes=params.get('includeQuotes')==='1';
  if(!/^KXNBAGAME-\d{2}[A-Z]{3}\d{2}[A-Z]{6}-[A-Z]{3}$/.test(ticker)||
   !/^aec-nba-[a-z]{3}-[a-z]{3}-20\d{2}-\d{2}-\d{2}$/.test(slug))return json({ok:false,error:'INVALID_NBA_MARKET'},400);
  if(active)return json({ok:false,error:'STREAM_PROBE_ACTIVE'},429);
@@ -183,12 +212,12 @@ export async function nbaStreamProofGateway(request:Request,env:Env,fetchImpl=fe
    capture({venue:'kalshi',id:ticker,url:kalshiUrl,
     configured:Boolean(text(env.KALSHI_API_KEY_ID)&&text(env.KALSHI_PRIVATE_KEY)),
     sign:async()=>kalshiReadOnlyHeaders(new URL(kalshiUrl),text(env.KALSHI_API_KEY_ID),text(env.KALSHI_PRIVATE_KEY)),
-    subscribe:{id:1,cmd:'subscribe',params:{channels:['orderbook_delta'],market_ticker:ticker}}},fetchImpl),
+    subscribe:{id:1,cmd:'subscribe',params:{channels:['orderbook_delta'],market_ticker:ticker}}},fetchImpl,includeQuotes),
    capture({venue:'polymarketUS',id:slug,url:'https://api.polymarket.us'+POLY_PATH,
     configured:Boolean(text(env.POLYMARKET_US_KEY_ID)&&text(env.POLYMARKET_US_SECRET_KEY)),
     sign:()=>retailReadAuthHeaders(env,POLY_PATH),subscribe:{subscribe:{
-     request_id:'nba-read-only-proof',subscription_type:1,market_slugs:[slug]
-    }}},fetchImpl)
+     requestId:'nba-read-only-proof',subscriptionType:'SUBSCRIPTION_TYPE_MARKET_DATA',marketSlugs:[slug]
+    }}},fetchImpl,includeQuotes)
   ]);
   return json({ok:true,mode:'NBA_READ_ONLY_STREAM_PROBE',windowMs:PROBE_MS,kalshi,polymarketUS,
    settlementEquivalenceVerified:false,ordersPlaced:0,paidOddsApiCreditsSpent:0});

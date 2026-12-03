@@ -21,13 +21,13 @@ export function selectNbaStreamMarket(slate){
   const long=game.polymarketUS.long;
   const ticker=game.kalshi.tickerByTeam[long.team];
   if(typeof ticker!=='string'||!ticker)return [];
-  return [{ticker,slug:game.polymarketUS.marketSlug,phase:game.phase}];
+  return [{ticker,slug:game.polymarketUS.marketSlug,phase:game.phase,eventId:game.eventId,selection:long.team}];
  });
  return candidates.find(candidate=>candidate.phase==='LIVE')??candidates[0]??null;
 }
 
 export async function sampleLocalNbaStreams({
- day=easternDay.format(new Date()),env=process.env,checkRuntime=false,readSlate=readNbaExchangeSlate
+ day=easternDay.format(new Date()),env=process.env,checkRuntime=false,includeQuotes=false,readSlate=readNbaExchangeSlate
 }={}){
  const summary={mode:'LOCAL_READ_ONLY_STREAM_PROBE',ordersPlaced:0,paidOddsApiCreditsSpent:0};
  const vars={};
@@ -61,7 +61,9 @@ export async function sampleLocalNbaStreams({
    vars:{...vars,CRON_SECRET:secret,PREDICTION_US_ORDERBOOK_ENABLED:'true'}
   }}]});
   await harness.listen();
-  const route='http://localhost/api/operations/nba-stream-proof?'+new URLSearchParams({kalshi:target.ticker,polyUs:target.slug});
+  const params=new URLSearchParams({kalshi:target.ticker,polyUs:target.slug});
+  if(includeQuotes)params.set('includeQuotes','1');
+  const route='http://localhost/api/operations/nba-stream-proof?'+params;
   if(checkRuntime&&(await harness.fetch(route)).status!==401)return {...summary,status:'LOCAL_AUTH_CHECK_FAILED',credentials};
   const response=await harness.fetch(route,{headers:{Authorization:'Bearer '+secret}});
   if(!response.ok)return {...summary,status:'LOCAL_PROBE_REJECTED',httpStatus:response.status,credentials};
@@ -81,11 +83,14 @@ if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  process.env.CLOUDFLARE_CF_FETCH_ENABLED='false';
  const args=process.argv.slice(2);
  const checkRuntime=args.length===1&&args[0]==='--check-runtime';
- if(args.length>1||(!checkRuntime&&args.length&&!/^20\d{2}-\d{2}-\d{2}$/.test(args[0]))){
-  console.error('Usage: node scripts/nba-exchange-stream-local.mjs [YYYY-MM-DD|--check-runtime]');
+ const includeQuotes=args.includes('--capture-quotes');
+ const dates=args.filter(arg=>arg!=='--capture-quotes');
+ if(!checkRuntime&&(args.length>2||args.length-dates.length>1||dates.length>1||
+  (dates.length&&!/^20\d{2}-\d{2}-\d{2}$/.test(dates[0])))){
+  console.error('Usage: node scripts/nba-exchange-stream-local.mjs [YYYY-MM-DD] [--capture-quotes] | --check-runtime');
   process.exitCode=1;
  }else try{
-  const result=await sampleLocalNbaStreams({day:checkRuntime?undefined:args[0],checkRuntime});
+  const result=await sampleLocalNbaStreams({day:checkRuntime?undefined:dates[0],checkRuntime,includeQuotes});
   console.log(JSON.stringify(result,null,2));
   if(!['LOCAL_RUNTIME_VERIFIED','SAMPLE_RETURNED'].includes(result.status)||
    (result.status==='SAMPLE_RETURNED'&&![result.kalshi.status,result.polymarketUS.status].includes('BOOK_OBSERVED')))
