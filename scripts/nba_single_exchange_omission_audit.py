@@ -28,6 +28,10 @@ class SingleExchangeOmissionAudit:
     def omission_candidates(self, events, failure):
         return [(failure.clock, pair) for pair in sorted(set(failure.changes))]
 
+    def adjusted_events(self, events, failure, candidate):
+        clock, pair = candidate
+        return omit_one_exchange(events, failure._replace(clock=clock), pair)
+
     def __init__(self):
         self.counts = Counter(dict.fromkeys((
             "observed_games", "baseline_scoring_consistent_games", "unresolved_games",
@@ -66,9 +70,9 @@ class SingleExchangeOmissionAudit:
         passing = Counter(dict.fromkeys(STAGES, 0))
         # Identical pairs produce the same adjusted input when one occurrence
         # is omitted. Count that hypothesis once; never infer record identity.
-        for clock, pair in candidates:
+        for candidate in candidates:
             self.counts["candidate_hypotheses"] += 1
-            adjusted = omit_one_exchange(events, failure._replace(clock=clock), pair)
+            adjusted = self.adjusted_events(events, failure, candidate)
             trial, retry_reason = run_hypothesis(
                 players, starters, adjusted, periods, DIRECTION, closed_loop_trial=Counter(),
             )
