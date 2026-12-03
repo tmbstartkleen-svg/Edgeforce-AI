@@ -1,0 +1,84 @@
+import {db} from '../db';
+import {normalizeOddsPayload} from './normalizeOdds';
+import {probeTheOddsApiNba} from './theOddsApi';
+
+const nbaClock=new Intl.DateTimeFormat('en-US',{
+ timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',hourCycle:'h23'
+});
+const BOOKS=['DraftKings','FanDuel'];
+const MAX_AGE_MIN=20;
+
+function easternParts(date:Date){
+ return Object.fromEntries(nbaClock.formatToParts(date).map(({type,value})=>[type,value]));
+}
+
+export function isNbaDailyOddsHour(scheduledTime:number){
+ return easternParts(new Date(scheduledTime)).hour==='11';
+}
+
+function currentQuotes(events:unknown[],receivedAt:string,now=Date.now(),maxAgeMin=MAX_AGE_MIN){
+ const received=Date.parse(receivedAt);
+ if(events.length>100||!Number.isFinite(received)||received>now||now-received>maxAgeMin*60000)return [];
+ const {markets}=normalizeOddsPayload(events,receivedAt,maxAgeMin);
+ const games=new Map<string,typeof markets>();
+ for(const quote of markets){
+  if(!quote.sourceEventId||!BOOKS.includes(quote.sourceBook||'')||quote.market!=='h2h'||
+   Date.parse(quote.startTime)<=now||!Number.isSafeInteger(quote.odds)||quote.home===quote.away||
+   !quote.sourceTimestamp||Date.parse(quote.sourceTimestamp)>received||
+   (quote.selection!==quote.home&&quote.selection!==quote.away))continue;
+  const rows=games.get(quote.sourceEventId)||[];
+  rows.push(quote);
+  games.set(quote.sourceEventId,rows);
+ }
+ return [...games.values()].filter(rows=>BOOKS.every(book=>{
+  const sides=rows.filter(quote=>quote.sourceBook===book);
+  return sides.length===2&&sides[0].selection!==sides[1].selection;
+ })).flat().map(quote=>({...quote,bookmaker:quote.sourceBook}));
+}
+
+// The single row is both the daily credit claim and current snapshot. A failed
+// or interrupted request keeps its claim because the provider may have billed it.
+export async function collectNbaDailyOdds(apiKey:string,at=new Date()){
+ const sql=db();
+ if(!sql||!apiKey)return {status:'UNCONFIGURED' as const};
+ const {year,month,day}=easternParts(at);
+ const sessionDay=`${year}-${month}-${day}`;
+ const claimed=await sql.begin(async tx=>{
+  await tx`select pg_advisory_xact_lock(hashtextextended('edgeforce-nba-daily-odds-v1',0))`;
+  await tx`create table if not exists public.edgeforce_nba_daily_odds_v1(
+   slot boolean primary key check(slot),
+   eastern_day date not null,
+   received_at timestamptz,
+   events jsonb
+  )`;
+  return tx`insert into public.edgeforce_nba_daily_odds_v1(slot,eastern_day) values(true,${sessionDay})
+   on conflict(slot) do update set eastern_day=excluded.eastern_day,received_at=null,events=null
+   where edgeforce_nba_daily_odds_v1.eastern_day<excluded.eastern_day returning slot`;
+ });
+ if(claimed.length!==1)return {status:'ALREADY_CLAIMED' as const};
+
+ const result=await probeTheOddsApiNba(apiKey);
+ const observedAt=result.diagnostics.requests.findLast(request=>request.endpoint==='SPORT_ODDS')?.observedAt;
+ const quotes=result.ok&&observedAt?currentQuotes(result.data,observedAt):[];
+ const receipt={creditsUsed:result.attempts[0]?.cost??null,remainingCredits:result.quota.remaining??null};
+ if(!observedAt||!quotes.length)return {status:'NO_CURRENT_PAIRS' as const,...receipt};
+ const stored=await sql`update public.edgeforce_nba_daily_odds_v1
+  set received_at=${observedAt},events=${sql.json(result.data as Parameters<typeof sql.json>[0])}
+  where slot and eastern_day=${sessionDay} and events is null returning slot`;
+ return stored.length===1?{status:'PUBLISHED' as const,observedAt,eventCount:quotes.length/4,quotes:quotes.length,...receipt}
+  :{status:'SUPERSEDED' as const,...receipt};
+}
+
+export async function readNbaDailyOdds(maxAgeMin:number){
+ const sql=db();
+ if(!sql)return null;
+ const limit=Math.min(MAX_AGE_MIN,maxAgeMin);
+ const rows=await sql`select extract(epoch from received_at)*1000 as observed_ms,events
+  from public.edgeforce_nba_daily_odds_v1 where slot and
+  received_at between now()-${limit}*interval '1 minute' and now()`;
+ const row=rows[0];
+ if(!row||!Array.isArray(row.events)||!Number.isFinite(Number(row.observed_ms)))return null;
+ const observedAt=new Date(Number(row.observed_ms)).toISOString();
+ const data=currentQuotes(row.events,observedAt,Date.now(),limit);
+ return data.length?{observedAt,data}:null;
+}
