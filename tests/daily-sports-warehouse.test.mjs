@@ -200,3 +200,27 @@ test('soccer boxscore status uses the same sport-specific final gate',()=>{
  summary.header.competitions[0].status={type:{name:'STATUS_FINAL_PEN',completed:true,state:'post'}};
  assert.equal(normalizeBoxScore(summary,match,soccer).status,'FINAL_UNVERIFIED');
 });
+
+test('accepted final score correction invalidates prior player verification without deleting rows',()=>{
+ const d=db();
+ try{
+  for(const s of gameStatements(event,feed))write(d,s);
+  for(const s of playerStatements(event,feed,players,summaryUrl(feed,event),at))write(d,s);
+  assert.equal(Number(write(d,completeStatement(event.eventId,at,2)).changes),1);
+  const later='2026-12-01T15:00:00.000Z';
+  for(const s of gameStatements({...event,observedAt:later},feed))write(d,s);
+  assert.equal(d.prepare('SELECT stats_state FROM warehouse_game_evidence').get().stats_state,'COMPLETE');
+  const correction={...event,observedAt:later,home:{...event.home,score:26}};
+  for(const s of gameStatements(correction,feed))write(d,s);
+  const row=d.prepare('SELECT stats_state,stats_attempted_at,player_count,home_score FROM warehouse_game_evidence').get();
+  assert.equal(row.stats_state,'PENDING');
+  assert.equal(row.stats_attempted_at,null);
+  assert.equal(row.player_count,0);
+  assert.equal(row.home_score,26);
+  assert.equal(read(d,pendingStatement(feed.id,'2025-12-01')).length,1);
+  assert.equal(d.prepare('SELECT count(*) AS n FROM player_game_stats').get().n,2);
+  for(const s of gameStatements(event,feed))write(d,s);
+  assert.equal(d.prepare('SELECT home_score FROM warehouse_game_evidence').get().home_score,26);
+  assert.equal(Number(write(d,completeStatement(event.eventId,at,2)).changes),0);
+ }finally{d.close();}
+});
