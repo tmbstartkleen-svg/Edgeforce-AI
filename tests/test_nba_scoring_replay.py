@@ -101,4 +101,31 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(q["shadow"]["evaluations"],0)
         self.assertIsNone(q["shadow"]["scores"]["personal_smoothed"]["brier"])
         self.assertTrue(all(v is None for v in q["shadow"]["brier_skill_vs_champion"].values()))
+    def test_recent_window_challengers_use_ten_strictly_prior_appearances(self):
+        rows=[row(i+1,1,D+dt.timedelta(days=i),q1=0 if i<5 else 6) for i in range(11)]
+        with patch.object(r,"MIN_PLAYER",1),patch.object(r,"MIN_POPULATION",1),patch.object(r,"SHADOW_START",D+dt.timedelta(days=10)):
+            out=r.replay(rows,D+dt.timedelta(days=11))
+            self.assertEqual(out,r.replay(list(reversed(rows)),D+dt.timedelta(days=11)))
+        w=out["targets"]["q1_points_gt_5_5"]["recent_window_shadow"]
+        self.assertEqual(w["evaluations"],1)
+        self.assertAlmostEqual(w["scores"]["last5_smoothed"]["brier"],(6/7-1)**2)
+        self.assertAlmostEqual(w["scores"]["last10_smoothed"]["brier"],(.5-1)**2)
+        self.assertAlmostEqual(w["scores"]["recent_window_blend"]["brier"],(.5*.5+.25*6/7+.25*.5-1)**2)
+        self.assertFalse(w["automatic_promotion"])
+        self.assertFalse(w["point_in_time_certified"])
+    def test_recent_window_skips_ambiguous_same_day_prior(self):
+        rows=[row(i+1,1,D+dt.timedelta(days=i//2)) for i in range(10)]
+        rows.append(row(11,1,D+dt.timedelta(days=6)))
+        with patch.object(r,"MIN_PLAYER",1),patch.object(r,"MIN_POPULATION",1),patch.object(r,"SHADOW_START",D+dt.timedelta(days=6)):
+            w=r.replay(rows,D+dt.timedelta(days=7))["targets"]["q1_points_gt_5_5"]["recent_window_shadow"]
+        self.assertEqual(w["evaluations"],0)
+        self.assertEqual(w["excluded"],{"AMBIGUOUS_PRIOR_DATE_ORDER":1})
+        self.assertIsNone(w["scores"]["last5_smoothed"]["brier"])
+    def test_recent_window_missing_history_has_no_scores(self):
+        rows=[row(1,1,D),row(2,1,D+dt.timedelta(days=1))]
+        with patch.object(r,"SHADOW_START",D+dt.timedelta(days=1)):
+            w=self.run_small(rows)["targets"]["q1_points_gt_5_5"]["recent_window_shadow"]
+        self.assertEqual(w["evaluations"],0)
+        self.assertEqual(w["excluded"],{"FEWER_THAN_TEN_PRIOR_APPEARANCES":1})
+        self.assertIsNone(w["scores"]["last10_smoothed"]["brier"])
 if __name__=="__main__":unittest.main()
