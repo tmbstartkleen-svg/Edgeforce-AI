@@ -31,7 +31,7 @@ test('V177 final closure API exposes diagnostics on reads and writes',()=>{
 });
 
 test('V177 operator panel exposes run binding and anomaly count',()=>{
- assert.match(panel,/V177 PRODUCTION CLOSURE/);
+ assert.match(panel,/V17[78] PRODUCTION CLOSURE/);
  assert.match(panel,/SHA BOUND/);
  assert.match(panel,/commitBinding/);
  assert.match(panel,/RUN BOUND/);

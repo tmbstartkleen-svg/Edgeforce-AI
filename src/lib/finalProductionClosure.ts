@@ -40,6 +40,7 @@ export async function evaluateFinalProductionClosure(input:{commitSha:string;sou
  const primaryStandby=topologyEvidence?.topology==='cloudflare-primary-vercel-standby';
  const primary=topologyEvidence?.primary||{};
  const standby=topologyEvidence?.standby||{};
+ const warehouseResearch=topologyEvidence?.warehouseResearch||{};
 
  const legacyExecutionCertified=Boolean(execution?.certified&&String(execution?.commitSha||'')===commitSha);
  const legacyPromotionVerified=Boolean(
@@ -82,6 +83,21 @@ export async function evaluateFinalProductionClosure(input:{commitSha:string;sou
   rollback?.rollbackConfirmed
   &&String(rollback?.failedCommitSha||'')===commitSha
  );
+ const warehouseResearchCertified=primaryStandby?Boolean(
+  warehouseResearch?.certified===true
+  &&warehouseResearch?.authenticated===true
+  &&warehouseResearch?.unauthorizedRejected===true
+  &&warehouseResearch?.shellServed===true
+  &&String(warehouseResearch?.deploymentCommit||'')===commitSha
+  &&String(warehouseResearch?.workflowRunId||'')===String(input.workflowRunId||topologyEvidence?.workflowRunId||'')
+  &&Number(warehouseResearch?.playerGameRows||0)>0
+  &&Number(warehouseResearch?.uniquePlayers||0)>0
+  &&Number(warehouseResearch?.verifiedGamesWithPlayerRows||0)>0
+  &&warehouseResearch?.productionPrimary===false
+  &&warehouseResearch?.modelAuthorized===false
+  &&warehouseResearch?.forecastAuthorized===false
+  &&warehouseResearch?.previewCountsIncluded===false
+ ):true;
  const expectedWorkflowRunId=String(input.workflowRunId||topologyEvidence?.workflowRunId||'');
  const settlementMetadata=(settlementRun?.metadata&&typeof settlementRun.metadata==='object'?settlementRun.metadata:{}) as any;
  const settlementResult=(settlementMetadata?.result&&typeof settlementMetadata.result==='object'?settlementMetadata.result:{}) as any;
@@ -134,6 +150,7 @@ export async function evaluateFinalProductionClosure(input:{commitSha:string;sou
  if(!postPromotionVerified)blockers.push(primaryStandby?'Cloudflare primary hosted smoke verification is missing or failed':'post-promotion live verification is missing, failed, or belongs to a different commit');
  if(!platformConverged)blockers.push(primaryStandby?'Cloudflare primary and Vercel manual standby topology is not ready':'Vercel and Cloudflare are not converged on the same production commit');
  if(!rollbackClear)blockers.push('the candidate production commit has a confirmed rollback');
+ if(!warehouseResearchCertified)blockers.push('authenticated historical warehouse evidence is missing, stale, unauthorized, or not research-only for the candidate deployment');
  if(!settlementWorkflowBound)blockers.push('settlement automation evidence is not bound to the current production workflow run');
  if(!settlementIdentityCertified)blockers.push('settlement identity telemetry does not fully reconcile with matched legs for the candidate commit');
  if(!settlementCertified)blockers.push('fresh successful settlement automation evidence is missing or uncertified for the candidate commit');
@@ -157,6 +174,24 @@ export async function evaluateFinalProductionClosure(input:{commitSha:string;sou
    postPromotionId:postPromotion?.id||null,
    convergenceId:convergence?.id||null,
    rollbackId:rollback?.id||null,
+   warehouseResearchCertified,
+   warehouseResearch:{
+    certified:Boolean(warehouseResearch?.certified),
+    authenticated:Boolean(warehouseResearch?.authenticated),
+    unauthorizedRejected:Boolean(warehouseResearch?.unauthorizedRejected),
+    shellServed:Boolean(warehouseResearch?.shellServed),
+    deploymentCommit:warehouseResearch?.deploymentCommit||null,
+    workflowRunId:warehouseResearch?.workflowRunId||null,
+    source:warehouseResearch?.source||null,
+    playerGameRows:Number(warehouseResearch?.playerGameRows||0),
+    uniquePlayers:Number(warehouseResearch?.uniquePlayers||0),
+    verifiedGamesWithPlayerRows:Number(warehouseResearch?.verifiedGamesWithPlayerRows||0),
+    backfillComplete:Boolean(warehouseResearch?.backfillComplete),
+    productionPrimary:Boolean(warehouseResearch?.productionPrimary),
+    modelAuthorized:Boolean(warehouseResearch?.modelAuthorized),
+    forecastAuthorized:Boolean(warehouseResearch?.forecastAuthorized),
+    previewCountsIncluded:Boolean(warehouseResearch?.previewCountsIncluded)
+   },
    settlementCertified,
    settlementCommitSha:settlementMetadata?.deploymentCommit||null,
    settlementWorkflowBound,

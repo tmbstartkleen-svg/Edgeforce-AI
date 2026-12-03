@@ -11,6 +11,24 @@ export type StandbyEvidence={
  healthStatus?:number|null;
 };
 
+export type WarehouseResearchEvidence={
+ certified:boolean;
+ authenticated:boolean;
+ unauthorizedRejected:boolean;
+ shellServed:boolean;
+ deploymentCommit:string;
+ workflowRunId:string;
+ source:string;
+ playerGameRows:number;
+ uniquePlayers:number;
+ verifiedGamesWithPlayerRows:number;
+ backfillComplete:boolean;
+ productionPrimary:boolean;
+ modelAuthorized:boolean;
+ forecastAuthorized:boolean;
+ previewCountsIncluded:boolean;
+};
+
 export type PlatformEvidence={
  platform:'vercel'|'cloudflare';
  deploymentUrl:string;
@@ -25,6 +43,7 @@ export type PlatformEvidence={
  exactMainCertified?:boolean;
  hostedSmokePassed?:boolean;
  platformReady?:boolean;
+ warehouseResearch?:WarehouseResearchEvidence|null;
 };
 
 function validUrl(value:string){
@@ -50,7 +69,24 @@ export async function recordPlatformEvidence(input:PlatformEvidence){
  if(primaryStandby&&input.platformReady!==true)blockers.push('Cloudflare platform launch doctor did not pass');
 
  const standby=input.standby||null;
+ const warehouse=input.warehouseResearch||null;
  if(primaryStandby){
+  if(!warehouse)blockers.push('authenticated historical warehouse evidence is missing');
+  else{
+   if(warehouse.certified!==true)blockers.push('authenticated historical warehouse evidence is not certified');
+   if(warehouse.authenticated!==true)blockers.push('historical warehouse authenticated read did not pass');
+   if(warehouse.unauthorizedRejected!==true)blockers.push('historical warehouse unauthorized read was not rejected');
+   if(warehouse.shellServed!==true)blockers.push('historical warehouse operator shell was not served');
+   if(String(warehouse.deploymentCommit||'')!==String(input.commitSha||''))blockers.push('historical warehouse evidence belongs to a different deployment commit');
+   if(String(warehouse.workflowRunId||'')!==String(input.workflowRunId||''))blockers.push('historical warehouse evidence belongs to a different workflow run');
+   if(Number(warehouse.playerGameRows)<=0||Number(warehouse.uniquePlayers)<=0||Number(warehouse.verifiedGamesWithPlayerRows)<=0){
+    blockers.push('historical warehouse evidence does not contain nonzero verified records');
+   }
+   if(warehouse.productionPrimary!==false||warehouse.modelAuthorized!==false||warehouse.forecastAuthorized!==false){
+    blockers.push('historical warehouse research-only authorization contract is violated');
+   }
+   if(warehouse.previewCountsIncluded!==false)blockers.push('historical warehouse preview rows were included in certified counts');
+  }
   if(!standby)blockers.push('Vercel standby evidence is missing');
   else{
    if(!validUrl(String(standby.deploymentUrl||'')))blockers.push('Vercel standby URL is missing or invalid');
@@ -100,6 +136,23 @@ export async function recordPlatformEvidence(input:PlatformEvidence){
    hostedSmokePassed:Boolean(input.hostedSmokePassed),
    platformReady:Boolean(input.platformReady)
   },
+  warehouseResearch:warehouse?{
+   certified:warehouse.certified,
+   authenticated:warehouse.authenticated,
+   unauthorizedRejected:warehouse.unauthorizedRejected,
+   shellServed:warehouse.shellServed,
+   deploymentCommit:warehouse.deploymentCommit,
+   workflowRunId:warehouse.workflowRunId,
+   source:warehouse.source,
+   playerGameRows:Number(warehouse.playerGameRows||0),
+   uniquePlayers:Number(warehouse.uniquePlayers||0),
+   verifiedGamesWithPlayerRows:Number(warehouse.verifiedGamesWithPlayerRows||0),
+   backfillComplete:Boolean(warehouse.backfillComplete),
+   productionPrimary:Boolean(warehouse.productionPrimary),
+   modelAuthorized:Boolean(warehouse.modelAuthorized),
+   forecastAuthorized:Boolean(warehouse.forecastAuthorized),
+   previewCountsIncluded:Boolean(warehouse.previewCountsIncluded)
+  }:null,
   standby:standby?{
    platform:'vercel',
    deploymentUrl:standby.deploymentUrl,

@@ -65,6 +65,23 @@ type Diagnostics={
   observed?:string|null;
   match?:boolean;
  };
+ warehouse?:{
+  certified?:boolean;
+  authenticated?:boolean;
+  unauthorizedRejected?:boolean;
+  shellServed?:boolean;
+  deploymentCommit?:string|null;
+  workflowRunId?:string|null;
+  source?:string|null;
+  playerGameRows?:number;
+  uniquePlayers?:number;
+  verifiedGamesWithPlayerRows?:number;
+  backfillComplete?:boolean;
+  productionPrimary?:boolean;
+  modelAuthorized?:boolean;
+  forecastAuthorized?:boolean;
+  previewCountsIncluded?:boolean;
+ };
  anomalies?:string[];
 };
 
@@ -110,12 +127,17 @@ export default function FinalProductionClosurePanel(){
  const chainValid=Boolean(diagnostics?.certificateChain?.valid);
  const chainCount=Number(diagnostics?.certificateChain?.count||0);
  const chainHead=diagnostics?.certificateChain?.head||null;
+ const warehouse=diagnostics?.warehouse||{};
+ const warehouseState=warehouse.certified?'PASS':'—';
+ const warehouseRows=Number(warehouse.playerGameRows||0);
+ const warehousePlayers=Number(warehouse.uniquePlayers||0);
+ const warehouseGames=Number(warehouse.verifiedGamesWithPlayerRows||0);
  const anomalyCount=diagnostics?.anomalies?.length||0;
 
  return <section className="v21Panel">
   <div className="v21PanelHead">
    <div>
-    <div className="eyebrow">V177 PRODUCTION CLOSURE</div>
+    <div className="eyebrow">V178 PRODUCTION CLOSURE</div>
     <h3>Primary / Standby Release Certificate</h3>
    </div>
    <div className="panelMeta"><span>{diagnostics?.operatorReady||x?.closed?'CLOSED':'PENDING'}</span></div>
@@ -132,12 +154,15 @@ export default function FinalProductionClosurePanel(){
    <div><small>ID COVERAGE</small><strong>{pct(evidence.settlementIdentityCoverage)}</strong><span>{identityStrength} identity path</span></div>
    <div><small>MAPPED SHARE</small><strong>{pct(evidence.settlementMappedIdentityShare)}</strong><span>{Number(identity.eventProviderMapping||0)} mapped / {Number(identity.total||0)} matched</span></div>
    <div><small>FALLBACK</small><strong>{fallbackState}</strong><span>{fallbackUsed?'score evidence certification':'native/no fallback'}</span></div>
+   <div><small>WAREHOUSE</small><strong>{warehouseState}</strong><span>{warehouse.authenticated?'authenticated read verified':'no certified read'}</span></div>
+   <div><small>HISTORY ROWS</small><strong>{warehouseRows.toLocaleString()}</strong><span>{warehousePlayers.toLocaleString()} players / {warehouseGames.toLocaleString()} verified games</span></div>
+   <div><small>RESEARCH ONLY</small><strong>{warehouse.certified&&!warehouse.modelAuthorized&&!warehouse.forecastAuthorized&&!warehouse.productionPrimary?'PASS':'—'}</strong><span>{warehouse.source||'no certified source'}</span></div>
    <div><small>CERT CHAIN</small><strong>{chainValid?'PASS':'—'}</strong><span>{chainCount} attempts / head {short(chainHead)}</span></div>
    <div><small>ANOMALIES</small><strong>{anomalyCount}</strong><span>{anomalyCount?'closure diagnostics require review':'none detected'}</span></div>
   </div>
 
   <div className="historyNote">
-   V177 exposes the exact production workflow certificate used for settlement closure. Production is operator-ready only when the Cloudflare primary is certified, the Vercel disaster-recovery standby is READY and healthy, settlement evidence is bound to the deployed commit and the same deployment workflow run, every matched settlement leg is fully accounted for across direct or mapped event identity, and the closure certificate chain verifies end to end. Standby commit drift is expected until failover.
+   V178 extends the production certificate to authenticated historical research. Production is operator-ready only when the Cloudflare primary is certified, the Vercel disaster-recovery standby is READY and healthy, settlement evidence is bound to the deployed commit and the same deployment workflow run, every matched settlement leg is fully accounted for, the authenticated warehouse returns real verified history while remaining research-only, and the closure certificate chain verifies end to end. Standby commit drift is expected until failover.
   </div>
  </section>;
 }
