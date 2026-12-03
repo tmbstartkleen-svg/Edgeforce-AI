@@ -1,38 +1,53 @@
 'use client';
 import {useState} from 'react';
+
 type Offer={priceCents:number;size:number}|null;
-type Review={ok:boolean;error?:string;asOf?:string;warnings?:string[];pairs?:{kalshiYesPolyNo:{kalshiYesAsk:Offer;polyNoAsk:Offer};polyYesKalshiNo:{polyYesAsk:Offer;kalshiNoAsk:Offer}};notes?:string[]};
-const printed=(v:Offer)=>v?v.priceCents.toFixed(2)+'¢ / '+v.size.toLocaleString()+' contracts':'No verified book level';
+type Review={
+ ok:boolean;error?:string;asOf?:string;warnings?:string[];
+ books?:{kalshi:{yesAsk:Offer;noAsk:Offer}|null;
+  polymarketUS:{bestBid:Offer;bestOffer:Offer;bookTime:string|null;open:boolean}|null};
+};
+
+const printed=(value:Offer|undefined)=>value
+ ?`${value.priceCents.toFixed(2)}¢ / ${value.size.toLocaleString(undefined,{maximumFractionDigits:4})} contracts`
+ :'Unavailable';
+
 export default function PredictionOrderbookReview({operatorToken}:{operatorToken:string}){
- const [ticker,setTicker]=useState(''),[yesToken,setYesToken]=useState(''),[noToken,setNoToken]=useState('');
+ const [ticker,setTicker]=useState(''),[slug,setSlug]=useState('');
  const [result,setResult]=useState<Review|null>(null),[busy,setBusy]=useState(false),[error,setError]=useState('');
  const load=async()=>{
-  if(!operatorToken)return;setBusy(true);setError('');
-  try{const qs=new URLSearchParams({kalshi:ticker.trim(),polyYes:yesToken.trim(),polyNo:noToken.trim()});
-   const r=await fetch('/api/operations/prediction-orderbooks?'+qs.toString(),{headers:{authorization:'Bearer '+operatorToken},cache:'no-store'});
-   const data:Review=await r.json();
-   if(!r.ok||!data.ok){setError(data.error||'Order-book comparison unavailable');setResult(null)}
+  if(!operatorToken)return;
+  setBusy(true);setError('');setResult(null);
+  try{
+   const params=new URLSearchParams({kalshi:ticker.trim(),polyUs:slug.trim()});
+   const response=await fetch('/api/operations/prediction-orderbooks?'+params.toString(),
+    {headers:{authorization:'Bearer '+operatorToken},cache:'no-store'});
+   const data:Review=await response.json();
+   if(!response.ok||!data.ok)setError(data.error||'Order-book comparison unavailable');
    else setResult(data);
-  }catch{setError('Cannot reach the exchange order-book review service');setResult(null)}finally{setBusy(false)}
+  }catch{setError('Cannot reach the exchange order-book review service');}
+  finally{setBusy(false);}
  };
- const p=result?.pairs;
- const sum=(a:Offer,b:Offer)=>a&&b?(a.priceCents+b.priceCents).toFixed(2)+'¢':'Not priceable';
+ const kalshi=result?.books?.kalshi;
+ const poly=result?.books?.polymarketUS;
  return <section className="efops-panel">
-  <h2>Exchange order-book comparison</h2>
-  <p>Look up an exact Kalshi ticker alongside both Polymarket outcome token IDs. These are publicly observed book levels; the contracts are <b>not automatically matched</b> and fills are not guaranteed. No trade is placed.</p>
+  <h2>Kalshi and Polymarket US order books</h2>
   <div className="efops-grid">
-   <label className="efops-field">Kalshi market ticker<input value={ticker} onChange={e=>setTicker(e.target.value)} placeholder="KXEVENT-..." autoComplete="off"/></label>
-   <label className="efops-field">Polymarket YES token ID<input value={yesToken} onChange={e=>setYesToken(e.target.value)} placeholder="Numeric token identifier" autoComplete="off"/></label>
-   <label className="efops-field">Polymarket NO token ID<input value={noToken} onChange={e=>setNoToken(e.target.value)} placeholder="Numeric token identifier" autoComplete="off"/></label>
+   <label className="efops-field">Kalshi market ticker<input value={ticker} onChange={e=>setTicker(e.target.value)} placeholder="KXNBAGAME-…" autoComplete="off"/></label>
+   <label className="efops-field">Polymarket US market slug<input value={slug} onChange={e=>setSlug(e.target.value)} placeholder="aec-nba-…" autoComplete="off"/></label>
   </div>
-  <button className="efops-action" onClick={()=>void load()} disabled={busy||!ticker||!yesToken||!noToken||!operatorToken}>{busy?'Reviewing order books…':'Review both exchange books'}</button>
+  <button className="efops-action" onClick={()=>void load()} disabled={busy||!ticker.trim()||!slug.trim()||!operatorToken}>{busy?'Loading order books…':'Compare order books'}</button>
   {error&&<p className="efops-error" role="alert">{error}</p>}
-  {result&&<><p>Received {result.asOf?new Date(result.asOf).toLocaleString():'unknown'} · Partial-book warnings: {result.warnings?.length?result.warnings.join(', '):'None from transport'}</p>
-   <div className="efops-tablebox"><table><thead><tr><th>Pair</th><th>First observed ask / depth</th><th>Second observed ask / depth</th><th>Combined quoted cost</th></tr></thead><tbody>
-    <tr><td>Kalshi YES + Polymarket NO</td><td>{printed(p?.kalshiYesPolyNo.kalshiYesAsk??null)}</td><td>{printed(p?.kalshiYesPolyNo.polyNoAsk??null)}</td><td>{sum(p?.kalshiYesPolyNo.kalshiYesAsk??null,p?.kalshiYesPolyNo.polyNoAsk??null)}</td></tr>
-    <tr><td>Polymarket YES + Kalshi NO</td><td>{printed(p?.polyYesKalshiNo.polyYesAsk??null)}</td><td>{printed(p?.polyYesKalshiNo.kalshiNoAsk??null)}</td><td>{sum(p?.polyYesKalshiNo.polyYesAsk??null,p?.polyYesKalshiNo.kalshiNoAsk??null)}</td></tr>
+  {result&&<>
+   <p>Received {result.asOf?new Date(result.asOf).toLocaleString():'unknown'}. {poly?.bookTime&&<>Polymarket US book time {new Date(poly.bookTime).toLocaleString()}.</>}</p>
+   {result.warnings?.length ? <p className="efops-error">{result.warnings.join('. ')}</p> : null}
+   <div className="efops-tablebox"><table><thead><tr><th>Venue</th><th>Book level</th><th>Price and available size</th></tr></thead><tbody>
+    <tr><td>Kalshi</td><td>YES ask</td><td>{printed(kalshi?.yesAsk)}</td></tr>
+    <tr><td>Kalshi</td><td>NO ask</td><td>{printed(kalshi?.noAsk)}</td></tr>
+    <tr><td>Polymarket US</td><td>Best bid</td><td>{printed(poly?.bestBid)}</td></tr>
+    <tr><td>Polymarket US</td><td>Best offer</td><td>{printed(poly?.bestOffer)}</td></tr>
    </tbody></table></div>
-   <p className="efops-error">Order-book snapshots have no certified cross-exchange settlement equivalence, source timestamp, fees, atomic fill guarantee, or alert eligibility. They must not be treated as executable arbitrage.</p>
+   <p>Quoted levels exclude fees. Verify that both contracts cover the same outcome and settlement rules before comparing costs.</p>
   </>}
  </section>
 }
