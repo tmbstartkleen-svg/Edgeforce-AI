@@ -1,3 +1,4 @@
+import './flat-unit-paper-accounting.test.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {scoreForwardResearch} from '../scripts/lib/forward-research-scorecard.mjs';
