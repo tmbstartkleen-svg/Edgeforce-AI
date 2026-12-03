@@ -205,3 +205,33 @@ test('latest target conflicts are isolated to the exact player prop line',()=>{
   assert.deepEqual(conflicting.blockers,['CONFLICTING_LATEST_TARGET_QUOTES']);
  }
 });
+
+test('latest closed or suspended observations supersede earlier open prices',()=>{
+ const open={marketStatus:'OPEN',eventStatus:'LIVE',eventStartsAt:new Date(now-3600000).toISOString()};
+ for(const marketStatus of ['CLOSED','SUSPENDED']){
+  const quotes=[quote('Home','DraftKings',150,{...open,observedAt:now-1000}),
+   quote('Home','DraftKings',150,{...open,marketStatus}),quote('Away','FanDuel',150,{...open,upstreamId:'operatorB'})];
+  const r=scanArbitrage(quotes,{now});
+  assert.equal(r.opportunities.length,0);
+  assert.ok(r.blocked.some(x=>x.reason==='LATEST_QUOTE_NOT_OPEN_OR_TIME_VALID'));
+ }
+});
+test('equal timestamp open and closed observations are contradictory even if price matches',()=>{
+ const quotes=[quote('Home','DraftKings',150,{marketStatus:'OPEN'}),
+  quote('Home','DraftKings',150,{marketStatus:'CLOSED'}),quote('Away','FanDuel',150,{upstreamId:'operatorB'})];
+ assert.equal(scanArbitrage(quotes,{now}).opportunities.length,0);
+ assert.ok(scanArbitrage(quotes,{now}).blocked.some(x=>x.reason==='CONFLICTING_LATEST_BOOKMAKER_QUOTES'));
+});
+test('theoretical arithmetic cannot certify synchronized or executable prices',()=>{
+ const live={marketStatus:'OPEN',eventStatus:'LIVE',eventStartsAt:new Date(now-3600000).toISOString()};
+ const quotes=[quote('Home','DraftKings',150,{...live,observedAt:now-4000}),
+  quote('Away','FanDuel',150,{...live,upstreamId:'operatorB',observedAt:now-1000})];
+ const a=scanArbitrage(quotes,{now}).opportunities[0].observationAudit;
+ assert.equal(a.skewMs,3000);
+ assert.ok(a.blockers.includes('OBSERVATIONS_NOT_SYNCHRONIZED'));
+ assert.equal(a.netProfitCertified,false);
+ assert.equal(a.executionCertified,false);
+ const sync=scanArbitrage([quotes[0],{...quotes[1],observedAt:now-4000}],{now}).opportunities[0].observationAudit;
+ assert.ok(!sync.blockers.includes('OBSERVATIONS_NOT_SYNCHRONIZED'));
+ assert.ok(sync.blockers.includes('VENUE_FEES_AND_EXECUTION_UNVERIFIED'));
+});
