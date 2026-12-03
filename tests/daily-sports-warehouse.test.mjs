@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {PILOT_DB,FEEDS,easternDay,planDays,capacity,accountCapacity,normalizeEvent,normalizeBoxScore,scoreboardUrl,summaryUrl} from '../scripts/lib/daily-sports-warehouse.mjs';
+import {PILOT_DB,FEEDS,easternDay,planDays,capacity,accountCapacity,collectionCheckpoint,normalizeEvent,normalizeBoxScore,scoreboardUrl,summaryUrl} from '../scripts/lib/daily-sports-warehouse.mjs';
 import {SCHEMA,gameStatements,playerStatements,pendingStatement,readbackStatement,verifiedPlayers,completeStatement,stateStatement,receiptStatement} from '../scripts/lib/daily-sports-store.mjs';
 const feed=FEEDS.find(f=>f.id==='nba');
 const at='2026-12-01T14:00:00.000Z';
@@ -247,4 +247,15 @@ test('unusable participating player rows cannot silently disappear',()=>{
  const badShooting=structuredClone(box);
  badShooting.boxscore.players[0].statistics[0].athletes[0].stats[4]='11-10';
  assert.equal(normalizeBoxScore(badShooting,event,feed).status,'PARTIAL');
+});
+
+test('collector stops before additional requests and periodically refreshes storage evidence',()=>{
+ const start=Date.parse(at),state={startedAt:start,checkedAt:start,now:start,writeBatchesSinceCheck:0};
+ assert.equal(collectionCheckpoint(state),'CONTINUE');
+ assert.equal(collectionCheckpoint({...state,now:start+299999,writeBatchesSinceCheck:49}),'CONTINUE');
+ assert.equal(collectionCheckpoint({...state,now:start+300000}),'RECHECK_CAPACITY');
+ assert.equal(collectionCheckpoint({...state,writeBatchesSinceCheck:50}),'RECHECK_CAPACITY');
+ assert.equal(collectionCheckpoint({...state,now:start+900000}),'STOP_RUNTIME');
+ assert.throws(()=>collectionCheckpoint({...state,checkedAt:start+1}),/INVALID_COLLECTION_CHECKPOINT/);
+ assert.throws(()=>collectionCheckpoint({...state,writeBatchesSinceCheck:-1}),/INVALID_COLLECTION_CHECKPOINT/);
 });

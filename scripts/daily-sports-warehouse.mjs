@@ -1,6 +1,6 @@
 // V202: scheduled historical ingestion for the isolated pilot only.
 // Node 22+, no new packages or credentials exposed. Preview performs no D1 writes.
-import {PILOT_DB,HOST,FEEDS,easternDay,planDays,accountCapacity,scoreboardUrl,summaryUrl,normalizeEvent,normalizeBoxScore} from './lib/daily-sports-warehouse.mjs';
+import {PILOT_DB,HOST,FEEDS,easternDay,planDays,accountCapacity,collectionCheckpoint,scoreboardUrl,summaryUrl,normalizeEvent,normalizeBoxScore} from './lib/daily-sports-warehouse.mjs';
 import {SCHEMA,gameStatements,playerStatements,pendingStatement,readbackStatement,verifiedPlayers,completeStatement,stateStatement,receiptStatement} from './lib/daily-sports-store.mjs';
 import {historyWindow,historyReceiptQuery,planHistory,historyBatchSize,approvedRecentCoverage} from './lib/daily-sports-backfill.mjs';
 import {randomUUID} from 'node:crypto';
@@ -17,6 +17,8 @@ const run=process.env.GITHUB_RUN_ID&&process.env.GITHUB_RUN_ATTEMPT?process.env.
 const limits={games:1400,summaries:160,reads:200000,writes:15000};
 const report={run,mode,today,retentionDays,db:PILOT_DB,capacity:null,reads:0,writes:0,games:0,players:0,summaries:0,days:[],stats:[],errors:[],backfill:{status:'DISABLED',plans:[],attempted:0},startedAt:now()};
 const seen=new Set();
+let writeBatchesSinceCheck=0;
+report.capacityChecks=0;
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const err=e=>String(e?.message||e).slice(0,180);
 const query=(sql,...params)=>({sql,params:params.map(String)});
@@ -36,6 +38,7 @@ async function cf(path,body){
 async function sql(batch,{write=false,estimate=0}={}){
  if(!Array.isArray(batch)||!batch.length||batch.length>20)stop('INVALID_SQL_BATCH');
  if(write&&mode!=='collect')stop('PREVIEW_WRITE_ATTEMPT');
+ await checkpoint();
  reserve(estimate);
  const body=batch.length===1?batch[0]:{batch};
  const data=await cf('/d1/database/'+PILOT_DB+'/query',body);
@@ -46,15 +49,26 @@ async function sql(batch,{write=false,estimate=0}={}){
   if(!Number.isSafeInteger(a)||a<0||!Number.isSafeInteger(b)||b<0)stop('D1_USAGE_UNVERIFIED');
   report.reads+=a;report.writes+=b;
  }
+ if(write)writeBatchesSinceCheck++;
  reserve();
  return data.result;
 }
 async function checkCapacity(){
  const inventory=await accountCapacity(page=>cf('/d1/database?per_page=100&page='+page));
  report.capacity={...inventory,checkedAt:now()};
+ report.capacityChecks++;
+ writeBatchesSinceCheck=0;
  if(report.capacity.status==='STOP'&&mode==='collect')stop('STORAGE_GUARDRAIL');
 }
+async function checkpoint(){
+ const action=collectionCheckpoint({startedAt:Date.parse(report.startedAt),now:Date.now(),
+  checkedAt:Date.parse(report.capacity?.checkedAt??report.startedAt),writeBatchesSinceCheck});
+ if(action==='STOP_RUNTIME')stop('RUN_TIME_BUDGET');
+ if(action==='RECHECK_CAPACITY')await checkCapacity();
+ if(Date.now()-Date.parse(report.startedAt)>=15*60*1000)stop('RUN_TIME_BUDGET');
+}
 async function upstream(url){
+ await checkpoint();
  const parsed=new URL(url);
  if(parsed.protocol!=='https:'||parsed.hostname!==HOST)stop('UNAPPROVED_HOST');
  await pause(120);

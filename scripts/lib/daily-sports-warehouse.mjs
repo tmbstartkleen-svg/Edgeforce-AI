@@ -56,6 +56,17 @@ export async function accountCapacity(fetchPage){
  if(pilot===null)throw Error('PILOT_DATABASE_NOT_FOUND');
  return {...capacity(pilot,total),databaseCount:seen.size};
 }
+/** Runtime guard for the existing isolated collector. Planning limits only;
+ * shared account-wide read/write quotas and concurrent writers are not certified.
+ */
+export function collectionCheckpoint({startedAt,now,checkedAt,writeBatchesSinceCheck}){
+ if(![startedAt,now,checkedAt].every(Number.isSafeInteger)||startedAt<0||checkedAt<startedAt||
+    now<checkedAt||!Number.isSafeInteger(writeBatchesSinceCheck)||writeBatchesSinceCheck<0)
+  throw Error('INVALID_COLLECTION_CHECKPOINT');
+ if(now-startedAt>=15*60*1000)return 'STOP_RUNTIME';
+ if(now-checkedAt>=5*60*1000||writeBatchesSinceCheck>=50)return 'RECHECK_CAPACITY';
+ return 'CONTINUE';
+}
 export function scoreboardUrl(feed,day){
  if(!validDate(day))throw Error('INVALID_DATE');
  const u=new URL(BASE+feed.path+'/scoreboard');
