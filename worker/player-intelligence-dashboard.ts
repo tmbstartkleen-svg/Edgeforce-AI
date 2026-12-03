@@ -331,10 +331,15 @@ $('profile').addEventListener('submit',async e=>{
  }
  const counts=d.exactHistoricalCounts;
  const sim=d.simulation;
+ const recent=d.recentRecordedWindows;
+ const recentLine=(label,w)=>!w?label+': unavailable':label+': '+w.observedGames+'/'+w.requested+' recorded metric samples'+(w.complete?' · mean '+f(w.mean)+(w.aboveThreshold===null?'':' · '+w.aboveThreshold+' above / '+w.belowThreshold+' below / '+w.equalThreshold+' equal'):' · summary withheld; missing rows or unverified boundary')+' · values '+w.records.map(r=>r.date+': '+(r.value??'missing')).join(', ');
+
  text('research',[
   'Recorded metric samples: '+d.observedGames+' / '+d.eligibleRecordedGames+' · Coverage: '+pct(d.coverage),
   'Mean: '+f(d.mean)+' · Observed range: '+f(d.sampleMinimum)+' to '+f(d.sampleMaximum),
   'Latest recorded date: '+(d.latestRecordedDate??'Unavailable'),
+  recentLine('Last 5 recorded games',recent?.last5),recentLine('Last 10 recorded games',recent?.last10),
+  'Choose a 20- or 50-game window for recent-window boundary review. Stored games are not a certified complete schedule.',
   counts?'Historical threshold counts: '+counts.above+' above / '+counts.below+' below / '+counts.equal+' equal':'No threshold comparison requested.',
   sim?'Empirical resampling: '+pct(sim.simulatedOverRate)+' above among non-ties; '+sim.runs+' trials. Research only.':'Resampling unavailable: '+(d.reasons||[]).join(', '),
   d.warning,'Time basis: game clock, not individual playing time. Source: '+d.source

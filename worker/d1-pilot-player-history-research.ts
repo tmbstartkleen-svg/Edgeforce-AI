@@ -96,7 +96,7 @@ export function buildHistoryResearch(rows:Row[],p:HistoryRequest){
  const cutoff=shift(p.asOf,-p.retention);
  const seen=new Set<string>();
  const ordered=[...rows].sort((a,b)=>String(b.game_date).localeCompare(String(a.game_date))||String(b.game_id).localeCompare(String(a.game_id)));
- const logs:StatGame[]=[];const values:number[]=[];const samples:{date:string;bins:number[]}[]=[];let weeklyObserved=0;
+ const logs:StatGame[]=[];const values:number[]=[];const recordedValues:Array<{gameId:string;date:string;value:number|null}>=[];const samples:{date:string;bins:number[]}[]=[];let weeklyObserved=0;
  for(const r of ordered){
   if(typeof r.game_id!=='string'||!/^\d{4}_\d{2}_[A-Z0-9]{2,4}_[A-Z0-9]{2,4}$/.test(r.game_id)||seen.has(r.game_id)||r.player_id!==p.playerId||!validDate(r.game_date)||r.game_date<cutoff||r.game_date>=p.asOf||!digestShape(r.row_hash))throw Error('INVALID_HISTORY_IDENTITY');
   if(typeof r.team!=='string'||typeof r.opponent!=='string'||r.team===r.opponent||
@@ -106,6 +106,7 @@ export function buildHistoryResearch(rows:Row[],p:HistoryRequest){
   if(observed.total!==null)weeklyObserved++;
   if(p.pattern&&observed.bins!==null)samples.push({date:r.game_date,bins:observed.bins});
   if(value!==null)values.push(value);
+  recordedValues.push({gameId:r.game_id,date:r.game_date,value});
   logs.push({stat_date:r.game_date,opponent:r.opponent,home_away:r.team===r.home_team?'home':'away',stats:value===null?{}:{[p.metric]:value}});
  }
  const n=values.length,eligible=rows.length;
@@ -113,6 +114,16 @@ export function buildHistoryResearch(rows:Row[],p:HistoryRequest){
  const coverage=eligible?n/eligible:null;
  const threshold=p.line;
  const exact=threshold===null||n===0?null:{above:values.filter(v=>v>threshold).length,below:values.filter(v=>v<threshold).length,equal:values.filter(v=>v===threshold).length};
+ const recentWindow=(requested:number)=>{
+  const records=recordedValues.slice(0,requested),observed=records.filter(r=>r.value!==null);
+  const boundaryAmbiguous=records.length===requested&&(recordedValues[requested]?.date===records[requested-1]?.date||recordedValues.length===p.window&&p.window===requested);
+  const complete=records.length===requested&&observed.length===requested&&!boundaryAmbiguous;
+  return {requested,knownRecordedGames:records.length,observedGames:observed.length,complete,boundaryAmbiguous,
+   records,mean:complete?observed.reduce((sum,r)=>sum+r.value!,0)/requested:null,
+   aboveThreshold:complete&&threshold!==null?observed.filter(r=>r.value!>threshold).length:null,
+   belowThreshold:complete&&threshold!==null?observed.filter(r=>r.value!<threshold).length:null,
+   equalThreshold:complete&&threshold!==null?observed.filter(r=>r.value===threshold).length:null};
+ };
  const reasons:string[]=[];
  if(n<MIN_SAMPLE)reasons.push('INSUFFICIENT_RECORDED_SAMPLES');
  if(coverage===null||coverage<.8)reasons.push('INCOMPLETE_METRIC_COVERAGE');
@@ -124,6 +135,7 @@ export function buildHistoryResearch(rows:Row[],p:HistoryRequest){
   eligibleRecordedGames:eligible,observedGames:n,missingMetricGames:eligible-n,coverage,mean,
   sampleMinimum:n?Math.min(...values):null,sampleMaximum:n?Math.max(...values):null,
   latestRecordedDate:ordered[0]?.game_date??null,threshold,exactHistoricalCounts:exact,
+  recentRecordedWindows:{last5:recentWindow(5),last10:recentWindow(10),basis:'RECORDED_GAMES_NOT_VERIFIED_COMPLETE_SCHEDULE'},
   performancePattern:p.pattern?performancePattern(samples,eligible,weeklyObserved):null,
   simulation:simulation?.status==='ok'?simulation:null,reasons,
   source:'nflverse/nflfastR (verified pilot snapshots)',

@@ -148,3 +148,23 @@ test('route is confined to pilot worker',()=>{
  assert.match(fs.readFileSync('worker/d1-standalone.ts','utf8'),/d1PilotPlayerHistoryResearch/);
  assert.doesNotMatch(fs.readFileSync('worker/index.ts','utf8'),/d1PilotPlayerHistoryResearch/);
 });
+
+test('recent recorded windows keep missing metric slots and withhold unverified boundaries',async()=>{
+ const {db,env}=setup();
+ let r=await (await d1PilotPlayerHistoryResearch(req('&window=20&line=108'),env)).json();
+ assert.equal(r.recentRecordedWindows.last5.complete,true);
+ assert.equal(r.recentRecordedWindows.last5.observedGames,5);
+ assert.equal(r.recentRecordedWindows.last5.records[0].value,0);
+ assert.equal(r.recentRecordedWindows.last10.complete,true);
+ db.exec("UPDATE nflverse_player_games SET stats='{}' WHERE game_id='2026_02_KC_BUF'");
+ r=await (await d1PilotPlayerHistoryResearch(req('&window=20&line=108'),env)).json();
+ assert.equal(r.recentRecordedWindows.last5.observedGames,4);
+ assert.equal(r.recentRecordedWindows.last5.records[1].value,null);
+ assert.equal(r.recentRecordedWindows.last5.mean,null);
+ assert.equal(r.recentRecordedWindows.last5.aboveThreshold,null);
+ r=await (await d1PilotPlayerHistoryResearch(req('&window=5'),env)).json();
+ assert.equal(r.recentRecordedWindows.last5.boundaryAmbiguous,true);
+ assert.equal(r.recentRecordedWindows.last5.complete,false);
+ assert.equal(r.recentRecordedWindows.last10.knownRecordedGames,5);
+ db.close();
+});
