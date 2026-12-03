@@ -1,6 +1,6 @@
 // V202: scheduled historical ingestion for the isolated pilot only.
 // Node 22+, no new packages or credentials exposed. Preview performs no D1 writes.
-import {PILOT_DB,HOST,FEEDS,easternDay,planDays,accountCapacity,collectionCheckpoint,scoreboardUrl,summaryUrl,normalizeEvent,normalizeBoxScore} from './lib/daily-sports-warehouse.mjs';
+import {PILOT_DB,HOST,FEEDS,easternDay,planDays,accountCapacity,collectionCheckpoint,warehouseSourceReadiness,scoreboardUrl,summaryUrl,normalizeEvent,normalizeBoxScore} from './lib/daily-sports-warehouse.mjs';
 import {SCHEMA,gameStatements,playerStatements,pendingStatement,readbackStatement,verifiedPlayers,completeStatement,stateStatement,receiptStatement} from './lib/daily-sports-store.mjs';
 import {historyWindow,historyReceiptQuery,planHistory,historyBatchSize,approvedRecentCoverage} from './lib/daily-sports-backfill.mjs';
 import {randomUUID} from 'node:crypto';
@@ -174,6 +174,8 @@ async function main(){
  await checkCapacity();
  const [registry]=await sql([query("SELECT source_id,upstream_id,source_type FROM intelligence_sources WHERE enabled=1")]);
  const approved=new Set((registry.results||[]).filter(r=>r.upstream_id===HOST).map(r=>r.source_id));
+ report.sourceReadiness=warehouseSourceReadiness(feeds,approved);
+ console.log(JSON.stringify({warehouseSourceReadiness:report.sourceReadiness}));
  if(mode==='collect')await sql(SCHEMA.map(sql=>({sql})),{write:true,estimate:100});
  // Today first for schedules; yesterday and prior day reconcile late finals.
  for(const day of [...days].reverse())for(const feed of feeds)await discover(feed,day,approved);
