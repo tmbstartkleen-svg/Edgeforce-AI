@@ -2,7 +2,7 @@
 // Node 22+, no new packages or credentials exposed. Preview performs no D1 writes.
 import {PILOT_DB,HOST,FEEDS,easternDay,planDays,accountCapacity,scoreboardUrl,summaryUrl,normalizeEvent,normalizeBoxScore} from './lib/daily-sports-warehouse.mjs';
 import {SCHEMA,gameStatements,playerStatements,pendingStatement,readbackStatement,verifiedPlayers,completeStatement,stateStatement,receiptStatement} from './lib/daily-sports-store.mjs';
-import {historyWindow,historyReceiptQuery,planHistory,historyBatchSize} from './lib/daily-sports-backfill.mjs';
+import {historyWindow,historyReceiptQuery,planHistory,historyBatchSize,approvedRecentCoverage} from './lib/daily-sports-backfill.mjs';
 import {randomUUID} from 'node:crypto';
 import {writeFile} from 'node:fs/promises';
 
@@ -120,13 +120,13 @@ async function collectPlayers(feed,approved,cutoff){
   report.stats.push({league:feed.id,eventId:event.eventId,status,count,...(error?{error}:{})});
  }
 }
-async function collectHistory(feeds,approved){
+async function collectHistory(feeds,approved,days){
  const history=report.backfill;
  if(backfill!=='1'||mode!=='collect'||process.env.WAREHOUSE_FROM||process.env.WAREHOUSE_TO)return;
  if(report.games>=limits.games){history.status='RUN_GAME_CAP';return;}
  await checkCapacity();
  if(report.capacity.status!=='OK'){history.status='CAPACITY_WARNING';return;}
- const maxDays=historyBatchSize({games:report.games,reads:report.reads,writes:report.writes,limits,scoreboardsOk:report.days.every(d=>d.status==='OK'),capacityStatus:report.capacity.status});
+ const maxDays=historyBatchSize({games:report.games,reads:report.reads,writes:report.writes,limits,scoreboardsOk:approvedRecentCoverage(feeds,days,report.days,approved),capacityStatus:report.capacity.status});
  history.maxDaysPerLeague=maxDays;
  if(!maxDays){history.status='RECENT_COLLECTION_OR_BUDGET_GAP';return;}
  const window=historyWindow(today,retentionDays),asOf=now();
@@ -165,7 +165,7 @@ async function main(){
  for(const day of [...days].reverse())for(const feed of feeds)await discover(feed,day,approved);
  if(mode==='collect')for(const feed of feeds)await collectPlayers(feed,approved,cutoff);
  else for(const feed of feeds)report.stats.push({league:feed.id,status:approved.has(feed.statSource)?'APPROVED_PREVIEW_ONLY':'STATS_SOURCE_NOT_APPROVED'});
- await collectHistory(feeds,approved);
+ await collectHistory(feeds,approved,days);
  report.result=report.days.some(d=>d.status!=='OK')||report.stats.some(x=>!['COMPLETE','APPROVED_PREVIEW_ONLY'].includes(x.status))?'PARTIAL':'FINISHED';
 }
 try{await main();}catch(e){report.result='STOPPED';report.errors.push(err(e));process.exitCode=1;}
