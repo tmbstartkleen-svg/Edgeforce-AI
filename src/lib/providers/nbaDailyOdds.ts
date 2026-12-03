@@ -3,18 +3,10 @@ import {normalizeOddsPayload} from './normalizeOdds';
 import {probeTheOddsApiNba} from './theOddsApi';
 
 const nbaClock=new Intl.DateTimeFormat('en-US',{
- timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',hourCycle:'h23'
+ timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'
 });
 const BOOKS=['DraftKings','FanDuel'];
 const MAX_AGE_MIN=20;
-
-function easternParts(date:Date){
- return Object.fromEntries(nbaClock.formatToParts(date).map(({type,value})=>[type,value]));
-}
-
-export function isNbaDailyOddsHour(scheduledTime:number){
- return easternParts(new Date(scheduledTime)).hour==='11';
-}
 
 function currentQuotes(events:unknown[],receivedAt:string,now=Date.now(),maxAgeMin=MAX_AGE_MIN){
  const received=Date.parse(receivedAt);
@@ -41,7 +33,7 @@ function currentQuotes(events:unknown[],receivedAt:string,now=Date.now(),maxAgeM
 export async function collectNbaDailyOdds(apiKey:string,at=new Date()){
  const sql=db();
  if(!sql||!apiKey)return {status:'UNCONFIGURED' as const};
- const {year,month,day}=easternParts(at);
+ const {year,month,day}=Object.fromEntries(nbaClock.formatToParts(at).map(({type,value})=>[type,value]));
  const sessionDay=`${year}-${month}-${day}`;
  const claimed=await sql.begin(async tx=>{
   await tx`select pg_advisory_xact_lock(hashtextextended('edgeforce-nba-daily-odds-v1',0))`;
