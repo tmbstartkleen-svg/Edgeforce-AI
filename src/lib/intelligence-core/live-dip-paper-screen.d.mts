@@ -1,3 +1,6 @@
+export declare function livePaperContractKey(row:Record<string,unknown>):string|null;
+export declare function livePaperQuoteCost(row:Record<string,unknown>):{cost:number;allIn:number}|null;
+
 export declare function screenLivePaperDips(
  quotes:Record<string,unknown>[],
  forecasts:Record<string,unknown>[],

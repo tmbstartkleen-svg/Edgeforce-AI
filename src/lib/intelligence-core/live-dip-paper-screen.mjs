@@ -5,13 +5,13 @@ const present=value=>typeof value==='string'&&value.trim().length>0;
 const probability=value=>Number.isFinite(value)&&value>0&&value<1;
 const price=value=>Number.isSafeInteger(value)&&Math.abs(value)>=100;
 
-function contractKey(row){
+export function livePaperContractKey(row){
  const identity=canonicalMarketIdentity(row);
  return identity.ok&&present(row.sport)&&present(row.currency)
   ?JSON.stringify([row.sport,row.currency,identity.identity,row.selection]):null;
 }
 
-function quoteCost(row){
+export function livePaperQuoteCost(row){
  if(row.marketStatus!=='OPEN'||row.eventStatus!=='LIVE'||!Number.isFinite(row.size)||row.size<=0||
   !Number.isFinite(row.feesPerPayoutDollar)||row.feesPerPayoutDollar<0)return null;
  const cost=row.venueType==='PREDICTION_MARKET'?row.askPerPayoutDollar:
@@ -27,7 +27,7 @@ export function screenLivePaperDips(quotes,forecasts,{
   quoteAgeMs<=0||lookbackMs<quoteAgeMs||stateAgeMs<=0||minDrop<=0||minRoi<0)throw new TypeError('INVALID_PAPER_DIP_SCAN');
  const simulations=new Map();
  for(const forecast of forecasts){
-  const key=contractKey(forecast);
+  const key=livePaperContractKey(forecast);
   if(!key||!probability(forecast.probability)||!present(forecast.pregameRevision)||
    !['INDEPENDENT','CALIBRATED'].includes(forecast.modelType)||!Number.isFinite(forecast.asOf)||
    !Number.isFinite(forecast.stateObservedAt)||forecast.stateObservedAt>forecast.asOf||
@@ -41,7 +41,7 @@ export function screenLivePaperDips(quotes,forecasts,{
 
  const books=new Map();
  for(const row of quotes){
-  const key=contractKey(row);
+  const key=livePaperContractKey(row);
   if(!simulations.has(key)||!present(row.venue)||!present(row.upstreamId)||
    !Number.isFinite(row.observedAt)||row.observedAt>now||now-row.observedAt>lookbackMs)continue;
   const bookKey=JSON.stringify([key,row.venue.trim().toLowerCase()]);
@@ -54,14 +54,17 @@ export function screenLivePaperDips(quotes,forecasts,{
  for(const [bookKey,rows] of books){
   const [key,venue]=JSON.parse(bookKey);
   const sorted=rows.sort((a,b)=>b.observedAt-a.observedAt||a.upstreamId.localeCompare(b.upstreamId));
-  const current=sorted[0],currentCost=quoteCost(current);
+  const current=sorted[0],currentCost=livePaperQuoteCost(current);
   if(!currentCost||now-current.observedAt>quoteAgeMs)continue;
   const previous=sorted.find(row=>row.observedAt<current.observedAt);
-  const previousCost=previous&&quoteCost(previous);
+  const previousCost=previous&&livePaperQuoteCost(previous);
   if(!previousCost||previous.upstreamId!==current.upstreamId||previous.venueType!==current.venueType)continue;
   const conflicting=(quote,cost)=>{
-   return sorted.some(row=>row.observedAt===quote.observedAt&&
-    (quoteCost(row)?.allIn!==cost.allIn||quoteCost(row)?.cost!==cost.cost||row.size!==quote.size));
+   return sorted.some(row=>{
+    if(row.observedAt!==quote.observedAt)return false;
+    const otherCost=livePaperQuoteCost(row);
+    return otherCost?.allIn!==cost.allIn||otherCost?.cost!==cost.cost||row.size!==quote.size;
+   });
   };
   if(conflicting(current,currentCost)||conflicting(previous,previousCost))continue;
   const drop=previousCost.cost-currentCost.cost;
