@@ -32,6 +32,9 @@ class SingleExchangeOmissionAudit:
         clock, pair = candidate
         return omit_one_exchange(events, failure._replace(clock=clock), pair)
 
+    def observe_candidate(self, original_failure, outcome, reason, retry_failure, comparable_boxes):
+        """Optional aggregate evidence observer; never chooses a candidate."""
+
     def __init__(self):
         self.counts = Counter(dict.fromkeys((
             "observed_games", "baseline_scoring_consistent_games", "unresolved_games",
@@ -73,8 +76,14 @@ class SingleExchangeOmissionAudit:
         for candidate in candidates:
             self.counts["candidate_hypotheses"] += 1
             adjusted = self.adjusted_events(events, failure, candidate)
+            retry_failures = []
             trial, retry_reason = run_hypothesis(
                 players, starters, adjusted, periods, DIRECTION, closed_loop_trial=Counter(),
+                on_exchange_failure=retry_failures.append,
+            )
+            self.observe_candidate(
+                failure, trial, retry_reason, retry_failures[0] if retry_failures else None,
+                comparable_boxes,
             )
             if retry_reason:
                 self.rejections[retry_reason] += 1
