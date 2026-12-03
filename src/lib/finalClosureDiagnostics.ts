@@ -27,6 +27,7 @@ export async function buildFinalClosureDiagnostics(input:ClosureLike|null|undefi
    commitBinding:{certified:false,expected:null,observed:null,match:false},
    workflowBinding:{certified:false,expected:null,observed:null,match:false},
    settlement:{certified:false,mode:null,noop:false,matchedLegs:0,identityCertified:false,identityCoverage:0,identityStrength:'UNVERIFIED',mappedIdentityShare:0,fallbackEvidenceCertified:null},
+   warehouse:{certified:false,authenticated:false,unauthorizedRejected:false,shellServed:false,source:null,playerGameRows:0,uniquePlayers:0,verifiedGamesWithPlayerRows:0,backfillComplete:false,modelAuthorized:false,forecastAuthorized:false,productionPrimary:false},
    topology:{platformConverged:false,standbyCommitDrift:false,standbyCommitSha:null},
    blockers:['final production closure evidence is unavailable'],
    anomalies:['NO_CLOSURE_EVIDENCE']
@@ -44,6 +45,8 @@ export async function buildFinalClosureDiagnostics(input:ClosureLike|null|undefi
  const identityCoverage=Number(evidence.settlementIdentityCoverage||0);
  const mappedShare=Number(evidence.settlementMappedIdentityShare||0);
  const matchedLegs=Math.max(0,Number(evidence.settlementMatchedLegs||0));
+ const warehouse=obj(evidence.warehouseResearch);
+ const warehouseCertified=evidence.warehouseResearchCertified===true;
  const anomalies:string[]=[];
  if(!certificateChain.valid)anomalies.push('CLOSURE_CERTIFICATE_CHAIN_INVALID');
  if(!commitBound)anomalies.push('SETTLEMENT_COMMIT_NOT_BOUND');
@@ -54,6 +57,18 @@ export async function buildFinalClosureDiagnostics(input:ClosureLike|null|undefi
  if(String(evidence.settlementMode||'').includes('score-fallback')&&evidence.settlementFallbackEvidenceCertified!==true){
   anomalies.push('SETTLEMENT_FALLBACK_NOT_CERTIFIED');
  }
+ if(!warehouseCertified)anomalies.push('WAREHOUSE_RESEARCH_NOT_CERTIFIED');
+ if(warehouseCertified&&(
+  warehouse.authenticated!==true||
+  warehouse.unauthorizedRejected!==true||
+  warehouse.shellServed!==true||
+  Number(warehouse.playerGameRows||0)<=0||
+  Number(warehouse.uniquePlayers||0)<=0||
+  Number(warehouse.verifiedGamesWithPlayerRows||0)<=0||
+  warehouse.productionPrimary!==false||
+  warehouse.modelAuthorized!==false||
+  warehouse.forecastAuthorized!==false
+ ))anomalies.push('WAREHOUSE_RESEARCH_EVIDENCE_INVALID');
  if(input.rollbackClear===false)anomalies.push('ROLLBACK_NOT_CLEAR');
  if(input.platformConverged===false)anomalies.push('PLATFORM_NOT_CONVERGED');
 
@@ -70,6 +85,7 @@ export async function buildFinalClosureDiagnostics(input:ClosureLike|null|undefi
   &&evidence.settlementCertified===true
   &&evidence.settlementIdentityCertified===true
   &&identityCoverage===1
+  &&warehouseCertified
   &&blockers.length===0
   &&anomalies.length===0
  );
@@ -104,6 +120,23 @@ export async function buildFinalClosureDiagnostics(input:ClosureLike|null|undefi
    identityMatches:evidence.settlementIdentityMatches||null,
    fallbackEvidenceCertified:evidence.settlementFallbackEvidenceCertified??null,
    runStartedAt:evidence.settlementRunStartedAt||null
+  },
+  warehouse:{
+   certified:warehouseCertified,
+   authenticated:warehouse.authenticated===true,
+   unauthorizedRejected:warehouse.unauthorizedRejected===true,
+   shellServed:warehouse.shellServed===true,
+   deploymentCommit:warehouse.deploymentCommit||null,
+   workflowRunId:warehouse.workflowRunId||null,
+   source:warehouse.source||null,
+   playerGameRows:Math.max(0,Number(warehouse.playerGameRows||0)),
+   uniquePlayers:Math.max(0,Number(warehouse.uniquePlayers||0)),
+   verifiedGamesWithPlayerRows:Math.max(0,Number(warehouse.verifiedGamesWithPlayerRows||0)),
+   backfillComplete:Boolean(warehouse.backfillComplete),
+   productionPrimary:Boolean(warehouse.productionPrimary),
+   modelAuthorized:Boolean(warehouse.modelAuthorized),
+   forecastAuthorized:Boolean(warehouse.forecastAuthorized),
+   previewCountsIncluded:Boolean(warehouse.previewCountsIncluded)
   },
   topology:{
    platformConverged:Boolean(input.platformConverged),
