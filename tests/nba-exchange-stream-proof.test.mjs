@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 import {loadProvider} from './helpers/load-provider.mjs';
+import {sampleLocalNbaStreams,selectNbaStreamMarket} from '../scripts/nba-exchange-stream-local.mjs';
 
 const proof=loadProvider('../../../worker/nba-exchange-stream-proof',{
  '../src/lib/providers/kalshi-readonly-auth':{kalshiReadOnlyHeaders:()=>({})},
@@ -82,4 +86,35 @@ test('owner route sends only the two market-data subscriptions and closes both s
  assert.equal(result.kalshi.status,'BOOK_OBSERVED');
  assert.equal(result.polymarketUS.status,'BOOK_OBSERVED');
  assert.equal(result.ordersPlaced,0);
+});
+
+test('local selection prefers an in-play game and uses the same outcome on both venues',()=>{
+ const game={phase:'SCHEDULED',
+  kalshi:{status:'MATCHED',tickerByTeam:{MIA:'KXNBAGAME-26DEC03WASMIA-MIA',WAS:ticker}},
+  polymarketUS:{status:'MATCHED',marketSlug:slug,long:{team:'MIA'}}};
+ assert.deepEqual(selectNbaStreamMarket({games:[game,{...game,phase:'LIVE'}]}),{
+  ticker:'KXNBAGAME-26DEC03WASMIA-MIA',slug,phase:'LIVE'
+ });
+ assert.equal(selectNbaStreamMarket({games:[{...game,phase:'FINAL'}]}),null);
+ assert.equal(selectNbaStreamMarket({games:[{...game,polymarketUS:{status:'NO_CONFIRMED_MATCH'}}]}),null);
+});
+
+test('missing or incomplete exchange credentials skip the slate request and stay out of the result',async()=>{
+ const result=await sampleLocalNbaStreams({env:{KALSHI_API_KEY_ID:'private-test-key'},readSlate:()=>{
+  assert.fail('Venue credentials must be checked before public discovery');
+ }});
+ assert.equal(result.status,'CREDENTIALS_UNAVAILABLE');
+ assert.deepEqual(result.credentials,{kalshi:'INCOMPLETE',polymarketUS:'UNAVAILABLE'});
+ assert.doesNotMatch(JSON.stringify(result),/private-test-key/);
+});
+
+test('the isolated Worker starts locally and exercises the operator route without credentials',{timeout:30000},async()=>{
+ const script=fileURLToPath(new URL('../scripts/nba-exchange-stream-local.mjs',import.meta.url));
+ const {stdout}=await promisify(execFile)(process.execPath,[script,'--check-runtime'],{timeout:25000});
+ const result=JSON.parse(stdout);
+ assert.equal(result.status,'LOCAL_RUNTIME_VERIFIED');
+ assert.equal(result.kalshi.status,'CREDENTIALS_UNAVAILABLE');
+ assert.equal(result.polymarketUS.status,'CREDENTIALS_UNAVAILABLE');
+ assert.equal(result.ordersPlaced,0);
+ assert.equal(result.paidOddsApiCreditsSpent,0);
 });
