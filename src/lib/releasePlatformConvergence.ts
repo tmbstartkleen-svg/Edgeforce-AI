@@ -68,6 +68,7 @@ export async function recordPlatformEvidence(input:PlatformEvidence){
  if(primaryStandby&&input.hostedSmokePassed!==true)blockers.push('Cloudflare hosted smoke did not pass');
  if(primaryStandby&&input.platformReady!==true)blockers.push('Cloudflare platform launch doctor did not pass');
 
+ const standby=input.standby||null;
  const warehouse=input.warehouseResearch||null;
  if(primaryStandby){
   if(!warehouse)blockers.push('authenticated historical warehouse evidence is missing');
