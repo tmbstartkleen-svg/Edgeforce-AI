@@ -1,3 +1,4 @@
+import {productionHistoryResearch} from './production-history-research';
 import {d1SportsEvidence} from './d1-sports-evidence';
 import handler from 'vinext/server/fetch-handler';
 import {atlasGateway} from './atlas-mission-gateway';
@@ -98,6 +99,8 @@ async function runDailyShard(controller:ScheduledControllerLike,env:EdgeforceEnv
 const worker={
  fetch(request:Request,env:EdgeforceEnv,ctx:ExecutionContextLike){
   const pathname=new URL(request.url).pathname;
+  const historyResponse=productionHistoryResearch(request,env);
+  if(historyResponse)return historyResponse;
   if(pathname==='/api/operations/sports-evidence')return d1SportsEvidence(request,env);
   if(pathname==='/api/operations/prediction-launch-audit')return predictionLaunchAudit(request,env);
   if(pathname==='/api/operations/prediction-watches')return predictionWatchLedger(request,env);

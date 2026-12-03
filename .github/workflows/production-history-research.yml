@@ -1,0 +1,32 @@
+name: Production historical research bridge
+on:
+  pull_request:
+    paths:
+      - 'worker/production-history-research.ts'
+      - 'worker/index.ts'
+      - 'worker/d1-pilot-*.ts'
+      - 'worker/player-intelligence-dashboard.ts'
+      - 'tests/production-history-research.test.mjs'
+      - '.github/workflows/production-history-research.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'worker/production-history-research.ts'
+      - 'worker/index.ts'
+      - 'worker/d1-pilot-*.ts'
+      - 'worker/player-intelligence-dashboard.ts'
+      - 'tests/production-history-research.test.mjs'
+      - '.github/workflows/production-history-research.yml'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: node --test tests/production-history-research.test.mjs
