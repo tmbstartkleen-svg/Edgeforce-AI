@@ -63,9 +63,12 @@ test('rejects identity, state, start-time, tradeability and Combo-support failur
  for(const [change,code] of cases)await assert.rejects(prepareUSCombo(choices,{now,fetchImpl:mockEvents(change)}),{message:code});
 });
 
-test('read-only auth signature verifies only GET balances',async()=>{
+test('read-only auth signs GET balances and the public market-data stream path',async()=>{
  const h=await retailReadAuthHeaders(env,'/v1/account/balances',now);
  assert.equal(verify(null,Buffer.from(`${now}GET/v1/account/balances`),publicKey,Buffer.from(h['X-PM-Signature'],'base64')),true);
+ const stream=await retailReadAuthHeaders(env,'/v1/ws/markets',now);
+ assert.equal(verify(null,Buffer.from(`${now}GET/v1/ws/markets`),publicKey,Buffer.from(stream['X-PM-Signature'],'base64')),true);
+ await assert.rejects(retailReadAuthHeaders(env,'/v1/ws/private',now),/INVALID_READ_AUTH_REQUEST/);
  await assert.rejects(retailReadAuthHeaders(env,'/v1/combos',now),/INVALID_READ_AUTH_REQUEST/);
 });
 
