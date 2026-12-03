@@ -142,9 +142,11 @@ async function auditBooks(game,fetchImpl){
   const response=results[i];
   if(response.status!=='fulfilled')return [teamCode,{status:'UNAVAILABLE'}];
   const fp=response.value?.orderbook_fp,legacy=response.value?.orderbook;
-  const level=(name)=>Array.isArray(fp?.[name+'_dollars'])
-   ?pricedLevels(fp[name+'_dollars'],{price:row=>row[0],quantity:row=>row[1]})
-   :pricedLevels(legacy?.[name],{price:row=>row[0],quantity:row=>row[1],scale:100});
+  const level=(name)=>{
+   const fixed=fp?.[name+'_dollars'];
+   const rows=array(Array.isArray(fixed)?fixed:legacy?.[name]).filter(row=>Array.isArray(row)&&row.length===2);
+   return pricedLevels(rows,{price:row=>row[0],quantity:row=>row[1],scale:Array.isArray(fixed)?1:100});
+  };
   const yesDepthLevels=level('yes'),noDepthLevels=level('no');
   return [teamCode,{status:yesDepthLevels&&noDepthLevels?'TWO_SIDED_DEPTH':'INCOMPLETE_DEPTH',yesDepthLevels,noDepthLevels}];
  }));
