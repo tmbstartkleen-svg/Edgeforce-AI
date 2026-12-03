@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {historyWindow,historyReceiptQuery,planHistory,historyBatchSize} from '../scripts/lib/daily-sports-backfill.mjs';
+import {historyWindow,historyReceiptQuery,planHistory,historyBatchSize,approvedRecentCoverage} from '../scripts/lib/daily-sports-backfill.mjs';
 import {SCHEMA,receiptStatement} from '../scripts/lib/daily-sports-store.mjs';
 const today='2026-12-02',asOf='2026-12-02T14:00:00.000Z';
 const plan=(rows=[],overrides={})=>planHistory({today,asOf,retentionDays:730,rows,...overrides});
@@ -69,4 +69,18 @@ test('four-date planning keeps retry load bounded and prioritizes unseen days',(
  assert.deepEqual(plan([],{maxDays:4}).days,['2026-11-29','2026-11-28','2026-11-27','2026-11-26']);
  const rows=[receipt('2026-11-29',0),receipt('2026-11-28',0),receipt('2026-11-27',0)];
  assert.deepEqual(plan(rows,{maxDays:4}).days,['2026-11-29','2026-11-26','2026-11-25','2026-11-24']);
+});
+
+test('unapproved scoreboards do not veto approved historical coverage',()=>{
+ const feeds=[{id:'nba',scoreSource:'a'},{id:'cbb',scoreSource:'b'}];
+ const days=['2026-12-01','2026-12-02'];
+ const approved=new Set(['a']);
+ const ok=days.map(day=>({league:'nba',day,status:'OK'}));
+ const excluded=days.map(day=>({league:'cbb',day,status:'NOT_APPROVED'}));
+ assert.equal(approvedRecentCoverage(feeds,days,[...ok,...excluded],approved),true);
+ assert.equal(approvedRecentCoverage(feeds,days,[...ok,...excluded],new Set(['a','b'])),false);
+ assert.equal(approvedRecentCoverage(feeds,days,[ok[0],...excluded],approved),false);
+ assert.equal(approvedRecentCoverage(feeds,days,[...ok,ok[0]],approved),false);
+ assert.equal(approvedRecentCoverage(feeds,days,[ok[0],{...ok[1],status:'PARTIAL'}],approved),false);
+ assert.equal(approvedRecentCoverage(feeds,days,[...ok,...excluded],new Set()),false);
 });
