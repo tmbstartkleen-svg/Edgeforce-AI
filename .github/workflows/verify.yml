@@ -50,7 +50,9 @@ jobs:
       - name: Verify observed odds isolation and provider quota protection
         run: npm run test:odds-recovery
       - name: Verify Polymarket US read-only readiness
-        run: npm run test:polymarket-us-readiness
+        run: |
+          npm run test:polymarket-us-readiness
+          node --test tests/prediction-orderbook-review.test.mjs tests/gambly-research-filter.test.mjs
       - name: Verify V196 D1 verified edge evidence join
         run: npm run test:d1-verified-edge-review
       - name: Verify prediction persistence against PostgreSQL
