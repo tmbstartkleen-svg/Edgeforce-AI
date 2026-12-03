@@ -67,6 +67,18 @@ export function collectionCheckpoint({startedAt,now,checkedAt,writeBatchesSinceC
  if(now-checkedAt>=5*60*1000||writeBatchesSinceCheck>=50)return 'RECHECK_CAPACITY';
  return 'CONTINUE';
 }
+/** Registry status is separate from successful collection and source rights. */
+export function warehouseSourceReadiness(feeds,approved){
+ if(!Array.isArray(feeds)||!(approved instanceof Set))throw Error('INVALID_SOURCE_READINESS');
+ const leagues=feeds.map(f=>({league:f.id,scoreSource:f.scoreSource,statSource:f.statSource,
+  scoreboardRegistered:approved.has(f.scoreSource),playerStatsRegistered:approved.has(f.statSource)}));
+ const missingPlayerSources=leagues.filter(f=>!f.playerStatsRegistered).map(f=>f.statSource);
+ return {leagues,approvedScoreboards:leagues.filter(f=>f.scoreboardRegistered).length,
+  approvedPlayerSources:leagues.length-missingPlayerSources.length,missingPlayerSources,
+  playerCollectionStatus:missingPlayerSources.length===leagues.length?'NO_APPROVED_PLAYER_SOURCES':
+   missingPlayerSources.length?'PARTIAL_PLAYER_SOURCE_APPROVAL':'PLAYER_SOURCES_REGISTERED',
+  sourceRightsIndependentlyVerified:false};
+}
 export function scoreboardUrl(feed,day){
  if(!validDate(day))throw Error('INVALID_DATE');
  const u=new URL(BASE+feed.path+'/scoreboard');
