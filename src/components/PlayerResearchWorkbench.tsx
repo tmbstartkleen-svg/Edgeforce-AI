@@ -1,18 +1,39 @@
 'use client';
 import { useState } from 'react';
+import type {RecentAppearanceAudit} from '@/lib/intelligence-core/player-streak-evidence.mjs';
 import { buildPlayerResearchSnapshot } from '@/lib/intelligence-core/player-research-snapshot.mjs';
 import { normalizeStoredPlayerHistory } from '@/lib/intelligence-core/stored-player-history.mjs';
 
 type Result = ReturnType<typeof buildPlayerResearchSnapshot>;
 type ArchiveReview={
+ query?:{id:string;stat:string;threshold:number};
  ok:boolean;error?:string;status?:string;player?:{name?:string};
  archivedRows?:number;excludedArchiveRows?:Array<{eventId:string|null;reasons:string[]}>;
  caveat?:string;streak?:{
    last5:{observed:number;hits:number;hitRate:number|null};
    last10:{observed:number;hits:number;hitRate:number|null};
    consecutive:number;verifiedGames:number;status:string;
+   recentAppearanceAudit?:RecentAppearanceAudit;
  };
 };
+
+function RecentEvidence({audit,withhold}:{audit?:RecentAppearanceAudit;withhold:boolean}){
+ if(!audit)return <p role="status">Chronological evidence unavailable.</p>;
+ return <div>
+  <h3>Recent known appearances</h3>
+  <p>Missing observations are not replaced by older games. Complete team schedule and current health are not certified.</p>
+  {withhold&&<p role="status">Some supplied or archived rows were excluded. Window rates and workload summaries are withheld.</p>}
+  <div style={{overflowX:'auto'}}><table style={{width:'100%',textAlign:'left'}}><thead><tr><th>Window</th><th>Observed hits</th><th>Usable / known</th><th>Observed rate</th></tr></thead><tbody>
+   {([['Last 5',audit.last5],['Last 10',audit.last10]] as const).map(([label,w])=><tr key={label}><td>{label}</td><td>{w.hits}</td><td>{w.usableAppearances}/{w.knownAppearances} (of {w.requested})</td><td>{withhold||!w.complete||w.hitRate===null?'Unavailable':(100*w.hitRate).toFixed(1)+'%'}</td></tr>)}
+  </tbody></table></div>
+  <h3>Recorded playing minutes</h3>
+  <div style={{overflowX:'auto'}}><table style={{width:'100%',textAlign:'left'}}><thead><tr><th>Window</th><th>Minute records</th><th>Average minutes</th><th>Total minutes</th></tr></thead><tbody>
+   {Object.entries(audit.appearanceContext.workload).map(([label,w])=><tr key={label}><td>{label.replace('last','Last ')}</td><td>{w.observedMinutes}/{w.requested}</td><td>{withhold||!w.complete||w.averageMinutes===null?'Unavailable':w.averageMinutes.toFixed(1)}</td><td>{withhold||!w.complete||w.totalMinutes===null?'Unavailable':w.totalMinutes.toFixed(1)}</td></tr>)}
+  </tbody></table></div>
+  <p>Observed consecutive UTC date pairs: {withhold?'Unavailable':audit.appearanceContext.observedConsecutiveDatePairs}. Date gaps are not verified recovery intervals.</p>
+  <p>Current injury status, lineup, and minutes restrictions: not independently verified.</p>
+ </div>;
+}
 
 export default function PlayerResearchWorkbench() {
  const [playerId,setPlayerId]=useState('');
@@ -53,7 +74,7 @@ export default function PlayerResearchWorkbench() {
    const response=await fetch('/api/player/'+encodeURIComponent(id)+'/streak?'+params.toString(),{cache:'no-store'});
    const data:ArchiveReview=await response.json();
    if(!response.ok||!data.ok){setError(data.status||data.error||'Archive evidence unavailable.');return;}
-   setArchiveReview(data);
+   setArchiveReview({...data,query:{id,stat,threshold:value}});
   }catch{setError('Archive streak endpoint unavailable.')}
   finally{setFetching(false)}
  }
@@ -85,11 +106,9 @@ export default function PlayerResearchWorkbench() {
   <button style={{padding:'10px 18px',background:'#155d60',color:'white',border:0,borderRadius:8,cursor:'pointer',marginBottom:12}} type="button" disabled={fetching} onClick={()=>void inspectArchivedStreak()}>Inspect archived streaks</button>
   {archiveReview?.streak&&<div style={{background:'#142736',border:'1px solid #355767',padding:16,borderRadius:12,marginBottom:14}} role="status">
    <h2>Archived final-game streak evidence</h2>
-   <p>{archiveReview.player?.name||playerId} · {stat} at least {threshold} · {archiveReview.streak.status.replaceAll('_',' ')}</p>
-   <table style={{width:'100%',textAlign:'left'}}><thead><tr><th>Window</th><th>Hits</th><th>Observed</th><th>Rate</th></tr></thead><tbody>
-    {([['Last 5',archiveReview.streak.last5],['Last 10',archiveReview.streak.last10]] as const).map(([label,w])=><tr key={label}><td>{label}</td><td>{w.hits}</td><td>{w.observed}</td><td>{w.hitRate===null?'Incomplete':(w.hitRate*100).toFixed(1)+'%'}</td></tr>)}
-   </tbody></table>
-   <p>Consecutive hits: {archiveReview.streak.consecutive}. Eligible games: {archiveReview.streak.verifiedGames}. Archived rows: {archiveReview.archivedRows??0}. Excluded rows: {archiveReview.excludedArchiveRows?.length??0}.</p>
+   <p>{archiveReview.player?.name||archiveReview.query?.id} · {archiveReview.query?.stat} at least {archiveReview.query?.threshold}</p>
+   <RecentEvidence audit={archiveReview.streak.recentAppearanceAudit} withhold={(archiveReview.excludedArchiveRows?.length??0)>0}/>
+   <p>Archived rows: {archiveReview.archivedRows??0}. Excluded rows: {archiveReview.excludedArchiveRows?.length??0}.</p>
    <p style={{fontSize:13}}>{archiveReview.caveat} This read-only report is not a calibrated forecast or a wager recommendation.</p>
   </div>}
 
@@ -101,11 +120,7 @@ export default function PlayerResearchWorkbench() {
   {result&&<article style={{background:'#101d2a',padding:20,marginTop:20,borderRadius:12}} aria-live="polite">
    <h2>{result.status.replaceAll('_',' ')}</h2>
    <p>Source audit: {result.audit.accepted} accepted observations; {result.audit.rejected} rejected. Streak gate: {result.streak.acceptedCount} accepted, {result.streak.rejectedCount} rejected.</p>
-   <table style={{width:'100%',textAlign:'left'}}><thead><tr><th>Window</th><th>Hits</th><th>Observed games</th><th>Hit rate</th></tr></thead><tbody>
-    <tr><td>Last 5</td><td>{result.streak.last5.hits}</td><td>{result.streak.last5.observed}/5</td><td>{result.streak.last5.hitRate===null?'Insufficient data':(100*result.streak.last5.hitRate).toFixed(1)+'%'}</td></tr>
-    <tr><td>Last 10</td><td>{result.streak.last10.hits}</td><td>{result.streak.last10.observed}/10</td><td>{result.streak.last10.hitRate===null?'Insufficient data':(100*result.streak.last10.hitRate).toFixed(1)+'%'}</td></tr>
-   </tbody></table>
-   <p>Consecutive qualifying games: {result.streak.consecutive}</p>
+   <RecentEvidence audit={result.streak.recentAppearanceAudit} withhold={result.reasons.length>0}/>
    {result.reasons.length>0&&<p>Incomplete research: {result.reasons.join(', ')}</p>}
    <p><strong>Betting probability: unavailable.</strong> These historical hit rates are not calibrated forecasts, recommended bets or authorized bet slips.</p>
   </article>}
