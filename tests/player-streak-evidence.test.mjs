@@ -79,3 +79,35 @@ test('conflicting duplicate observations invalidate chronological window',()=>{
   assert.equal(audit.last5.missingOrConflicting,1);
   assert.equal(audit.last5.hitRate,null);
 });
+
+test('observed workload retains chronological minutes and separates date gaps from rest',()=>{
+  const games=Array.from({length:10},(_,i)=>row(String(i+1),{
+    date:new Date(Date.UTC(2026,10,8-i,12)).toISOString(),
+    stats:{assists:7,minutes:30+i},
+  }));
+  const ctx=evaluate(games).recentAppearanceAudit.appearanceContext;
+  assert.equal(ctx.workload.last3.averageMinutes,31);
+  assert.equal(ctx.workload.last5.totalMinutes,160);
+  assert.equal(ctx.workload.last10.averageMinutes,34.5);
+  assert.equal(ctx.observedConsecutiveDatePairs,9);
+  assert.equal(ctx.gapsAreNotVerifiedRest,true);
+  assert.equal(ctx.currentInjuryStatusVerified,false);
+  assert.equal(ctx.currentLineupVerified,false);
+  assert.equal(ctx.modelProbability,null);
+});
+test('missing or conflicting minutes block workload summary without substituting older games',()=>{
+  const games=Array.from({length:10},(_,i)=>row(String(i+1),{
+    date:new Date(Date.UTC(2026,10,8-i,12)).toISOString(),
+    stats:i===0?{assists:7}:{assists:7,minutes:30},
+  }));
+  const first=evaluate(games).recentAppearanceAudit;
+  assert.equal(first.last5.hitRate,1);
+  assert.equal(first.appearanceContext.workload.last3.complete,false);
+  assert.equal(first.appearanceContext.workload.last5.averageMinutes,null);
+  assert.equal(first.appearanceContext.workload.last5.observedMinutes,4);
+  games[0].stats.minutes=28;
+  games.push({...games[0],stats:{assists:7,minutes:40}});
+  const ctx=evaluate(games).recentAppearanceAudit.appearanceContext;
+  assert.equal(ctx.workload.last10.totalMinutes,null);
+  assert.equal(ctx.workload.last3.values[0],null);
+});
