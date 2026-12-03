@@ -78,11 +78,11 @@ test('uncalibrated, stale, missing-version and missing-input models stay researc
 });
 const prop={...base,marketKey:'player-assists-over',playerId:'fixture-player',statKey:'assists',
  lineKey:'assists:5.5',periodKey:'full-plus-ot',lineValue:5.5,selection:'Over',outcomes:['Over','Under']};
-const research=()=>({playerId:prop.playerId,sport:'nba',stat:'assists',threshold:5.5,
- asOf:new Date(now-3000).toISOString(),games:Array.from({length:5},(_,i)=>({
+const research=()=>({playerId:prop.playerId,sport:'nba',stat:'assists',threshold:5.5,periodKey:prop.periodKey,
+ asOf:new Date(now-3000).toISOString(),games:Array.from({length:10},(_,i)=>({
   playerId:prop.playerId,eventId:'fixture-history-'+i,upstreamId:'fixture-stats-provider',
   date:new Date(now-(i+1)*86400000).toISOString(),observedAt:new Date(now-4000).toISOString(),
-  completed:true,sourceUrl:'https://example.test/fixture/'+i,stats:{assists:7},
+  completed:true,periodKey:prop.periodKey,sourceUrl:'https://example.test/fixture/'+i,stats:{assists:7},
  }))});
 test('player model joins include player, statistic, line and period identity',()=>{
  for(const edits of [{lineKey:'assists:6.5'},{periodKey:'first-half'},{playerId:'other-player'},{statKey:'points'}]){
@@ -142,4 +142,21 @@ test('closed or time-inconsistent corroborating sources cannot qualify a candida
  const row=build({quotes:quotesFor(prop),forecasts:[{...modelFor(prop),lineValue:6.5}],
   playerResearch:[research()]}).records[0];
  assert.ok(row.blockers.includes('MODEL_THRESHOLD_MISMATCH'));
+});
+
+test('player history must match the exact period and have ten chronological appearances',()=>{
+ const input={quotes:quotesFor(prop),forecasts:[modelFor(prop)]};
+ for(const edits of [{periodKey:undefined},{periodKey:'first-half'},
+ {games:research().games.map((g,i)=>i===0?{...g,periodKey:'first-half'}:g)}]){
+  const r=build({...input,playerResearch:[{...research(),...edits}]}).records[0];
+  assert.ok(r.blockers.includes('VERIFIED_PLAYER_HISTORY_MISSING'));
+ }
+ const short=build({...input,playerResearch:[{...research(),games:research().games.slice(0,5)}]}).records[0];
+ assert.ok(short.blockers.includes('CHRONOLOGICAL_LAST_TEN_INCOMPLETE'));
+ assert.equal(short.status,'RESEARCH_ONLY');
+ const current=research();
+ current.games[0].eventId=prop.eventId;
+ const r=build({...input,playerResearch:[current]}).records[0];
+ assert.ok(r.blockers.includes('TARGET_EVENT_IN_PLAYER_HISTORY'));
+ assert.equal(r.status,'RESEARCH_ONLY');
 });

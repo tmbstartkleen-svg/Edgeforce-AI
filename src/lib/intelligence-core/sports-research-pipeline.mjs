@@ -37,7 +37,9 @@ export function buildSportsResearchPipeline({quotes=[],forecasts=[],playerResear
    if(timestamp(input?.asOf)>now)throw new TypeError('FUTURE_RESEARCH_AS_OF');
    const snapshot=buildPlayerResearchSnapshot(input);
    history.push({playerId:input.playerId,stat:input.stat,threshold:input.threshold,
-    asOf:input.asOf,snapshot});
+    asOf:input.asOf,periodKey:input.periodKey??null,
+    gameIds:input.games.map(g=>g?.eventId),
+    historyPeriodMatched:text(input.periodKey)&&input.games.every(g=>g?.periodKey===input.periodKey),snapshot});
   }catch{history.push({status:'INVALID_PLAYER_RESEARCH'});}
  }
  const models=new Map(),rejectedForecasts=[];
@@ -105,10 +107,15 @@ export function buildSportsResearchPipeline({quotes=[],forecasts=[],playerResear
   if(/player|prop/i.test(target.marketKey)){
    if(forecast&&forecast.lineValue!==target.lineValue)blockers.push('MODEL_THRESHOLD_MISMATCH');
    const matches=history.filter(h=>h.playerId===target.playerId&&h.snapshot?.sport===target.sport&&h.stat===target.statKey&&
+    h.periodKey===target.periodKey&&h.historyPeriodMatched===true&&
     Number.isFinite(target.lineValue)&&h.threshold===target.lineValue);
    playerEvidence=matches.length===1?matches[0]:null;
    if(!playerEvidence||playerEvidence.snapshot.status!=='HISTORICAL_RESEARCH_ONLY')
     blockers.push('VERIFIED_PLAYER_HISTORY_MISSING');
+   if(playerEvidence&&!playerEvidence.snapshot.streak.recentAppearanceAudit?.last10?.complete)
+    blockers.push('CHRONOLOGICAL_LAST_TEN_INCOMPLETE');
+   if(playerEvidence&&playerEvidence.gameIds.includes(target.eventId))
+    blockers.push('TARGET_EVENT_IN_PLAYER_HISTORY');
    if(playerEvidence&&forecast&&timestamp(playerEvidence.asOf)>timestamp(forecast.generatedAt))
     blockers.push('PLAYER_RESEARCH_AFTER_MODEL');
   }
