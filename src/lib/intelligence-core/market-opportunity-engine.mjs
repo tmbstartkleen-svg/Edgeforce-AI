@@ -60,12 +60,21 @@ export function scanArbitrage(quotes,{now=Date.now(),maxAgeMs=1200000,maxMarkets
    // An old favorable price cannot replace a newer observation. If equally
    // current observations disagree, exclude this book/selection, not the other
    // unambiguous books in the same contract. Identical duplicates remain valid.
-   if(latest.some(q=>q.odds!==representative.odds)){
+   if(latest.some(q=>q.odds!==representative.odds||q.marketStatus!==representative.marketStatus||q.eventStatus!==representative.eventStatus)){ 
     blocked.push({eventId:representative.eventId,marketKey:representative.marketKey,
      marketIdentity:representative.marketIdentity,sport:representative.sport??null,
      currency:representative.currency,venueType:representative.venueType,side:representative.side,
      bookmaker:bookIdentity(representative),selection:representative.selection,
      observedAt:representative.observedAt,reason:'CONFLICTING_LATEST_BOOKMAKER_QUOTES'});
+    continue;
+   }
+   // A closed or suspended latest observation supersedes an older open quote.
+   if((representative.marketStatus!=null&&representative.marketStatus!=='OPEN')||
+      (representative.eventStatus!=null&&!['UPCOMING','LIVE'].includes(representative.eventStatus))||
+      representative.observedAt>now){
+    blocked.push({eventId:representative.eventId,marketKey:representative.marketKey,
+     bookmaker:bookIdentity(representative),selection:representative.selection,
+     observedAt:representative.observedAt,reason:'LATEST_QUOTE_NOT_OPEN_OR_TIME_VALID'});
     continue;
    }
    current.push(representative);
@@ -87,7 +96,25 @@ export function scanArbitrage(quotes,{now=Date.now(),maxAgeMs=1200000,maxMarkets
   const blockers=[];
   if(independentlyOwnedUpstreams<2)blockers.push('INDEPENDENT_UPSTREAM_PROVENANCE_UNVERIFIED');
   if(top.some(q=>q.bookmaker==='DraftKings'&&q.venueType!=='SPORTSBOOK'))blockers.push('BOOKMAKER_VENUE_MISMATCH');
-  opportunities.push({eventId:top[0].eventId,marketKey:top[0].marketKey,settlementKey:top[0].settlementKey,
+  const observedTimes=top.map(q=>q.observedAt);
+  const skewMs=Math.max(...observedTimes)-Math.min(...observedTimes);
+  const oldestAgeMs=now-Math.min(...observedTimes);
+  const live=top.some(q=>q.eventStatus==='LIVE');
+  const timeEvidence=top.every(q=>q.marketStatus==='OPEN'&&['LIVE','UPCOMING'].includes(q.eventStatus)&&
+   Number.isFinite(Date.parse(q.eventStartsAt??''))&&
+   (q.eventStatus==='LIVE'?Date.parse(q.eventStartsAt)<=now:Date.parse(q.eventStartsAt)>now));
+  const sameState=new Set(top.map(q=>q.eventStatus)).size===1;
+  const sameStart=new Set(top.map(q=>Date.parse(q.eventStartsAt??''))).size===1;
+  const auditReasons=[];
+  if(!timeEvidence||!sameState||!sameStart)auditReasons.push('EVENT_OR_MARKET_STATE_UNVERIFIED');
+  if(skewMs>(live?2000:30000)||oldestAgeMs>(live?15000:120000))auditReasons.push('OBSERVATIONS_NOT_SYNCHRONIZED');
+  // These are supplied quote records, not verified venue fee schedules,
+  // settlement contracts, order-book depth or accepted tickets.
+  auditReasons.push('VENUE_FEES_AND_EXECUTION_UNVERIFIED','SETTLEMENT_EQUIVALENCE_NOT_AUTHENTICATED');
+  const observationAudit={status:'RESEARCH_ONLY',skewMs,oldestAgeMs,
+   maximumSkewMs:live?2000:30000,maximumAgeMs:live?15000:120000,
+   blockers:auditReasons,netProfitCertified:false,executionCertified:false};
+  opportunities.push({observationAudit,eventId:top[0].eventId,marketKey:top[0].marketKey,settlementKey:top[0].settlementKey,
    currency:top[0].currency,venueType:top[0].venueType,impliedProbabilitySum:inverseSum,
    theoreticalProfit: payout-bankroll,theoreticalRoiPct:(1/inverseSum-1)*100,
    independentlyOwnedUpstreams,stakes,blockers,
