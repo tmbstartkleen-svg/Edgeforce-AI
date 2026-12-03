@@ -1,6 +1,7 @@
 import datetime as dt
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"scripts"))
 import nflverse_warehouse as w
@@ -101,5 +102,40 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(summary["distinct_games"],2)
         self.assertEqual(summary["nominal_80pct_interval_coverage"],0)
         self.assertGreater(summary["mean_absolute_error"],summary["last_observation_mae"])
+
+    def test_recent_window_comparison_uses_same_prior_threshold(self):
+        g,p=fixture()
+        cases,skips=c.walk_forward(g,p,D,END)
+        a=cases["passing_yards"][0]
+        self.assertAlmostEqual(a["last5_smoothed"],6/7)
+        self.assertAlmostEqual(a["last10_smoothed"],.5)
+        self.assertAlmostEqual(a["recent_window_blend"],.5*.5+.25*6/7+.25*.5)
+        with patch.object(c,"SHADOW_START",D+dt.timedelta(days=10)):
+            s=c.recent_window_shadow(cases["passing_yards"])
+        self.assertEqual(s["evaluations"],2)
+        self.assertEqual(s["distinct_games"],2)
+        self.assertEqual(s["status"],"INSUFFICIENT_NEW_DATE_EVIDENCE")
+        self.assertFalse(s["automatic_promotion"])
+        self.assertFalse(s["point_in_time_certified"])
+        self.assertIsNotNone(s["scores"]["last5_smoothed"]["brier"])
+    def test_missing_recent_stat_cannot_be_replaced_by_older_game(self):
+        prior=[game(i)[1] for i in range(12)]
+        prior[-1]=game(11,stat={})[1]
+        a,reason=c.one_case(game(12)[1],"passing_yards",prior)
+        self.assertIsNone(reason)
+        self.assertIsNone(a["last5_smoothed"])
+        self.assertIsNone(a["last10_smoothed"])
+        self.assertIsNone(a["recent_window_blend"])
+        with patch.object(c,"SHADOW_START",D):
+            s=c.recent_window_shadow([a])
+        self.assertEqual(s["evaluations"],0)
+        self.assertEqual(s["excluded_missing_recent_history"],1)
+        self.assertIsNone(s["scores"]["smoothed"]["brier"])
+    def test_shadow_excludes_pre_registration_history(self):
+        g,p=fixture()
+        rows=c.walk_forward(g,p,D,END)[0]["passing_yards"]
+        s=c.recent_window_shadow(rows)
+        self.assertEqual(s["evaluations"],0)
+        self.assertIsNone(s["brier_skill_vs_smoothed"]["last5_smoothed"])
 
 if __name__=="__main__":unittest.main()

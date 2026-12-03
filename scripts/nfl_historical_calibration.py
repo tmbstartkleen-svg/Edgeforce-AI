@@ -13,7 +13,8 @@ from pathlib import Path
 import nflverse_warehouse as w
 import nfl_player_profiles as p
 
-VERSION="nfl-walk-forward-v1"
+VERSION="nfl-walk-forward-v2"
+SHADOW_START=dt.date(2026,12,3)
 WINDOW=20
 MIN_SAMPLE=10
 MIN_COVERAGE=.8
@@ -62,12 +63,17 @@ def one_case(row,metric,prior):
     benchmark=math.floor(statistics.median(ordered))+.5
     n=len(vals);above=sum(x>benchmark for x in vals)
     lo=p.quantile(ordered,.1);hi=p.quantile(ordered,.9)
+    # Keep incomplete recent appearances in their original slots.
+    recent=[r["stats"].get(metric) for r in window[-10:]]
+    last10=(sum(x>benchmark for x in recent)+1)/12 if len(recent)==10 and all(type(x) is int for x in recent) else None
+    last5=(sum(x>benchmark for x in recent[-5:])+1)/7 if len(recent)>=5 and all(type(x) is int for x in recent[-5:]) else None
+    blend=.5*((above+1)/(n+2))+.25*last5+.25*last10 if last5 is not None and last10 is not None else None
     return {"game_id":row["game_id"],"player_id":row["player_id"],"game_date":row["game_date"],
             "prior_through":window[-1]["game_date"],"prior_role":prior[-1]["position"],
             "n":n,"recorded_window":len(window),"mean":statistics.fmean(vals),"last":vals[-1],
             "p10":lo,"p90":hi,"benchmark":benchmark,"actual":y,
             "outcome":int(y>benchmark),"empirical":above/n,
-            "smoothed":(above+1)/(n+2)},None
+            "smoothed":(above+1)/(n+2),"last5_smoothed":last5,"last10_smoothed":last10,"recent_window_blend":blend},None
 
 def walk_forward(games,players,cutoff,end):
     by_day=observations(games,players,cutoff,end)
@@ -113,6 +119,19 @@ def probability_summary(cases,key):
     return {"brier":brier,"log_loss":loss,"mean_probability":statistics.fmean(a for a,_ in probs),
             "observed_rate":statistics.fmean(y for _,y in probs),"ece":ece,"bins":bins}
 
+def recent_window_shadow(cases):
+    new=[r for r in cases if dt.date.fromisoformat(r["game_date"])>=SHADOW_START]
+    paired=[r for r in new if all(r.get(k) is not None for k in ("last5_smoothed","last10_smoothed","recent_window_blend"))]
+    keys=("smoothed","last5_smoothed","last10_smoothed","recent_window_blend")
+    scores={k:probability_summary(paired,k) for k in keys}
+    base=scores["smoothed"]["brier"]
+    games=len({r["game_id"] for r in paired});days=len({r["game_date"] for r in paired})
+    return {"start_date":SHADOW_START.isoformat(),"evaluations":len(paired),"distinct_games":games,
+            "distinct_dates":days,"excluded_missing_recent_history":len(new)-len(paired),
+            "scores":scores,"brier_skill_vs_smoothed":{k:1-scores[k]["brier"]/base if base is not None and base>0 else None for k in keys[1:]},
+            "status":"DESCRIPTIVE_REVIEW_ONLY" if len(paired)>=MIN_EVALUATIONS and games>=MIN_GAMES and days>=10 else "INSUFFICIENT_NEW_DATE_EVIDENCE",
+            "automatic_promotion":False,"point_in_time_certified":False}
+
 def summarize(cases,skips):
     n=len(cases);distinct=len({r["game_id"] for r in cases})
     result={"evaluated_player_games":n,"distinct_games":distinct,"distinct_players":len({r["player_id"] for r in cases}),
@@ -120,7 +139,7 @@ def summarize(cases,skips):
             "first_evaluation":min((r["game_date"] for r in cases),default=None),
             "last_evaluation":max((r["game_date"] for r in cases),default=None),
             "empirical":probability_summary(cases,"empirical"),"laplace_smoothed":probability_summary(cases,"smoothed"),
-            "neutral_baseline":probability_summary(cases,"neutral")}
+            "neutral_baseline":probability_summary(cases,"neutral"),"recent_window_shadow":recent_window_shadow(cases)}
     if n:
         result["mean_absolute_error"]=statistics.fmean(abs(r["mean"]-r["actual"]) for r in cases)
         result["last_observation_mae"]=statistics.fmean(abs(r["last"]-r["actual"]) for r in cases)
