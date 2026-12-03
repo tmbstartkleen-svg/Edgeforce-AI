@@ -1,8 +1,10 @@
+import type {RecentAppearanceAudit} from './player-streak-evidence.mjs';
 export interface PlayerResearchSnapshot {
  status: string;
  reasons: string[];
  audit: { accepted: number; rejected: number };
  streak: {
+  recentAppearanceAudit: RecentAppearanceAudit;
   acceptedCount: number;
   rejectedCount: number;
   consecutive: number;
