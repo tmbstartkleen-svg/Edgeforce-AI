@@ -134,6 +134,56 @@ def sport_summary(lanes, targets=None):
         out[sport] = entry
     return out
 
+# Mirrors the daily scoreboard collector catalog, not a source approval list.
+SCOREBOARD_LEAGUES = (
+    "nba", "nfl", "ncaab", "ncaaf", "wnba", "mlb", "nhl", "soccer-epl",
+    "soccer-laliga", "soccer-bundesliga", "soccer-serie-a", "soccer-ligue-1",
+    "soccer-mls", "soccer-nwsl", "soccer-ucl", "soccer-uel",
+)
+SCOREBOARD_SCAN_LIMIT = 2000
+
+def scoreboard_coverage(db, tables, today):
+    """Bounded parent metadata only; not independently verified child rows."""
+    out = {}
+    start = (today-dt.timedelta(days=729)).isoformat()
+    recent = (today-dt.timedelta(days=364)).isoformat()
+    for league in SCOREBOARD_LEAGUES:
+        entry = {"status":"MISSING_TABLE", "windows":None}
+        if "warehouse_game_evidence" not in tables:
+            out[league] = entry
+            continue
+        # Leave room for existing audit work; the shared adapter also enforces
+        # its own actual reported read budget.
+        if db.reads > 150000:
+            out[league] = {"status":"READ_BUDGET_RESERVED", "windows":None}
+            continue
+        sql = """SELECT count(*) AS n,
+            coalesce(sum(CASE WHEN completed=1 THEN 1 ELSE 0 END),0) AS finals,
+            coalesce(sum(CASE WHEN completed=1 AND stats_state='COMPLETE' AND player_count>0 THEN 1 ELSE 0 END),0) AS complete_games,
+            coalesce(sum(CASE WHEN completed=1 AND stats_state='COMPLETE' AND player_count>0 THEN player_count ELSE 0 END),0) AS declared_rows,
+            coalesce(sum(CASE WHEN game_date>=? THEN 1 ELSE 0 END),0) AS recent_n,
+            coalesce(sum(CASE WHEN game_date>=? AND completed=1 THEN 1 ELSE 0 END),0) AS recent_finals,
+            coalesce(sum(CASE WHEN game_date>=? AND completed=1 AND stats_state='COMPLETE' AND player_count>0 THEN 1 ELSE 0 END),0) AS recent_complete,
+            coalesce(sum(CASE WHEN game_date>=? AND completed=1 AND stats_state='COMPLETE' AND player_count>0 THEN player_count ELSE 0 END),0) AS recent_rows
+            FROM (SELECT game_date,completed,stats_state,player_count FROM warehouse_game_evidence
+                  WHERE league=? AND game_date>=? AND game_date<=? LIMIT ?)"""
+        row = c.read(db,sql,[recent]*4+[league,start,today.isoformat(),SCOREBOARD_SCAN_LIMIT+1])[0]
+        if not all(nonnegative(v) for v in row.values()) or not 0<=row["complete_games"]<=row["finals"]<=row["n"]<=SCOREBOARD_SCAN_LIMIT+1 or not 0<=row["recent_complete"]<=row["recent_finals"]<=row["recent_n"]<=row["n"]:
+            raise ValueError("INVALID_SCOREBOARD_COVERAGE")
+        if row["n"]>SCOREBOARD_SCAN_LIMIT:
+            out[league] = {"status":"BOUNDED_LOWER_BOUND","windows":None,"game_records_at_least":row["n"]}
+            continue
+        def window(n, finals, complete, declared):
+            return {"stored_games":n,"completed_games":finals,
+                    "player_stats_complete_games":complete,"declared_player_rows":declared,
+                    "completed_games_without_complete_player_stats":finals-complete}
+        out[league] = {"status":"MEASURED_PARENT_METADATA","windows":{
+            365:window(row["recent_n"],row["recent_finals"],row["recent_complete"],row["recent_rows"]),
+            730:window(row["n"],row["finals"],row["complete_games"],row["declared_rows"])}}
+    out["tennis"] = {"status":"NOT_IN_SCOREBOARD_CATALOG","windows":None}
+    return {"basis":"STORED_SCOREBOARD_PARENT_METADATA_NOT_SOURCE_COMPLETENESS",
+            "child_rows_reverified":False,"leagues":out}
+
 def empty_targets():
     return {days:{lane:{"source_games":0,"source_player_rows":0,"source_json_payload_bytes":0} for lane in LANES} for days in WINDOWS}
 
@@ -250,6 +300,7 @@ def main():
                       all_payload_scans_complete=all(x["physical_status"]=="MEASURED" for x in lanes.values()),
                       inventory_payload_comparison="ALLOCATED_FILE_SIZE_IS_API_REPORTED_AND_CAN_LAG; PAYLOAD_MEASUREMENT_IS_NOT_FILE_ALLOCATION")
         report["archive_test"]=c.sample_archive(db,tables)
+        report["scoreboard_coverage"]=scoreboard_coverage(db,tables,w.today_et())
         if mode=="source":
             targets,assets,quality=source_targets(w.today_et())
             report.update(source_targets=targets,source_assets=assets,source_quality=quality,
