@@ -41,3 +41,41 @@ test('requires an athlete identity and a valid as-of cutoff', () => {
   assert.throws(() => reviewPlayerStreakEvidence({ playerId:'p', games:[], asOf:'wrong' }),
     /INVALID_PLAYER_EVIDENCE_INPUT/);
 });
+
+test('recent appearance audit never replaces missing recent stats with older hits',()=>{
+  const games=Array.from({length:11},(_,i)=>row(String(i+1),{
+    date:new Date(Date.UTC(2026,10,8-i,12)).toISOString(),
+    stats:i===0?{}:{assists:7},
+  }));
+  const audit=evaluate(games).recentAppearanceAudit;
+  assert.equal(audit.last5.knownAppearances,5);
+  assert.equal(audit.last5.usableAppearances,4);
+  assert.equal(audit.last5.hitRate,null);
+  assert.equal(audit.last10.hitRate,null);
+  assert.equal(audit.researchFlag,'NO_VERIFIED_FIVE_GAME_STREAK_FLAG');
+  assert.equal(audit.completeScheduleCertified,false);
+});
+test('five straight hits with ten usable appearances remain research evidence only',()=>{
+  const games=Array.from({length:10},(_,i)=>row(String(i+1),{
+    date:new Date(Date.UTC(2026,10,8-i,12)).toISOString(),
+    stats:{assists:i<5?7:4},
+  }));
+  const audit=evaluate(games).recentAppearanceAudit;
+  assert.equal(audit.last5.hitRate,1);
+  assert.equal(audit.last10.hitRate,.5);
+  assert.equal(audit.researchFlag,'FIVE_GAME_HIT_STREAK_REVIEW_ONLY');
+  assert.equal(audit.elapsedHoursSinceLatestKnownAppearance,24);
+  assert.equal(audit.elapsedHoursAreNotVerifiedRest,true);
+  assert.equal(audit.healthAndRoleVerified,false);
+  assert.equal(audit.modelProbability,null);
+  assert.equal(audit.executableSelection,false);
+});
+test('conflicting duplicate observations invalidate chronological window',()=>{
+  const games=Array.from({length:10},(_,i)=>row(String(i+1),{
+    date:new Date(Date.UTC(2026,10,8-i,12)).toISOString(),
+  }));
+  games.push({...games[0],stats:{assists:2}});
+  const audit=evaluate(games).recentAppearanceAudit;
+  assert.equal(audit.last5.missingOrConflicting,1);
+  assert.equal(audit.last5.hitRate,null);
+});
