@@ -956,7 +956,7 @@ export default function Dashboard(){
   const amCount=filtered.filter(x=>x.period==='AM').length;
   const pmCount=filtered.filter(x=>x.period==='PM').length;
   const topGap=[...filtered].sort((a,b)=>Math.abs(b.probabilityGap)-Math.abs(a.probabilityGap)).slice(0,10);
-  const predictions=[...board.predictions.contracts].sort((a,b)=>Math.abs(b.probabilityDifference)-Math.abs(a.probabilityDifference)).slice(0,12);
+  const predictions=[...board.predictions.contracts].sort((a,b)=>(b.volume??0)-(a.volume??0)||a.id.localeCompare(b.id)).slice(0,12);
   const proSignals=useMemo(()=>filtered
     .map(row=>({row,signal:buildTradeSignal(row)}))
     .sort((a,b)=>b.signal.score-a.signal.score||b.signal.expectedValue-a.signal.expectedValue),[filtered]);
@@ -1595,7 +1595,7 @@ export default function Dashboard(){
 
     <section className="v21Panel">
       <div className="v21PanelHead">
-        <div><div className="eyebrow">PREDICTION MARKETS</div><h3>Liquid contracts fused into matching sportsbook rows</h3></div>
+        <div><div className="eyebrow">PREDICTION MARKETS</div><h3>Observed prediction-market contracts</h3></div>
         <span className="miniBadge">{board.predictions.mode==='live'?(board.predictions.source||'live'):'provider not connected'}</span>
       </div>
       {predictions.length?<div className="predictionGrid">
@@ -1603,13 +1603,13 @@ export default function Dashboard(){
           <small>{x.category}</small>
           <b>{x.title}</b>
           <div><span>Market</span><strong>{pct(x.yesProbability)}</strong></div>
-          <div><span>Model</span><strong>{pct(x.modelProbability)}</strong></div>
-          <div><span>Difference</span><strong className={x.probabilityDifference>=0?'lime':'negative'}>{x.probabilityDifference>=0?'+':''}{pct(x.probabilityDifference)}</strong></div>
+          <div><span>Independent forecast</span><strong>Unavailable</strong></div>
+          <div><span>Verified model edge</span><strong>Unavailable</strong></div>
           {x.volume!==undefined&&<small>Volume {Math.round(x.volume).toLocaleString()}</small>}
         </div>)}
       </div>:<div className="connectState">
         <b>Prediction-market adapter is ready.</b>
-        <p>Configure PREDICTION_PROVIDER_PRIMARY_URL and its key in the production environment to populate this section. Matched contracts above the configured volume threshold are eligible for model-vs-market edge.</p>
+        <p>Configure PREDICTION_PROVIDER_PRIMARY_URL and its key in the production environment to populate this section. Market observations alone do not establish an independent forecast or verified edge.</p>
       </div>}
     </section>
 
@@ -1956,7 +1956,7 @@ export default function Dashboard(){
         <div><small>DATA CONTRACT</small><strong>{dataQuality?.audit?.grade||'—'}</strong><span>{dataQuality?.audit?`${dataQuality.audit.validRows}/${dataQuality.audit.rowCount} valid • ${dataQuality.audit.invalidRows} invalid`:'audit loading'}</span></div>
         <div><small>AUTOMATION HEALTH</small><strong>{automationHealth?(automationHealth.healthy?'HEALTHY':automationHealth.failedCount?'FAILED':automationHealth.staleCount?'STALE':'PENDING'):'—'}</strong><span>{automationHealth?`${automationHealth.healthyCount} healthy • ${automationHealth.pendingCount} pending`:'health loading'}</span></div>
         <div><small>LATEST CERTIFICATE</small><strong>{releaseCertification?.latest?.releaseVersion||'—'}</strong><span>{releaseCertification?.latest?dateLabel(releaseCertification.latest.createdAt):'created after a certified deployment'}</span></div>
-        <div><small>CERTIFICATION RECORDS</small><strong>{dbStats.counts?.production_certifications||0}</strong><span>{dbStats.counts?.automation_runs||0} automation runs recorded</span></div>
+        <div><small>CERTIFICATION RECORDS</small><strong>{dbStats.ok?(dbStats.counts?.production_certifications??'—'):'—'}</strong><span>{dbStats.ok?(dbStats.counts?.automation_runs??'—'):'—'} automation runs recorded</span></div>
       </div>
       <div className="historyGrid">
         <div className="historyBox">
@@ -2012,17 +2012,18 @@ export default function Dashboard(){
       </div>
     </details>
 
+    <p className="muted">Application database counts (PostgreSQL). These do not measure the isolated D1 sports warehouse. Unavailable counts are not zero.</p>
     <section className="v21FooterGrid">
-      <div><small>ATHLETES</small><b>{dbStats.counts?.athletes||0}</b></div>
-      <div><small>PLAYER GAME STATS</small><b>{dbStats.counts?.player_game_stats||0}</b></div>
-      <div><small>MARKET SNAPSHOTS</small><b>{dbStats.counts?.market_snapshots||0}</b></div>
-      <div><small>CONSENSUS SNAPSHOTS</small><b>{dbStats.counts?.market_consensus_snapshots||0}</b></div>
-      <div><small>MODEL RUNS</small><b>{dbStats.counts?.model_runs||0}</b></div>
-      <div><small>SETTLED RESULTS</small><b>{dbStats.counts?.bet_results||0}</b></div>
-      <div><small>AUTOMATION RUNS</small><b>{dbStats.counts?.automation_runs||0}</b></div>
-      <div><small>RELEASE CERTS</small><b>{dbStats.counts?.production_certifications||0}</b></div>
-      <div><small>GOVERNANCE RUNS</small><b>{dbStats.counts?.model_governance_runs||0}</b></div>
-      <div><small>GOVERNANCE SNAPSHOTS</small><b>{dbStats.counts?.model_governance_snapshots||0}</b></div>
+      <div><small>ATHLETES</small><b>{dbStats.ok?(dbStats.counts?.athletes??'—'):'—'}</b></div>
+      <div><small>PLAYER GAME STATS</small><b>{dbStats.ok?(dbStats.counts?.player_game_stats??'—'):'—'}</b></div>
+      <div><small>MARKET SNAPSHOTS</small><b>{dbStats.ok?(dbStats.counts?.market_snapshots??'—'):'—'}</b></div>
+      <div><small>CONSENSUS SNAPSHOTS</small><b>{dbStats.ok?(dbStats.counts?.market_consensus_snapshots??'—'):'—'}</b></div>
+      <div><small>MODEL RUNS</small><b>{dbStats.ok?(dbStats.counts?.model_runs??'—'):'—'}</b></div>
+      <div><small>SETTLED RESULTS</small><b>{dbStats.ok?(dbStats.counts?.bet_results??'—'):'—'}</b></div>
+      <div><small>AUTOMATION RUNS</small><b>{dbStats.ok?(dbStats.counts?.automation_runs??'—'):'—'}</b></div>
+      <div><small>RELEASE CERTS</small><b>{dbStats.ok?(dbStats.counts?.production_certifications??'—'):'—'}</b></div>
+      <div><small>GOVERNANCE RUNS</small><b>{dbStats.ok?(dbStats.counts?.model_governance_runs??'—'):'—'}</b></div>
+      <div><small>GOVERNANCE SNAPSHOTS</small><b>{dbStats.ok?(dbStats.counts?.model_governance_snapshots??'—'):'—'}</b></div>
     </section>
     {selectedMarket&&snapshotCurrent&&board.rows.some(row=>row.id===selectedMarket.id)&&<MarketDrilldown marketId={selectedMarket.id} marketKey={selectedMarket.market} selection={selectedMarket.selection} onClose={()=>setSelectedMarket(null)}/>}
   </main>;
