@@ -80,6 +80,36 @@ function weekUncertainty(rows,eventCount){
  const q=p=>{const i=(draws.length-1)*p,lo=Math.floor(i),hi=Math.ceil(i);return draws[lo]+(draws[hi]-draws[lo])*(i-lo)};
  return {...result,status:'DESCRIPTIVE_INTERVAL_ONLY',replicates:REPLICATES,interval:{lower:q(.025),upper:q(.975)}};
 }
+// Cohorts use the UTC scheduled event date, not the result arrival date.
+ // Reports are as-of snapshots: late settlement can revise earlier cohorts.
+function dailyCohorts(rows){
+ const byDay=new Map();
+ for(const r of [...rows].sort((a,b)=>a.predictionId.localeCompare(b.predictionId))){
+  const day=new Date(time(r.scheduledStart)).toISOString().slice(0,10);
+  const group=byDay.get(day)||[];
+  group.push(r);byDay.set(day,group);
+ }
+ return [...byDay.entries()].sort(([a],[b])=>a.localeCompare(b)).map(([day,group])=>{
+  const settled=group.filter(r=>r.result==='WIN'||r.result==='LOSS');
+  const paired=settled.filter(r=>r.benchmarkProbability!==null);
+  const pending=group.filter(r=>r.result==='PENDING').length;
+  const voided=group.filter(r=>r.result==='VOID').length;
+  const modelAll=metrics(settled,'modelProbability');
+  const modelPaired=metrics(paired,'modelProbability');
+  const benchmark=metrics(paired,'benchmarkProbability');
+  return {day,locked:group.length,settled:settled.length,pending,voided,
+   wins:settled.filter(r=>r.result==='WIN').length,losses:settled.filter(r=>r.result==='LOSS').length,
+   events:new Set(group.map(r=>r.eventId)).size,paired:paired.length,
+   pairedEvents:new Set(paired.map(r=>r.eventId)).size,
+   settlementCoverage:ratio(settled.length+voided,group.length),
+   benchmarkCoverage:ratio(paired.length,settled.length),
+   modelAll,modelPaired,benchmark,
+   pairedBrierImprovement:modelPaired&&benchmark?benchmark.brier-modelPaired.brier:null,
+   pairedLogLossImprovement:modelPaired&&benchmark?benchmark.logLoss-modelPaired.logLoss:null,
+   status:pending?'PENDING_RESULTS':'DECLARED_COHORT_SETTLED',
+   flatUnitNetRoi:null,roiStatus:'ACCEPTED_PAPER_PRICE_AND_COST_LEDGER_REQUIRED'};
+ });
+}
 export function scoreForwardResearch({scope,asOf,expectedLocks,rows}){
  if(!scope||!keys.every(k=>nonblank(scope[k]))||!Array.isArray(rows)||!Number.isSafeInteger(expectedLocks)||expectedLocks<0||expectedLocks>20000||rows.length!==expectedLocks)throw Error('INCOMPLETE_OR_INVALID_COHORT');
  const end=time(asOf),ids=new Set(),selections=new Set(),eventStarts=new Map(),scored=[],paired=[];
@@ -121,6 +151,9 @@ export function scoreForwardResearch({scope,asOf,expectedLocks,rows}){
   brierSkill:modelPaired&&benchmark&&benchmark.brier>0?1-modelPaired.brier/benchmark.brier:null,
   pairedBrierUncertainty:weekUncertainty(paired,pairedEventCount),
   eventBalancedComparison:eventBalanced(paired),
+  daily:{cohortDateBasis:'SCHEDULED_EVENT_DATE_UTC',asOf,days:dailyCohorts(rows),
+   immutableDailyHistoryCertified:false,completeInventoryIndependentlyVerified:false,
+   paperRoiCertified:false},
   // Same-event selections may be correlated. Counts do not establish independence.
   sampleStatus:paired.length>=200&&pairedEventCount>=100?'DESCRIPTIVE_REVIEW_ONLY':'INSUFFICIENT_PAIRED_SAMPLE',
   provenanceCertified:false,profitabilityCertified:false,modelAuthorized:false

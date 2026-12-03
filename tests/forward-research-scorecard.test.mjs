@@ -101,3 +101,30 @@ test('event-balanced comparison excludes missing benchmarks and unsettled outcom
  const e=score([]).eventBalancedComparison;
  assert.equal(e.model,null);assert.equal(e.benchmark,null);assert.equal(e.brierSkill,null);
 });
+
+test('daily cohorts preserve scheduled dates, late outcomes, and missing benchmark coverage',()=>{
+ const rows=[dateRow(1,0),dateRow(2,0,{result:'LOSS',modelProbability:.2,benchmarkProbability:null,benchmarkDigest:null,benchmarkObservedAt:null}),
+  dateRow(3,1,{result:'PENDING',resultObservedAt:null,resultDigest:null}),dateRow(4,1,{result:'VOID'})];
+ const r=score(rows),days=r.daily.days;
+ assert.equal(r.daily.cohortDateBasis,'SCHEDULED_EVENT_DATE_UTC');
+ assert.equal(days.length,2);
+ assert.equal(days[0].day,'2026-01-05');
+ assert.equal(days[0].wins,1);assert.equal(days[0].losses,1);
+ assert.equal(days[0].benchmarkCoverage,.5);
+ assert.ok(Math.abs(days[0].modelAll.brier-.065)<1e-12);
+ assert.equal(days[1].pending,1);assert.equal(days[1].voided,1);
+ assert.equal(days[1].modelAll,null);assert.equal(days[1].flatUnitNetRoi,null);
+ assert.equal(days[1].status,'PENDING_RESULTS');
+ assert.equal(r.daily.immutableDailyHistoryCertified,false);
+ assert.deepEqual(r.daily,score([...rows].reverse()).daily);
+});
+test('daily late result updates the original scheduled cohort, not receipt date',()=>{
+ const pending=dateRow(1,0,{result:'PENDING',resultObservedAt:null,resultDigest:null});
+ const settled={...pending,result:'WIN',resultDigest:digest,resultObservedAt:'2026-01-07T12:00:00Z'};
+ const before=score([pending]).daily.days[0],after=score([settled]).daily.days[0];
+ assert.equal(before.day,after.day);
+ assert.equal(before.settled,0);assert.equal(after.settled,1);
+ assert.equal(after.status,'DECLARED_COHORT_SETTLED');
+ assert.equal(after.flatUnitNetRoi,null);
+ assert.deepEqual(score([]).daily.days,[]);
+});
