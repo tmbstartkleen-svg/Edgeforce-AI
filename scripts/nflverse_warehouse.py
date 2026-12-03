@@ -231,6 +231,20 @@ class D1:
             self.reads+=a;self.writes+=b
         return results
 
+def select_history_batch(changed,today):
+    """Reserve ten slots per lane, then lend unused slots without raising the cap."""
+    recent=(today-dt.timedelta(days=14)).isoformat()
+    key=lambda g:(g["game_date"],g["game_id"])
+    current=sorted((g for g in changed if g["game_date"]>=recent),key=key,reverse=True)
+    old=sorted((g for g in changed if g["game_date"]<recent),key=key,reverse=True)
+    selected=current[:10]+old[:10]
+    spare=20-len(selected)
+    if spare:
+        selected+=(current[10:]+old[10:])[:spare]
+    return selected,{"recent_queued":len(current),"historical_queued":len(old),
+        "recent_selected":sum(g["game_date"]>=recent for g in selected),
+        "historical_selected":sum(g["game_date"]<recent for g in selected)}
+
 def main():
     mode=os.environ.get("NFLVERSE_MODE","preview")
     if mode not in ("preview","collect"):
@@ -260,12 +274,9 @@ def main():
             existing=db.sql([("SELECT game_id,snapshot_hash,verification FROM nflverse_games WHERE game_date>=?",[cutoff.isoformat()])])[0]["results"]
             verified={r["game_id"]:r["snapshot_hash"] for r in existing if r["verification"]=="VERIFIED"}
             changed=[g for gid,g in games.items() if gid in all_players and verified.get(gid)!=snapshot_hash(g,all_players[gid])]
-            recent=today-dt.timedelta(days=14)
-            # Prioritize corrections and recent finals, with a bounded historical lane.
-            current=sorted((g for g in changed if g["game_date"]>=recent.isoformat()),key=lambda g:(g["game_date"],g["game_id"]),reverse=True)
-            old=sorted((g for g in changed if g["game_date"]<recent.isoformat()),key=lambda g:(g["game_date"],g["game_id"]),reverse=True)
-            selected=current[:10]+old[:10]
-            report["queued_games"]=len(changed);report["selected_games"]=len(selected)
+            selected,lanes=select_history_batch(changed,today)
+            report.update(queued_games=len(changed),selected_games=len(selected),lanes=lanes)
+            report["verified_before_games"]=len(verified)
             for g in selected:
                 p=all_players[g["game_id"]];at=utcnow();h=snapshot_hash(g,p)
                 if db.writes+len(p)*10+100>20000 or db.reads>=180000:
@@ -278,6 +289,8 @@ def main():
                 if final["meta"].get("changes")!=1 or not ok:
                     raise ValueError("EXACT_READBACK_FAILED")
                 report["verified_games"]+=1;report["verified_players"]+=len(p)
+            report["remaining_source_candidates"]=len(changed)-report["verified_games"]
+            report["selection_completed"]=report["verified_games"]==len(selected)
             report.update(d1_reads=db.reads,d1_writes=db.writes)
         report["result"]="PREVIEW" if mode=="preview" else "COLLECTED"
     except Exception as exc:
