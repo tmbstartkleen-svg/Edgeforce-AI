@@ -58,9 +58,10 @@ test('only reads official public endpoints and confirms positive size on both si
   calls.push(url);
   if(url.hostname==='site.api.espn.com')return Response.json(data.espn);
   if(url.pathname.endsWith('/events'))return Response.json(url.hostname==='gateway.polymarket.us'?data.polymarketUS:data.kalshi);
-  if(url.hostname==='api.elections.kalshi.com')return Response.json({orderbook_fp:{
-   yes_dollars:[['0.40','5.25'],['0.50','0']],no_dollars:[['0.55','2']]
-  }});
+  if(url.hostname==='api.elections.kalshi.com')return Response.json({
+   orderbook_fp:{yes_dollars:[['0.40','5.25'],['0.50','0']]},
+   orderbook:{no:[[55,2],'52']}
+  });
   return Response.json({marketData:{marketSlug,state:'MARKET_STATE_OPEN',transactTime:start,
    bids:[{px:{currency:'USD',value:'0.45'},qty:'3'}],
    offers:[{px:{currency:'USD',value:'0.48'},qty:'5'},{px:{currency:'CAD',value:'0.48'},qty:'5'}]
@@ -70,6 +71,7 @@ test('only reads official public endpoints and confirms positive size on both si
  assert.equal(calls.length,6);
  assert.equal(result.gamesWithTwoSidedDepth,1);
  assert.equal(result.games[0].bookAudit.kalshi.WAS.yesDepthLevels,1);
+ assert.equal(result.games[0].bookAudit.kalshi.WAS.noDepthLevels,1);
  assert.equal(result.games[0].bookAudit.polymarketUS.offers,1);
  assert.equal(result.ordersPlaced,0);
  assert.equal(result.paidOddsApiCreditsSpent,0);
