@@ -22,6 +22,29 @@ function metrics(rows,key){
  }
  return {brier:brier/rows.length,logLoss:logLoss/rows.length,meanProbability:mean/rows.length,observedRate:wins/rows.length};
 }
+// Secondary estimand: give each paired event one vote regardless of market count.
+function eventBalanced(rows){
+ const byEvent=new Map();
+ for(const r of [...rows].sort((a,b)=>a.predictionId.localeCompare(b.predictionId))){
+  const group=byEvent.get(r.eventId)||[];
+  group.push(r);byEvent.set(r.eventId,group);
+ }
+ const groups=[...byEvent.values()];
+ const n=groups.length;
+ const average=key=>{
+  if(!n)return null;
+  const summaries=groups.map(g=>metrics(g,key));
+  return Object.fromEntries(Object.keys(summaries[0]).map(k=>[k,summaries.reduce((sum,m)=>sum+m[k],0)/n]));
+ };
+ const model=average('modelProbability'),benchmark=average('benchmarkProbability');
+ const maxEventShare=rows.length?Math.max(...groups.map(g=>g.length))/rows.length:null;
+ return {weighting:'EQUAL_EVENT_WEIGHT',events:n,pairedSelections:rows.length,maxEventShare,
+  model,benchmark,brierImprovement:n?benchmark.brier-model.brier:null,
+  logLossImprovement:n?benchmark.logLoss-model.logLoss:null,
+  brierSkill:n&&benchmark.brier>0?1-model.brier/benchmark.brier:null,
+  status:n>=100&&rows.length>=200?'DESCRIPTIVE_REVIEW_ONLY':'INSUFFICIENT_PAIRED_SAMPLE',
+  interval:null,independenceCertified:false};
+}
 // Prespecified descriptive paired bootstrap. Resample whole observed UTC
 // calendar weeks, never individual selections. Cross-week dependence, selection
 // bias and missing observations are not removed by this calculation.
@@ -97,6 +120,7 @@ export function scoreForwardResearch({scope,asOf,expectedLocks,rows}){
   pairedLogLossImprovement:modelPaired&&benchmark?benchmark.logLoss-modelPaired.logLoss:null,
   brierSkill:modelPaired&&benchmark&&benchmark.brier>0?1-modelPaired.brier/benchmark.brier:null,
   pairedBrierUncertainty:weekUncertainty(paired,pairedEventCount),
+  eventBalancedComparison:eventBalanced(paired),
   // Same-event selections may be correlated. Counts do not establish independence.
   sampleStatus:paired.length>=200&&pairedEventCount>=100?'DESCRIPTIVE_REVIEW_ONLY':'INSUFFICIENT_PAIRED_SAMPLE',
   provenanceCertified:false,profitabilityCertified:false,modelAuthorized:false
