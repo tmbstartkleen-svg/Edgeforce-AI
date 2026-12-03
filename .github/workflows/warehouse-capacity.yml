@@ -79,6 +79,11 @@ jobs:
           print("Allocated pilot bytes:",r.get("pilot_bytes","N/A"))
           for name,lane in r.get("lanes",{}).items():
               print(name,lane["row_unit"],lane["physical_status"],"payload bytes at least:",lane["json_payload_bytes_at_least"],"active verified games:",lane["active_verified_games"])
+          print("### Sport-level payload evidence (not allocated storage)")
+          for sport, entry in r.get("sports",{}).items():
+              print(sport, entry["measurement_status"], "observed bytes at least:", entry["json_payload_bytes_at_least"])
+              for days, window in (entry["source_windows"] or {}).items():
+                  print("  ", days, "days; available source payload bytes:", window["source_json_payload_bytes"], "games by lane:", window["source_games_by_lane"])
           for s in r.get("scenarios",[]):
               print(s["days"],"days; hypothetical",s["hypothetical_payload_multiplier"],"x payload overhead:",s["pilot_bytes_scenario"],"bytes;",s["planning_status"])
           print("Source scenarios include no credit for existing records; not allocation forecasts or upper bounds.")
