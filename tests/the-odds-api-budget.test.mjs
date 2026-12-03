@@ -36,8 +36,40 @@ function runtime(fetcher,overrides={}){
   throw new Error('Unexpected dependency '+name);
  },process:{env},URL,Date:Clock,AbortController,TextDecoder,setTimeout,clearTimeout,
  fetch:async(url,init)=>{const call={url:new URL(url),init};calls.push(call);return fetcher(call,calls.length,clock);}});
- return {fetch:exports.fetchTheOddsApiBoard,env,calls,clock};
+ return {fetch:exports.fetchTheOddsApiBoard,probe:exports.probeTheOddsApiNba,env,calls,clock};
 }
+
+test('isolated NBA probe buys one scoped request above the reserve while production board remains preflight only',async()=>{
+ const r=runtime((_,index)=>index===1?response(catalog,26):index===3?response(catalog,28):
+  response([{...event(),home_team:'Home Team',away_team:'Away Team'}],25,200,{'x-requests-last':'1'}),{
+  DEPLOYMENT_ENV:'production',THE_ODDS_API_PREFLIGHT_ONLY:'true',THE_ODDS_API_BASE_URL:'https://ignored.example/v4'
+ });
+ const result=await r.probe(config.apiKey);
+ assert.equal(result.ok,true);
+ assert.equal(result.attempts[0].cost,1);
+ assert.equal(r.calls.length,2);
+ assert.equal(r.calls[1].url.hostname,'api.the-odds-api.com');
+ assert.equal(r.calls[1].url.pathname,'/v4/sports/basketball_nba/odds');
+ assert.equal(r.calls[1].url.searchParams.get('bookmakers'),'draftkings,fanduel');
+ assert.equal(r.calls[1].url.searchParams.get('markets'),'h2h');
+ assert.equal(r.calls[1].url.searchParams.has('apiKey'),false);
+ assert.equal((await r.fetch(config)).diagnostics.failureKind,'CREDIT_PAUSED');
+ assert.equal(r.calls.length,3);
+});
+
+test('isolated NBA probe respects its reserve and never retries an empty or failed paid request',async()=>{
+ for(const [remaining,last,body,status,expectedCalls] of [
+  [25,'1',[event()],200,1],[undefined,'1',[event()],200,1],
+  [26,'1',[],200,2],[26,'1',{},422,2],[26,'2',[event()],200,2],[26,'',[event()],200,2]
+ ]){
+  const r=runtime((_,index)=>index===1?response(catalog,remaining):response(body,25,status,{'x-requests-last':last}));
+  assert.equal((await r.probe(config.apiKey)).ok,false);
+  assert.equal(r.calls.length,expectedCalls);
+ }
+ const inactive=runtime(()=>response([{key:'basketball_nba',active:false}],500));
+ assert.equal((await inactive.probe(config.apiKey)).diagnostics.failureKind,'NO_MARKETS');
+ assert.equal(inactive.calls.length,1);
+});
 
 test('request cost counts unique markets and bookmaker groups with precedence over regions',()=>{
  assert.equal(estimateOddsRequestCost({markets:'h2h,spreads,totals',regions:'us,uk'}),6);

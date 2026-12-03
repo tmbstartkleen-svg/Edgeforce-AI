@@ -1,0 +1,45 @@
+name: NBA Odds One-Credit Probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      use_one_credit:
+        description: Allow one request from the existing Odds API credit allowance
+        type: boolean
+        required: true
+        default: false
+  push:
+    branches: [main]
+    paths: [.github/workflows/nba-odds-credit-probe.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: edgeforce-nba-odds-credit-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    if: >-
+      github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+      (inputs.use_one_credit || (github.event_name == 'push' &&
+      contains(github.event.head_commit.message, '[nba-odds-probe]')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - name: Verify the provider credit gates
+        run: node --test tests/the-odds-api-budget.test.mjs
+      - name: Compile the isolated probe
+        run: ./node_modules/.bin/tsc --strict --skipLibCheck --target es2022 --module commonjs --outDir "$RUNNER_TEMP/nba-odds-probe" scripts/probe-the-odds-api-nba.ts
+      - name: Check DraftKings and FanDuel moneylines
+        env:
+          THE_ODDS_API_KEY: ${{ secrets.THE_ODDS_API_KEY }}
+        run: |
+          set -o pipefail
+          node "$RUNNER_TEMP/nba-odds-probe/scripts/probe-the-odds-api-nba.js" | tee -a "$GITHUB_STEP_SUMMARY"
