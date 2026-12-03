@@ -134,5 +134,37 @@ class CapacityTests(unittest.TestCase):
             self.assertEqual(lanes["soccer_matches"]["active_verified_games"],1)
             self.assertEqual(db.writes,0)
         finally:db.close()
+    def test_sport_summary_distinguishes_missing_and_empty_payloads(self):
+        db=LocalDB()
+        try:
+            lanes=c.measure(db,db.tables())
+            report=c.sport_summary(lanes)
+            self.assertEqual(report["nfl"]["measurement_status"],"MEASURED")
+            self.assertEqual(report["nfl"]["json_payload_bytes"],0)
+            self.assertEqual(report["nba"]["measurement_status"],"NOT_IN_AUDIT_SCOPE")
+            self.assertIsNone(report["nba"]["json_payload_bytes_at_least"])
+            missing=c.sport_summary(c.measure(db,db.tables()-{"nflverse_player_timeline"}))
+            self.assertEqual(missing["nfl"]["measurement_status"],"PARTIAL_OR_MISSING")
+            self.assertIsNone(missing["nfl"]["json_payload_bytes"])
+            self.assertEqual(missing["nfl"]["json_payload_bytes_at_least"],0)
+            self.assertFalse(missing["nfl"]["allocated_bytes_known"])
+        finally:db.close()
+
+    def test_sport_summary_preserves_source_lanes_and_window_scope(self):
+        db=LocalDB()
+        try:
+            lanes=c.measure(db,db.tables())
+            targets=c.empty_targets()
+            for days in c.WINDOWS:
+                targets[days]["nfl_full"].update(source_games=2,source_player_rows=12,source_json_payload_bytes=20)
+                targets[days]["nfl_clock"].update(source_games=1,source_player_rows=5,source_json_payload_bytes=10)
+            summary=c.sport_summary(lanes,targets)
+            self.assertEqual(summary["nfl"]["source_windows"][365],{
+                "source_json_payload_bytes":30,"source_player_rows":17,
+                "source_games_by_lane":{"nfl_full":2,"nfl_clock":1}})
+            self.assertIsNone(summary["tennis"]["source_windows"])
+            self.assertIsNone(c.sport_summary(lanes)["nfl"]["source_windows"])
+        finally:db.close()
+
 if __name__=="__main__":unittest.main()
 
