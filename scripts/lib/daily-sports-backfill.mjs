@@ -41,3 +41,21 @@ export function planHistory({today,retentionDays,rows,asOf,maxDays=2}){
  const days=[...retry,...newDays.slice(0,maxDays-retry.length)];
  return {window,days,checkedOk:ok,unattempted:newDays.length,retryEligible:retryDays.length,attemptedWithoutOk:receipts.size-ok};
 }
+
+/** Every approved league/day must have exactly one successful recent receipt.
+ * Unapproved feeds never qualify for historical collection and cannot veto it.
+ */
+export function approvedRecentCoverage(feeds, days, receipts, approved){
+ if(!Array.isArray(feeds)||!Array.isArray(days)||!Array.isArray(receipts)||!(approved instanceof Set)||!days.length||days.some(d=>!validDay(d))||new Set(days).size!==days.length)return false;
+ const eligible=feeds.filter(f=>approved.has(f.scoreSource)).map(f=>f.id);
+ if(!eligible.length||new Set(eligible).size!==eligible.length)return false;
+ const expected=new Set(eligible.flatMap(league=>days.map(day=>league+'|'+day)));
+ const eligibleSet=new Set(eligible),seen=new Set();
+ for(const receipt of receipts){
+  if(!eligibleSet.has(receipt.league))continue;
+  const key=receipt.league+'|'+receipt.day;
+  if(!expected.has(key)||seen.has(key)||receipt.status!=='OK')return false;
+  seen.add(key);
+ }
+ return seen.size===expected.size;
+}
