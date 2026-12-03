@@ -56,7 +56,7 @@ jobs:
       - name: Verify V196 D1 verified edge evidence join
         run: |
           npm run test:d1-verified-edge-review
-          node --test tests/live-dip-paper-screen.test.mjs
+          node --test tests/live-dip-paper-screen.test.mjs tests/nba-paper-game-state-capture.test.mjs tests/daily-sports-warehouse.test.mjs
       - name: Verify prediction persistence against PostgreSQL
         run: node --test tests/prediction-persistence.postgres.mjs
         env:

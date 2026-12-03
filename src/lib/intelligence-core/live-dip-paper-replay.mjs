@@ -8,6 +8,19 @@ const validTime=value=>Number.isSafeInteger(value)&&value>=0;
 const venueKey=quote=>quote.venue.trim().toLowerCase();
 const offerKey=offer=>JSON.stringify([offer.venue,offer.venueType,offer.upstreamId,offer.observedAt]);
 
+function gameStateIndex(rows){
+ if(!Array.isArray(rows))throw new TypeError('INVALID_PAPER_GAME_STATES');
+ const index=new Map();
+ for(const row of rows){
+  if(typeof row?.stateEvidenceId!=='string'||!row.stateEvidenceId.trim()||
+   typeof row.eventId!=='string'||!validTime(row.receivedAt)||index.has(row.stateEvidenceId)){
+   throw new TypeError('INVALID_PAPER_GAME_STATE');
+  }
+  index.set(row.stateEvidenceId,row);
+ }
+ return index;
+}
+
 function confirmQuote(quotes,start,offer,detectedAt,{delayMs,windowMs,size,quoteAgeMs}){
  const eligibleAt=detectedAt+delayMs;
  const deadline=detectedAt+windowMs;
@@ -44,6 +57,8 @@ export function replayLivePaperDips(tape,{
  const scanOptions={quoteAgeMs,lookbackMs,stateAgeMs,minDrop,minRoi};
  screenLivePaperDips([],[],{...scanOptions,now:0});
 
+ const gameStates=tape.gameStates===undefined?null:gameStateIndex(tape.gameStates);
+ let unlinkedForecasts=0;
  const contracts=new Map();
  const games=new Set();
  const venueGames=new Map();
@@ -63,6 +78,14 @@ export function replayLivePaperDips(tape,{
     if(!venueGames.has(venue))venueGames.set(venue,new Set());
     venueGames.get(venue).add(gameKey);
     games.add(gameKey);
+   }else if(gameStates){
+    const state=gameStates.get(row.stateEvidenceId);
+    const lastPlayAt=state?.lastPlay?.lastPlayAt;
+    if(state?.phase!=='LIVE'||state.eventId!==row.eventId||state.receivedAt>row.asOf||
+     !validTime(lastPlayAt)||lastPlayAt>state.receivedAt||lastPlayAt!==row.stateObservedAt){
+     unlinkedForecasts++;
+     continue;
+    }
    }
    if(!contracts.has(key))contracts.set(key,{quotes:[],forecasts:[]});
    contracts.get(key)[type].push(row);
@@ -115,6 +138,7 @@ export function replayLivePaperDips(tape,{
    venue,gamesWithQuotes:observedGames.size
   })),
   quoteObservations:tape.quotes.length,forecastObservations:tape.forecasts.length,
+  ...(gameStates?{gameStateObservations:gameStates.size,unlinkedForecasts}:{}),
   assumedEntry:{delayMs,windowMs,size},repeatedSignals,signals
  };
 }
