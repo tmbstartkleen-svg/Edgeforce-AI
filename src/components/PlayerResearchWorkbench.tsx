@@ -18,13 +18,13 @@ type ArchiveReview={
 };
 
 function RecentEvidence({audit,withhold}:{audit?:RecentAppearanceAudit;withhold:boolean}){
- if(!audit)return <p role="status">Chronological evidence unavailable.</p>;
+ if(!audit?.appearanceContext?.workload)return <p role="status">Chronological evidence unavailable.</p>;
  return <div>
   <h3>Recent known appearances</h3>
   <p>Missing observations are not replaced by older games. Complete team schedule and current health are not certified.</p>
-  {withhold&&<p role="status">Some supplied or archived rows were excluded. Window rates and workload summaries are withheld.</p>}
+  {withhold&&<p role="status">The input audit is incomplete. Window rates and workload summaries are withheld.</p>}
   <div style={{overflowX:'auto'}}><table style={{width:'100%',textAlign:'left'}}><thead><tr><th>Window</th><th>Observed hits</th><th>Usable / known</th><th>Observed rate</th></tr></thead><tbody>
-   {([['Last 5',audit.last5],['Last 10',audit.last10]] as const).map(([label,w])=><tr key={label}><td>{label}</td><td>{w.hits}</td><td>{w.usableAppearances}/{w.knownAppearances} (of {w.requested})</td><td>{withhold||!w.complete||w.hitRate===null?'Unavailable':(100*w.hitRate).toFixed(1)+'%'}</td></tr>)}
+   {([['Last 5',audit.last5],['Last 10',audit.last10]] as const).map(([label,w])=><tr key={label}><td>{label}</td><td>{withhold?'Unavailable':w.hits}</td><td>{w.usableAppearances}/{w.knownAppearances} (of {w.requested})</td><td>{withhold||!w.complete||w.hitRate===null?'Unavailable':(100*w.hitRate).toFixed(1)+'%'}</td></tr>)}
   </tbody></table></div>
   <h3>Recorded playing minutes</h3>
   <div style={{overflowX:'auto'}}><table style={{width:'100%',textAlign:'left'}}><thead><tr><th>Window</th><th>Minute records</th><th>Average minutes</th><th>Total minutes</th></tr></thead><tbody>
