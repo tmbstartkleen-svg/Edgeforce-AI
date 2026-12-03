@@ -1037,6 +1037,8 @@ export default function Dashboard(){
       <a href="#parlays">Parlays</a>
       <a href="#predictions">Prediction Markets</a>
       <a href="#signals">Pro Signals</a>
+      <a href="/player-stats">Player Stats</a>
+      <a href="https://edgeforce-d1-pilot.tmbstartkleen.workers.dev/player-intelligence" target="_blank" rel="noopener noreferrer">Stored Player History</a>
       <a href="#research">Research + Risk</a>
       <a href="#operator">Operator Console</a>
     </nav>
