@@ -8,7 +8,7 @@ from collections import Counter, defaultdict
 from decimal import Decimal
 from nba_exposure_source_audit import minutes_seconds
 
-VERSION="nba-substitution-direction-probe-v4"
+VERSION="nba-substitution-direction-probe-v5"
 DIRECTIONS=("ATHLETE_1_IN","ATHLETE_2_IN")
 MAX_ROWS=30000
 MAX_EVENTS=1000000
@@ -83,7 +83,8 @@ def reconcile_exchanges(before, changes, *, study_closed_loops=False):
 
 
 def run_hypothesis(
-    players, starters, events, periods, direction, *, exchange_failures=None, closed_loop_trial=None
+    players, starters, events, periods, direction, *, exchange_failures=None, closed_loop_trial=None,
+    scoring_failures=None
 ):
     """Apply only defensible exchanges and check scorer and exposure evidence."""
     teams = set(players.values())
@@ -98,7 +99,9 @@ def run_hypothesis(
 
     totals = {p: ZERO for p in players}
     checked = boundary = swaps = scoring_mismatch = chain_batches = 0
+    first_scoring_failure = False
     for period in periods:
+        prior_swap_teams = set()
         previous = period_length(period)
         # Carry the end-of-period lineup into the next period.
         for clock, group in sorted(events.get(period, {}).items(), reverse=True):
@@ -136,20 +139,30 @@ def run_hypothesis(
                 if entrants & exits:
                     chain_batches += 1
 
-            for team, p in group["scoring"]:
+            for team, p in sorted(group["scoring"]):
                 if team not in teams or players.get(p) != team:
                     return None, "SCORING_IDENTITY_INVALID"
                 if team in after:
                     # Require membership at a boundary, without relying on
                     # the order of the score or on a transient lineup.
                     if p not in active[team] and p not in after[team]:
+                        if scoring_failures is not None and not first_scoring_failure:
+                            scoring_failures[(period, clock_window(period, clock),
+                                              "AFTER_PRIOR_TEAM_SWAP" if team in prior_swap_teams else "NO_PRIOR_TEAM_SWAP",
+                                              "SAME_CLOCK_BOUNDARY_CONFLICT")] += 1
                         return None, "SAME_CLOCK_SCORER_NOT_ON_EITHER_BOUNDARY"
                     boundary += 1
                 else:
                     checked += 1
                     if p not in active[team]:
                         scoring_mismatch += 1
+                        if scoring_failures is not None and not first_scoring_failure:
+                            scoring_failures[(period, clock_window(period, clock),
+                                              "AFTER_PRIOR_TEAM_SWAP" if team in prior_swap_teams else "NO_PRIOR_TEAM_SWAP",
+                                              "SCORER_NOT_ACTIVE")] += 1
+                        first_scoring_failure = True
             active.update(after)
+            prior_swap_teams.update(after)
 
         for lineup in active.values():
             for p in lineup:
@@ -255,6 +268,7 @@ def probe(rows,boxes,plays,*,identifier,day,clock_seconds):
     stats={scope:{direction:Counter() for direction in DIRECTIONS} for scope in ("first_quarter","full_game_carry")}
     reasons={scope:{direction:Counter() for direction in DIRECTIONS} for scope in stats}
     exchange_failures = {scope: {direction: Counter() for direction in DIRECTIONS} for scope in stats}
+    scoring_failures = {scope: {direction: Counter() for direction in DIRECTIONS} for scope in stats}
     eligibility=Counter();excluded=Counter();paired={scope:Counter() for scope in stats}
     loop_study_counts = Counter(dict.fromkeys((
         "attempted_games", "first_closed_loop_batch_legal_games", "legal_transition_games",
@@ -286,7 +300,8 @@ def probe(rows,boxes,plays,*,identifier,day,clock_seconds):
                 c=stats[scope][direction];c["attempted_games"]+=1
                 first_failure = Counter()
                 out,reason=run_hypothesis(
-                    players, starts, events[g], qs, direction, exchange_failures=first_failure
+                    players, starts, events[g], qs, direction, exchange_failures=first_failure,
+                    scoring_failures=scoring_failures[scope][direction]
                 )
                 if reason:
                     exchange_failures[scope][direction].update(first_failure)
@@ -338,7 +353,14 @@ def probe(rows,boxes,plays,*,identifier,day,clock_seconds):
                 detail_totals[reason] += games
             if any(detail_totals[reason] != rejections[reason] for reason in set(EXCHANGE_REJECTION.values())):
                 raise ValueError("EXCHANGE_FAILURE_ACCOUNTING")
+            if sum(scoring_failures[scope][direction].values()) > stats[scope][direction]["attempted_games"]:
+                raise ValueError("SCORING_FAILURE_ACCOUNTING")
             hypotheses[scope][direction] = {
+                "first_scoring_failures": [
+                    {"period": period, "clock_window": window, "prior_team_swap": prior,
+                     "cause": cause, "games": games}
+                    for (period, window, prior, cause), games in sorted(scoring_failures[scope][direction].items())
+                ],
                 "counts": dict(sorted(stats[scope][direction].items())),
                 "rejections": dict(sorted(rejections.items())),
                 "first_exchange_failures": [
@@ -366,6 +388,7 @@ def probe(rows,boxes,plays,*,identifier,day,clock_seconds):
         "same_clock_scorer_requires_boundary_membership": True,
         "max_exchanges_per_team_clock": MAX_TEAM_CLOCK_EXCHANGES,
         "period_boundary_carry_is_hypothesis": True,
+        "scoring_failure_audit_is_diagnostic_only": True,
         "direction_certified": False,
         "minutes_certified": False,
         "model_authorized": False,
