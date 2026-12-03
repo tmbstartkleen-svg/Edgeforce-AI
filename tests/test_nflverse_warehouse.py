@@ -70,6 +70,22 @@ class WarehouseTest(unittest.TestCase):
         self.assertRaisesRegex(ValueError,"CAPACITY_UNVERIFIED",db.capacity)
         db.request=lambda path:{"result":[{**row,"file_size":400000000}],"result_info":{"page":1,"count":1,"per_page":100,"total_count":1}}
         self.assertRaisesRegex(ValueError,"CAPACITY_GUARDRAIL",db.capacity)
+    def test_backlog_batch_fills_unused_slots_without_exceeding_cap(self):
+        def g(i,age):
+            return {"game_id":str(i),"game_date":(DAY-dt.timedelta(days=age)).isoformat()}
+        recent=[g(i,1) for i in range(3)]
+        history=[g(i,30+i) for i in range(3,33)]
+        batch,lanes=w.select_history_batch(recent+history,DAY)
+        self.assertEqual(len(batch),20)
+        self.assertEqual(lanes,{"recent_queued":3,"historical_queued":30,"recent_selected":3,"historical_selected":17})
+        self.assertEqual(len({x["game_id"] for x in batch}),20)
+        batch,lanes=w.select_history_batch([g(i,1) for i in range(30)]+[g(99,40)],DAY)
+        self.assertEqual(lanes["recent_selected"],19)
+        self.assertEqual(lanes["historical_selected"],1)
+        batch,lanes=w.select_history_batch([g(i,1) for i in range(30)]+[g(i,40) for i in range(30,60)],DAY)
+        self.assertEqual(lanes["recent_selected"],10)
+        self.assertEqual(lanes["historical_selected"],10)
+        self.assertEqual(w.select_history_batch([],DAY)[0],[])
     def test_source_validation(self):
         self.assertRaises(ValueError,w.csv_rows,b"bad,header\n1,2",{"player_id"})
         self.assertRaises(ValueError,w.asset_url,2200)
