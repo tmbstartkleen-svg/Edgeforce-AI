@@ -62,6 +62,23 @@ jobs:
         with:
           python-version: '3.12'
       - run: python scripts/nflverse_warehouse.py
+      - name: Publish NFL backlog evidence
+        if: always()
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          from pathlib import Path
+          p=Path("nflverse-warehouse-report.json")
+          if not p.exists():
+              print("NFL collection report unavailable")
+              raise SystemExit(1)
+          r=json.loads(p.read_text())
+          print("## NFL historical collection")
+          for key in ("result","verified_before_games","queued_games","selected_games","verified_games","verified_players","remaining_source_candidates","selection_completed"):
+              print(f"- {key}: {r.get(key, 'unavailable')}")
+          print("- Source attribution: nflverse; NFL schedule data maintained by Lee Sharpe/nfldata.")
+          print("- This receipt does not authorize model use or certify full history.")
+          PY
       - name: Bounded timeline catch-up after warehouse workflow release
         if: github.event_name == 'push'
         env:
