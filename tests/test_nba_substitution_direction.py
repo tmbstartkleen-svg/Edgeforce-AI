@@ -241,4 +241,33 @@ class DirectionTests(unittest.TestCase):
         a=probe(rows,boxes,plays[:-1])
         self.assertEqual(a["common_eligible_games"],0)
         self.assertEqual(a["excluded_game_reasons"]["PERIOD_END_EVIDENCE_INCOMPLETE"],1)
+    def test_quarter_opening_scorer_conflict_before_team_swap(self):
+        rows, boxes, plays = fixture()
+        plays.append({**plays[1], "id": 990, "period_number": 2,
+                      "clock_display_value": "11:45", "athlete_id_1": 100})
+        report = probe(rows, boxes, plays)
+        full = report["hypotheses"]["full_game_carry"]["ATHLETE_1_IN"]
+        self.assertEqual(full["first_scoring_failures"], [{
+            "period": 2, "clock_window": "OPENING_MINUTE",
+            "prior_team_swap": "NO_PRIOR_TEAM_SWAP",
+            "cause": "SCORER_NOT_ACTIVE", "games": 1,
+        }])
+        self.assertEqual(report["hypotheses"]["first_quarter"]["ATHLETE_1_IN"]["first_scoring_failures"], [])
+        self.assertEqual(report, probe(rows[::-1], boxes[::-1], plays[::-1]))
+        self.assertFalse(report["minutes_certified"])
+        self.assertFalse(report["model_authorized"])
+
+    def test_first_scoring_conflict_after_swap_counted_once(self):
+        rows, boxes, plays = fixture()
+        plays[1]["athlete_id_1"] = 100
+        plays.append({**plays[1], "id": 991, "clock_display_value": "4:00"})
+        report = probe(rows, boxes, plays)
+        first = report["hypotheses"]["first_quarter"]["ATHLETE_1_IN"]
+        self.assertEqual(first["counts"]["scoring_mismatches"], 2)
+        self.assertEqual(first["first_scoring_failures"], [{
+            "period": 1, "clock_window": "INTERIOR",
+            "prior_team_swap": "AFTER_PRIOR_TEAM_SWAP",
+            "cause": "SCORER_NOT_ACTIVE", "games": 1,
+        }])
+
 if __name__=="__main__":unittest.main()
