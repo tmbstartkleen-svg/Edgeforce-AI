@@ -59,6 +59,7 @@ export type ProviderFetchResult<T>={
 
 export type NormalizedOddsResult={
  markets:Market[];
+ withheldMarkets:Market[];
  rawCount:number;
  warnings:string[];
 };

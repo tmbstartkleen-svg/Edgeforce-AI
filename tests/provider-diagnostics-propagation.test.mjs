@@ -62,3 +62,37 @@ test('credit continuity uses explicit failure evidence instead of matching the w
  assert.equal(providerHasCreditBlock({...provider,diagnostics:undefined,error:'remaining=12'}),false);
  assert.equal(providerHasCreditBlock({...provider,diagnostics:undefined,error:'OUT_OF_USAGE_CREDITS'}),true);
 });
+
+test('only legacy policy quarantines permit a production catalog recheck',async()=>{
+ for(const [reason,preflightOnly,skipped] of [
+  ['THE_ODDS_API_CREDIT_RESERVE: 2 remaining',true,false],
+  ['THE_ODDS_API_CREDIT_PAUSED: production release is in preflight-only mode',true,false],
+  ['THE_ODDS_API_CREDIT_PAUSED: production release is in preflight-only mode',false,true],
+  ['The Odds API upstream auth failure',true,true]
+ ]){
+  const stored={circuitState:'OPEN',quarantinedUntil:new Date(Date.now()+60000).toISOString(),lastFailureReason:reason};
+  const {fetchNormalizedOdds}=loadProvider('odds',{
+   './config':{configuredProviders:()=>[config]},'./http':{fetchProviderJson:async()=>failed},
+   './theOddsApi':{theOddsApiPreflightOnly:()=>preflightOnly},
+   './healthStore':{loadProviderHealthStates:async()=>new Map([[config.id,stored]]),recordProviderResult:async()=>{}}
+  });
+  const {attempts:[attempt]}=await fetchNormalizedOdds();
+  assert.equal(Boolean(attempt.skipped),skipped,reason);
+  assert.equal(attempt.circuitState,skipped?'OPEN':'HALF_OPEN',reason);
+ }
+});
+
+test('catalog policy decisions and repeated cached errors do not accumulate transport failures',async()=>{
+ const writes=[];
+ const sql=(...args)=>writes.push(args);
+ sql.json=value=>JSON.stringify(value);
+ const {recordProviderResult}=loadProvider('healthStore',{'../db':{db:()=>sql}});
+ const settings={...config,failureThreshold:3,quarantineMin:2};
+ for(const failureKind of ['CREDIT_PAUSED','CREDIT_RESERVE','QUOTA_UNVERIFIED']){
+  await recordProviderResult(settings,{...failed,diagnostics:{...diagnostics,failureKind}});
+ }
+ await recordProviderResult(settings,{...failed,diagnostics:{...diagnostics,cacheHit:true}});
+ assert.equal(writes.length,0);
+ await recordProviderResult(settings,failed);
+ assert.equal(writes.length,2);
+});

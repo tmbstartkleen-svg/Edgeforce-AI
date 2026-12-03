@@ -5,6 +5,7 @@ import {impliedProbability} from '../math';
 const str=(v:unknown,fallback='')=>typeof v==='string'?v:fallback;
 const num=(v:unknown,fallback=0)=>typeof v==='number'&&Number.isFinite(v)?v:fallback;
 const obj=(v:unknown):Record<string,unknown>=>v&&typeof v==='object'&&!Array.isArray(v)?v as Record<string,unknown>:{};
+const zonedTimestamp=(value:string)=>/(?:Z|[+-]\d{2}:\d{2})$/i.test(value)?Date.parse(value):NaN;
 
 function rowsFromPayload(payload:unknown):unknown[]{
  if(Array.isArray(payload))return payload;
@@ -14,14 +15,6 @@ function rowsFromPayload(payload:unknown):unknown[]{
   if(Array.isArray(value))return value;
  }
  return [];
-}
-
-export function eligibleOddsPayload(payload:unknown):unknown{
- const rows=rowsFromPayload(payload);
- const eligible=rows.filter(value=>obj(value).evidenceClass!=='OBSERVED_REFERENCE');
- // Preserve existing envelope metadata for ordinary feeds. A mixed envelope's
- // timestamp cannot establish freshness for its eligible subset.
- return eligible.length===rows.length?payload:eligible;
 }
 
 function normalizeFlat(row:Record<string,unknown>,receivedAt:string,index:number):Market|null{
@@ -40,7 +33,7 @@ function normalizeFlat(row:Record<string,unknown>,receivedAt:string,index:number
  const sourceTimestamp=referenceOnly
   ?str(row.sourceTimestamp)
   :str(row.sourceTimestamp,str(row.source_timestamp,str(row.timestamp,str(row.updatedAt,str(row.updated_at,str(row.pulledAt,str(row.pulled_at,'')))))));
- const sourceTimestampMs=sourceTimestamp?Date.parse(sourceTimestamp):Number.NaN;
+ const sourceTimestampMs=zonedTimestamp(sourceTimestamp);
  const ageTimestamp=referenceOnly?sourceTimestamp:str(row.pulledAt,str(row.pulled_at,sourceTimestamp));
  const ageTimestampMs=ageTimestamp?Date.parse(ageTimestamp):Number.NaN;
  const sourceAgeMin=Number.isFinite(ageTimestampMs)?Math.max(0,(Date.now()-ageTimestampMs)/60000):Number.POSITIVE_INFINITY;
@@ -88,6 +81,7 @@ function normalizeTheOddsEvent(row:Record<string,unknown>,receivedAt:string,even
   for(const marketValue of markets){
    const marketObj=obj(marketValue);
    const marketKey=str(marketObj.key,'Moneyline');
+   const sourceTimestamp=zonedTimestamp(str(marketObj.last_update,str(book.last_update,'')));
    const outcomes=Array.isArray(marketObj.outcomes)?marketObj.outcomes:[];
    for(const outcomeValue of outcomes){
     const outcome=obj(outcomeValue);
@@ -103,8 +97,8 @@ function normalizeTheOddsEvent(row:Record<string,unknown>,receivedAt:string,even
      id:`${eventId}:${marketKey}:${selection}:${bookTitle}`,
      sport,league,event:`${away} @ ${home}`,selection,market:marketKey,startTime,
      home,away,odds,rawImpliedProb,sourceBook:bookTitle,marketProb:rawImpliedProb,modelProb:rawImpliedProb,
-     confidence:.6,sourceAgeMin:Number.isFinite(Date.parse(str(marketObj.last_update,str(book.last_update,''))))?Math.max(0,(Date.now()-Date.parse(str(marketObj.last_update,str(book.last_update,''))))/60000):Number.POSITIVE_INFINITY,
-     sourceTimestamp:Number.isFinite(Date.parse(str(marketObj.last_update,str(book.last_update,''))))?new Date(Date.parse(str(marketObj.last_update,str(book.last_update,'')))).toISOString():undefined,
+     confidence:.6,sourceAgeMin:Number.isFinite(sourceTimestamp)?Math.max(0,(Date.now()-sourceTimestamp)/60000):Number.POSITIVE_INFINITY,
+     sourceTimestamp:Number.isFinite(sourceTimestamp)?new Date(sourceTimestamp).toISOString():undefined,
      sourceEventId:eventId,period:new Date(startTime).getHours()<12?'AM':'PM'
     });
    }
@@ -136,7 +130,7 @@ function deVigCompleteMarkets(markets:Market[]){
  return markets;
 }
 
-export function normalizeOddsPayload(payload:unknown,receivedAt=new Date().toISOString()):NormalizedOddsResult{
+export function normalizeOddsPayload(payload:unknown,receivedAt=new Date().toISOString(),maxAgeMin?:number):NormalizedOddsResult{
  const rows=rowsFromPayload(payload);
  const markets:Market[]=[];
  const rootWarnings=obj(payload).warnings;
@@ -153,5 +147,16 @@ export function normalizeOddsPayload(payload:unknown,receivedAt=new Date().toISO
   if(normalized)markets.push(normalized);
   else warnings.push(`row ${index} could not be normalized`);
  });
- return {markets:deVigCompleteMarkets(markets),rawCount:rows.length,warnings};
+ const now=Date.now();
+ const current:Market[]=[];
+ const withheldMarkets:Market[]=[];
+ for(const market of markets){
+  const sourceTime=zonedTimestamp(market.sourceTimestamp||'');
+  const usable=maxAgeMin===undefined||market.evidenceClass==='OBSERVED_REFERENCE'||
+   (Number.isFinite(zonedTimestamp(market.startTime))&&Math.abs(market.odds)>=100&&
+    sourceTime<=now&&now-sourceTime<=maxAgeMin*60000&&market.sourceAgeMin<=maxAgeMin);
+  (usable?current:withheldMarkets).push(market);
+ }
+ if(withheldMarkets.length)warnings.push(`Withheld ${withheldMarkets.length} invalid, stale or untimestamped odds quotes`);
+ return {markets:deVigCompleteMarkets(current),withheldMarkets,rawCount:rows.length,warnings};
 }

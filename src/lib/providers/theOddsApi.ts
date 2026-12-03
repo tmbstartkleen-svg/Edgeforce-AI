@@ -36,6 +36,10 @@ const csv=(value:string)=>[...new Set(value.split(',').map(x=>x.trim().toLowerCa
 const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
+export function theOddsApiPreflightOnly(){
+ return process.env.THE_ODDS_API_PREFLIGHT_ONLY==='true'||process.env.DEPLOYMENT_ENV==='production'||process.env.VERCEL_ENV==='production';
+}
+
 function settings(config:ProviderConfig):Settings{
  return {
   baseUrl:String(process.env.THE_ODDS_API_BASE_URL||'https://api.the-odds-api.com/v4').replace(/\/$/,''),
@@ -47,7 +51,7 @@ function settings(config:ProviderConfig):Settings{
   cacheMs:Math.max(60000,Math.min(31*86400000,int(process.env.THE_ODDS_API_CACHE_MS,600000))),
   failureCacheMs:Math.max(5000,Math.min(3600000,int(process.env.THE_ODDS_API_FAILURE_CACHE_MS,60000))),
   reserve:int(process.env.THE_ODDS_API_CREDIT_RESERVE,25),
-  preflightOnly:process.env.THE_ODDS_API_PREFLIGHT_ONLY==='true'||process.env.DEPLOYMENT_ENV==='production'||process.env.VERCEL_ENV==='production',
+  preflightOnly:theOddsApiPreflightOnly(),
   maxSports:Math.min(20,int(process.env.THE_ODDS_API_EXPANSION_SPORTS,8)),
   markets:csv(process.env.THE_ODDS_API_MARKETS||'h2h,spreads,totals'),
   expansionMarkets:csv(process.env.THE_ODDS_API_EXPANSION_MARKETS||'h2h'),

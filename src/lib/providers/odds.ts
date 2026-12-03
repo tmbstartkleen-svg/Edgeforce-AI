@@ -1,11 +1,12 @@
 import {configuredProviders} from './config';
 import {fetchProviderJson} from './http';
 import {inspectProviderPayload,type PayloadQuality} from './payloadQuality';
-import {eligibleOddsPayload,normalizeOddsPayload} from './normalizeOdds';
+import {normalizeOddsPayload} from './normalizeOdds';
 import {createPriceReviewTracker,isPriceReviewSlot,normalizePriceReviewSource,priceReviewApproval,validPriceReviewResponse,type PriceReview,type PriceReviewSource} from './priceReview';
 import {buildObservedOddsSnapshot} from '../observedOdds';
 import {loadProviderHealthStates,recordProviderResult} from './healthStore';
 import {providerHealth} from '../providerRegistry';
+import {theOddsApiPreflightOnly} from './theOddsApi';
 import {buildConsensusMarkets} from '../marketConsensus';
 import type {Market,MarketRole} from '../types';
 import type {ProviderConfig,ProviderFetchResult,ProviderDiagnostics} from './types';
@@ -147,11 +148,11 @@ async function fetchPanelProvider(config:ProviderConfig,healthScore:number,circu
    error='Price review source approval is missing or invalid';
   }
  }else if(raw.ok){
-  quality=inspectProviderPayload(eligibleOddsPayload(raw.data),'ODDS',config.maxAgeMin);
-  const normalized=normalizeOddsPayload(raw.data);
+  const normalized=normalizeOddsPayload(raw.data,raw.receivedAt,config.maxAgeMin);
   referenceMarkets=normalized.markets.filter(m=>m.evidenceClass==='OBSERVED_REFERENCE')
    .map(m=>({...m,sourceProviderId:config.id}));
   markets=normalized.markets.filter(m=>m.evidenceClass!=='OBSERVED_REFERENCE');
+  quality=inspectProviderPayload(markets,'ODDS',config.maxAgeMin);
   rawCount=normalized.rawCount;
   warnings=normalized.warnings;
   accepted=quality.ok&&markets.length>0;
@@ -159,7 +160,7 @@ async function fetchPanelProvider(config:ProviderConfig,healthScore:number,circu
   else if(!quality.ok)error=`Payload rejected: ${quality.reasons.join('; ')}`;
   else if(!markets.length)error=referenceMarkets.length
    ?`Observed ${referenceMarkets.length} reference quotes; bookmaker update time is unverified and recommendation eligibility remains blocked`
-   :'Odds payload produced zero normalized markets';
+   :'Odds payload produced zero current, timestamped markets';
   if(referenceMarkets.length)warnings.push(`${referenceMarkets.length} observed reference quotes are excluded from consensus, simulation and certified odds`);
  }
 
@@ -269,7 +270,12 @@ async function fetchNormalizedOddsUncached():Promise<OddsIngestionResult>{
   const stored=states.get(config.id);
   const health=stored?providerHealth(stored,now):{score:.8,status:'HEALTHY',quarantined:false};
   try{
-   return await fetchPanelProvider(config,health.score,stored?.circuitState,health.quarantined);
+   // Recheck a legacy credit-policy quarantine with the free catalog only.
+   const legacyCreditQuarantine=config.url==='the-odds-api://live-board'&&theOddsApiPreflightOnly()&&
+    /^THE_ODDS_API_(CREDIT_PAUSED|CREDIT_RESERVE|QUOTA_UNVERIFIED):/.test(stored?.lastFailureReason||'');
+   const quarantined=health.quarantined&&!legacyCreditQuarantine;
+   const circuitState=stored?.circuitState==='OPEN'&&!quarantined?'HALF_OPEN':stored?.circuitState;
+   return await fetchPanelProvider(config,health.score,circuitState,quarantined);
   }catch(error){
    return {
     config,markets:[],referenceMarkets:[],rawCount:0,warnings:[],effectiveWeight:0,freshnessFactor:0,transportScore:0,

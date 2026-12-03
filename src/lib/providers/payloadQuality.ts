@@ -31,7 +31,7 @@ function timestampCandidates(value:unknown,depth=0):number[]{
  if(typeof value!=='object')return [];
  const record=value as Record<string,unknown>;
  const out:number[]=[];
- for(const key of ['pulledAt','pulled_at','updatedAt','updated_at','timestamp','asOf','as_of','lastUpdated','last_updated','generatedAt','generated_at']){
+ for(const key of ['sourceTimestamp','pulledAt','pulled_at','updatedAt','updated_at','timestamp','asOf','as_of','lastUpdated','last_updated','generatedAt','generated_at']){
   const raw=record[key];
   if(typeof raw==='string'||typeof raw==='number'){
    const normalized=typeof raw==='number'&&raw>0&&raw<1e12?raw*1000:raw;
