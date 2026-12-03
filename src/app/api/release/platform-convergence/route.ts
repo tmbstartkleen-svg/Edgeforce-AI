@@ -37,7 +37,24 @@ export async function POST(req:Request){
   }:null,
   exactMainCertified:body.exactMainCertified===true,
   hostedSmokePassed:body.hostedSmokePassed===true,
-  platformReady:body.platformReady===true
+  platformReady:body.platformReady===true,
+  warehouseResearch:body.warehouseResearch&&typeof body.warehouseResearch==='object'?{
+   certified:body.warehouseResearch.certified===true,
+   authenticated:body.warehouseResearch.authenticated===true,
+   unauthorizedRejected:body.warehouseResearch.unauthorizedRejected===true,
+   shellServed:body.warehouseResearch.shellServed===true,
+   deploymentCommit:String(body.warehouseResearch.deploymentCommit||''),
+   workflowRunId:String(body.warehouseResearch.workflowRunId||''),
+   source:String(body.warehouseResearch.source||''),
+   playerGameRows:Number(body.warehouseResearch.playerGameRows||0),
+   uniquePlayers:Number(body.warehouseResearch.uniquePlayers||0),
+   verifiedGamesWithPlayerRows:Number(body.warehouseResearch.verifiedGamesWithPlayerRows||0),
+   backfillComplete:body.warehouseResearch.backfillComplete===true,
+   productionPrimary:body.warehouseResearch.productionPrimary===true,
+   modelAuthorized:body.warehouseResearch.modelAuthorized===true,
+   forecastAuthorized:body.warehouseResearch.forecastAuthorized===true,
+   previewCountsIncluded:body.warehouseResearch.previewCountsIncluded===true
+  }:null
  });
  const invalid=Array.isArray((report as any)?.blockers)&&(report as any).blockers.length>0;
  return Response.json({ok:!invalid,report},{status:invalid?422:200,headers:{'Cache-Control':'no-store'}});
