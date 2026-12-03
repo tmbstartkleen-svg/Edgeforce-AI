@@ -110,7 +110,11 @@ export function normalizeBoxScore(raw,event,feed){
  if(!event.completed||String(h?.id??h?.competitions?.[0]?.id??'')!==event.sourceEventId)return {status:'IDENTITY_UNVERIFIED',players:[]};
  if(!verifiedFinal(final,feed))return {status:'FINAL_UNVERIFIED',players:[]};
  if(!Array.isArray(raw?.boxscore?.players))return {status:'UNSUPPORTED_BOXSCORE',players:[]};
- const players=new Map();let invalid=0;
+ const players=new Map();let invalid=0,conflictingStats=0,missingPlayerStats=0;
+ const assignStat=(p,k,v)=>{
+  if(Object.hasOwn(p.stats,k)&&p.stats[k]!==v){conflictingStats++;invalid++;return;}
+  p.stats[k]=v;
+ };
  for(const team of raw.boxscore.players){
   if(!id(team?.team?.id)||!Array.isArray(team.statistics)){invalid++;continue;}
   const teamId='espn:'+feed.id+':team:'+team.team.id;
@@ -130,11 +134,11 @@ export function normalizeBoxScore(raw,event,feed){
      const label=key(labels[i]);if(!label)continue;
      const n=numeric(row.stats[i],label);
      if(n!==null){
-      p.stats[category+'_'+label]=n;
-      if(feed.path.startsWith('basketball/')&&aliases[label])p.stats[aliases[label]]=n;
+      assignStat(p,category+'_'+label,n);
+      if(feed.path.startsWith('basketball/')&&Object.hasOwn(aliases,label))assignStat(p,aliases[label],n);
      }else if(/^(fg|3pt|ft)$/.test(label)&&/^\d+-\d+$/.test(String(row.stats[i]))){
       const [made,attempted]=row.stats[i].split('-').map(Number);
-      if(made<=attempted){p.stats[label+'_made']=made;p.stats[label+'_attempted']=attempted;}
+      if(Number.isSafeInteger(made)&&Number.isSafeInteger(attempted)&&made<=attempted){assignStat(p,label+'_made',made);assignStat(p,label+'_attempted',attempted);}else invalid++;
      }
     }
     players.set(athleteId,p);
@@ -142,11 +146,13 @@ export function normalizeBoxScore(raw,event,feed){
   }
  }
  const rows=[...players.values()].filter(p=>Object.keys(p.stats).length);
+ missingPlayerStats=players.size-rows.length;
+ invalid+=missingPlayerStats;
  // A one-sided or unusable team payload is not a complete game box score.
  const represented=new Set(rows.map(p=>p.teamId));
  const missingTeams=[event.home.id,event.away.id].filter(teamId=>!represented.has(teamId));
  const status=invalid||(rows.length&&missingTeams.length)?'PARTIAL':rows.length?'OK':'NO_PLAYER_STATS';
- const result={status,players:rows,invalid,missingTeams};
+ const result={status,players:rows,invalid,missingTeams,conflictingStats,missingPlayerStats};
  if(status!=='OK'||!feed.path.startsWith('basketball/'))return result;
  // Fail closed if normalized player points do not reconcile with the persisted final.
  const sides=[event.home,event.away];
