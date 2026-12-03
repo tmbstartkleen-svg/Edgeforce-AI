@@ -27,15 +27,10 @@ const collector=loadProvider('nbaDailyOdds',overrides);
 const reader=loadProvider('nbaDailyOdds',overrides);
 
 try{
- await test('11 am Eastern follows the daylight-saving offset',()=>{
-  assert.equal(collector.isNbaDailyOddsHour(Date.parse('2026-01-15T16:03:00Z')),true);
-  assert.equal(collector.isNbaDailyOddsHour(Date.parse('2026-07-15T15:03:00Z')),true);
-  assert.equal(collector.isNbaDailyOddsHour(Date.parse('2026-07-15T16:03:00Z')),false);
- });
- await test('one credit claim per day persists across instances and the snapshot preserves source timestamps',async()=>{
+ await test('one credit claim per Eastern day persists across instances and the snapshot preserves source timestamps',async()=>{
   starts=0;
   results=[event];
-  const day=new Date('2026-12-03T16:03:00Z');
+  const day=new Date('2026-12-04T04:59:59Z');
   const claims=await Promise.all(Array.from({length:14},(_,i)=>(i%2?collector:reader).collectNbaDailyOdds('fixture',day)));
   assert.equal(starts,1);
   const published=claims.filter(claim=>claim.status==='PUBLISHED');
@@ -53,7 +48,7 @@ try{
 
   const loneBook={...event,bookmakers:[event.bookmakers[0]]};
   results=[loneBook];
-  const nextDay=new Date('2026-12-04T16:03:00Z');
+  const nextDay=new Date('2026-12-04T05:00:00Z');
   assert.equal((await collector.collectNbaDailyOdds('fixture',nextDay)).status,'NO_CURRENT_PAIRS');
   assert.equal((await reader.collectNbaDailyOdds('fixture',nextDay)).status,'ALREADY_CLAIMED');
   assert.equal((await reader.collectNbaDailyOdds('fixture',day)).status,'ALREADY_CLAIMED');
