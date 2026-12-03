@@ -42,3 +42,11 @@ Preparation rejects:
 Prepared quoted prices are observations only. They are not certified fair probabilities and not evidence of future execution price or fill.
 
 Run `npm run test:polymarket-us-readiness` for the local regression suite. The optional public smoke command makes only a credential-free event read and performs zero writes.
+
+## Isolated NBA market-data probe
+
+Run `node scripts/nba-exchange-stream-local.mjs --check-runtime` after installing dependencies to verify the local Worker and its operator gate. This check uses a fixture market identifier and starts without exchange credentials.
+
+To sample an Eastern NBA date, run `node scripts/nba-exchange-stream-local.mjs YYYY-MM-DD`. Supply `POLYMARKET_US_KEY_ID` and `POLYMARKET_US_SECRET_KEY`, or `KALSHI_API_KEY_ID` and `KALSHI_PRIVATE_KEY`, through the process environment using your secret manager. Either complete pair enables its venue. The command selects a matched winner market and uses the same team's outcome at both venues.
+
+The temporary Worker runs on localhost and uses only the market-data subscriptions. Its output lists observed lifetimes and source-to-receipt samples. An open ask at the end of the capture is an observation through that time. It supplies no evidence of a fill.
