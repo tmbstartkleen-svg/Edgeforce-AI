@@ -84,6 +84,13 @@ jobs:
           console.log('D1 reads: '+r.reads+' | D1 writes: '+r.writes);
           console.log('Storage: '+(r.capacity?.status??'UNKNOWN'));
           console.log('Unapproved player-stat leagues: '+r.stats.filter(s=>s.status==='STATS_SOURCE_NOT_APPROVED').length);
+          const readiness=r.sourceReadiness;
+          console.log('Player collection readiness: '+(readiness?.playerCollectionStatus??'UNKNOWN'));
+          if(readiness) {
+            console.log('Registered player-stat sources: '+readiness.approvedPlayerSources+'/'+readiness.leagues.length);
+            console.log('Missing player-stat source registrations: '+(readiness.missingPlayerSources.join(', ')||'none'));
+          }
+          console.log('Registry status is not independent source-rights certification.');
           console.log('Non-OK scoreboard requests: '+r.days.filter(s=>s.status!=='OK').length);
           console.log('Historical backfill: '+(r.backfill?.status??'UNKNOWN')+' | Additional partitions attempted: '+(r.backfill?.attempted??0));
           JS
