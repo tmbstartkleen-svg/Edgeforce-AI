@@ -40,7 +40,7 @@ export function theOddsApiPreflightOnly(){
  return process.env.THE_ODDS_API_PREFLIGHT_ONLY==='true'||process.env.DEPLOYMENT_ENV==='production'||process.env.VERCEL_ENV==='production';
 }
 
-function settings(config:ProviderConfig):Settings{
+function settings(config:Pick<ProviderConfig,'apiKey'|'timeoutMs'|'maxAgeMin'>):Settings{
  return {
   baseUrl:String(process.env.THE_ODDS_API_BASE_URL||'https://api.the-odds-api.com/v4').replace(/\/$/,''),
   apiKey:config.apiKey||process.env.THE_ODDS_API_KEY||'',
@@ -237,7 +237,8 @@ function boardDiagnostics(requests:ProviderRequestDiagnostic[],quota:Quota,failu
 }
 
 type BudgetBlock={error:string;status:number;kind:ProviderFailureKind};
-async function loadBoard(options:Settings,deadline:number):Promise<TheOddsApiResult>{
+const nbaProbeSport='basketball_nba';
+async function loadBoard(options:Settings,deadline:number,nbaProbe=false):Promise<TheOddsApiResult>{
  const warnings:string[]=[],attempts:TheOddsApiAttempt[]=[],requests:ProviderRequestDiagnostic[]=[];
  let quota:Quota={};
  const fail=(error:string,status=503,retryAfterMs=options.failureCacheMs,failureKind?:ProviderFailureKind):TheOddsApiResult=>({
@@ -258,7 +259,7 @@ async function loadBoard(options:Settings,deadline:number):Promise<TheOddsApiRes
   return {ok:false,status:block.status,error:block.error,diagnostic,blocked:true} as JsonResult<unknown[]> & {blocked:boolean};
  };
  const paid=async(stage:ProviderRequestDiagnostic['stage'],sportKey:string,path:string,params:Record<string,string>)=>{
-  const cost=estimateOddsRequestCost(params),blocked=guard(cost),endpointCode=stage==='EXPANSION'?'SPORT_ODDS':'UPCOMING_ODDS';
+  const cost=estimateOddsRequestCost(params),blocked=guard(cost),endpointCode=sportKey.startsWith('upcoming')?'UPCOMING_ODDS':'SPORT_ODDS';
   if(blocked)return blockedRequest(stage,endpointCode,blocked);
   const result=await jsonRequest<unknown[]>(options,endpoint(options,path,params),deadline,stage,endpointCode);
   requests.push(result.diagnostic);updateQuota(result);
@@ -279,6 +280,25 @@ async function loadBoard(options:Settings,deadline:number):Promise<TheOddsApiRes
   return fail('THE_ODDS_API_QUOTA_UNVERIFIED: free catalog did not provide a valid remaining-credit header; no paid request made',503,Math.max(options.cacheMs,options.failureCacheMs));
  }
  const activeSports=catalog.data.filter(x=>x&&typeof x==='object'&&typeof x.key==='string'&&x.key.trim()&&x.active!==false&&!x.has_outrights);
+ if(nbaProbe){
+  if(!activeSports.some(sport=>sport.key===nbaProbeSport))return fail('NBA is unavailable in the active sports catalog',503,options.failureCacheMs,'NO_MARKETS');
+  const result=await paid('BOOTSTRAP',nbaProbeSport,`/sports/${nbaProbeSport}/odds`,{
+   bookmakers:'draftkings,fanduel',markets:'h2h',oddsFormat:'american',dateFormat:'iso'
+  });
+  if(!result.ok)return fail(result.error||'NBA odds probe failed',result.status);
+  if(result.last===undefined||result.last>1||result.remaining===undefined||result.remaining<options.reserve){
+   return fail('NBA odds probe did not verify the one-credit cost and remaining reserve',502,options.failureCacheMs,'QUOTA_UNVERIFIED');
+  }
+  const data=uniqueEvents((result.data||[]).filter((row):row is OddsEventRow=>{
+   const event=row as OddsEventRow|null;
+   return event?.sport_key===nbaProbeSport&&typeof event.id==='string'&&Boolean(event.id.trim())&&
+    typeof event.home_team==='string'&&Boolean(event.home_team.trim())&&
+    typeof event.away_team==='string'&&Boolean(event.away_team.trim());
+  }));
+  if(!data.length)return fail('NBA odds probe returned no NBA events',503,options.failureCacheMs,'NO_MARKETS');
+  return {ok:true,status:200,data,attempts,warnings,discoveredSports:activeSports.length,sportsWithEvents:1,
+   fetchedSports:attempts.length,quota,diagnostics:boardDiagnostics(requests,quota)};
+ }
  const params={regions:options.regions,bookmakers:options.bookmakers,markets:options.markets,oddsFormat:'american',dateFormat:'iso'};
  let bootstrap=await paid('BOOTSTRAP','upcoming','/sports/upcoming/odds',params);
  let bootstrapData=Array.isArray(bootstrap.data)?bootstrap.data:[];
@@ -340,17 +360,29 @@ function cachedResult(cache:Cached,options:Settings,cacheHit=false):TheOddsApiRe
   ...(!cache.value.ok?{retryAfterMs:Math.max(0,cache.at+cache.ttlMs-Date.now())}:{})};
 }
 
-export async function fetchTheOddsApiBoard(config:ProviderConfig):Promise<TheOddsApiResult>{
- const options=settings(config);
- const configurationFailure=(error:string):TheOddsApiResult=>({
+const validKey=(value:string)=>Boolean(value&&value!=='[SENSITIVE]'&&!/[\s\u0000-\u001f\u007f]/.test(value));
+function configurationFailure(error:string):TheOddsApiResult{
+ return {
   ok:false,data:[],attempts:[],warnings:[],discoveredSports:0,sportsWithEvents:0,fetchedSports:0,quota:{},status:503,error,
   diagnostics:boardDiagnostics([],{},'CONFIGURATION')
- });
+ };
+}
+
+// Operator-only diagnostic. Public board and scheduled ingestion use fetchTheOddsApiBoard.
+export async function probeTheOddsApiNba(apiKey:string):Promise<TheOddsApiResult>{
+ if(!validKey(apiKey))return configurationFailure('THE_ODDS_API_KEY is not configured or valid');
+ const options=settings({apiKey,timeoutMs:7000,maxAgeMin:20});
+ return loadBoard({...options,baseUrl:'https://api.the-odds-api.com/v4',preflightOnly:false,
+  reserve:Math.max(25,options.reserve)},Date.now()+options.batchBudgetMs,true);
+}
+
+export async function fetchTheOddsApiBoard(config:ProviderConfig):Promise<TheOddsApiResult>{
+ const options=settings(config);
  try{
   const url=new URL(options.baseUrl);
   if(!['https:','http:'].includes(url.protocol)||url.username||url.password) return configurationFailure('THE_ODDS_API_BASE_URL is not valid');
  }catch{return configurationFailure('THE_ODDS_API_BASE_URL is not valid');}
- if(!options.apiKey||options.apiKey==='[SENSITIVE]'||/[\s\u0000-\u001f\u007f]/.test(options.apiKey))return configurationFailure('THE_ODDS_API_KEY is not configured or valid');
+ if(!validKey(options.apiKey))return configurationFailure('THE_ODDS_API_KEY is not configured or valid');
  const account=digest([options.baseUrl,options.apiKey]);
  const scope=digest([config.id,options]);
  const stored=caches.get(scope);
