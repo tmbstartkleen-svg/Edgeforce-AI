@@ -84,6 +84,11 @@ jobs:
               print(sport, entry["measurement_status"], "observed bytes at least:", entry["json_payload_bytes_at_least"])
               for days, window in (entry["source_windows"] or {}).items():
                   print("  ", days, "days; available source payload bytes:", window["source_json_payload_bytes"], "games by lane:", window["source_games_by_lane"])
+          print("### Scoreboard parent coverage (not independent child verification)")
+          for league, entry in r.get("scoreboard_coverage",{}).get("leagues",{}).items():
+              print(league,entry["status"])
+              for days, window in (entry["windows"] or {}).items():
+                  print("  ",days,"days; stored:",window["stored_games"],"final:",window["completed_games"],"player stats complete:",window["player_stats_complete_games"],"declared player rows:",window["declared_player_rows"])
           for s in r.get("scenarios",[]):
               print(s["days"],"days; hypothetical",s["hypothetical_payload_multiplier"],"x payload overhead:",s["pilot_bytes_scenario"],"bytes;",s["planning_status"])
           print("Source scenarios include no credit for existing records; not allocation forecasts or upper bounds.")

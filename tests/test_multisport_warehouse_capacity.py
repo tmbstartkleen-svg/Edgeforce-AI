@@ -166,5 +166,39 @@ class CapacityTests(unittest.TestCase):
             self.assertIsNone(c.sport_summary(lanes)["nfl"]["source_windows"])
         finally:db.close()
 
+    def test_scoreboard_coverage_windows_and_missing_states(self):
+        db=LocalDB()
+        try:
+            today=dt.date(2026,12,2)
+            missing=c.scoreboard_coverage(db,db.tables(),today)
+            self.assertEqual(missing["leagues"]["nba"]["status"],"MISSING_TABLE")
+            self.assertEqual(missing["leagues"]["tennis"]["status"],"NOT_IN_SCOREBOARD_CATALOG")
+            db.db.execute("CREATE TABLE warehouse_game_evidence(league TEXT,game_date TEXT,completed INTEGER,stats_state TEXT,player_count INTEGER)")
+            db.db.executemany("INSERT INTO warehouse_game_evidence VALUES(?,?,?,?,?)",[
+                ("nba","2026-12-01",1,"COMPLETE",24),
+                ("nba","2026-11-30",1,"PENDING",0),
+                ("nba","2026-12-02",0,"PENDING",0),
+                ("nba","2025-10-01",1,"COMPLETE",20),
+                ("nba","2024-01-01",1,"COMPLETE",99),
+                ("nba","2026-12-03",1,"COMPLETE",99),
+            ])
+            report=c.scoreboard_coverage(db,db.tables(),today)
+            recent=report["leagues"]["nba"]["windows"][365]
+            older=report["leagues"]["nba"]["windows"][730]
+            self.assertEqual(recent,{"stored_games":3,"completed_games":2,"player_stats_complete_games":1,"declared_player_rows":24,"completed_games_without_complete_player_stats":1})
+            self.assertEqual(older["declared_player_rows"],44)
+            self.assertEqual(older["stored_games"],4)
+            self.assertEqual(report["leagues"]["nfl"]["windows"][730]["stored_games"],0)
+            self.assertFalse(report["child_rows_reverified"])
+            with patch.object(c,"SCOREBOARD_SCAN_LIMIT",1):
+                limited=c.scoreboard_coverage(db,db.tables(),today)["leagues"]["nba"]
+                self.assertEqual(limited["status"],"BOUNDED_LOWER_BOUND")
+                self.assertIsNone(limited["windows"])
+                self.assertEqual(limited["game_records_at_least"],2)
+            db.reads=150001
+            self.assertEqual(c.scoreboard_coverage(db,db.tables(),today)["leagues"]["nba"]["status"],"READ_BUDGET_RESERVED")
+            self.assertEqual(db.writes,0)
+        finally:db.close()
+
 if __name__=="__main__":unittest.main()
 
