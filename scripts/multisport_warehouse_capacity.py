@@ -17,7 +17,7 @@ import warehouse_capacity as c
 import openfootball_warehouse as soccer
 import cricsheet_warehouse as cricket
 
-VERSION="multisport-capacity-v232"
+VERSION="multisport-capacity-v232-sport-summary-v1"
 SCAN_LIMIT=12000
 GAME_LIMIT=5000
 LANES={
@@ -86,6 +86,52 @@ def measure(db,tables):
                         active_verified_games_at_least=row["n"],active_declared_player_rows_at_least=row["rows"],
                         oldest_active_game=row["oldest"] if complete else None,newest_active_game=row["newest"] if complete else None)
         out[key]=lane
+    return out
+
+SPORT_LANES = {
+    "nfl": ("nfl_full", "nfl_clock"),
+    "mlb": ("mlb_full", "mlb_innings"),
+    "soccer": ("soccer_matches",),
+    "cricket": ("cricket_matches", "cricket_players"),
+    "nba": (),
+    "cbb": (),
+    "cfb": (),
+    "tennis": (),
+    "nhl": (),
+}
+
+def sport_summary(lanes, targets=None):
+    """Aggregate disjoint physical payloads without treating missing data as zero."""
+    if set(lanes) != set(LANES):
+        raise ValueError("SUMMARY_LANES_MISSING")
+    if targets is not None and (set(targets) != set(WINDOWS) or
+                                any(set(targets[d]) != set(LANES) for d in WINDOWS)):
+        raise ValueError("SUMMARY_TARGETS_MISSING")
+    out = {}
+    for sport, keys in SPORT_LANES.items():
+        complete = bool(keys) and all(lanes[k]["physical_status"] == "MEASURED" for k in keys)
+        observed = [lanes[k]["json_payload_bytes_at_least"] for k in keys
+                    if lanes[k]["json_payload_bytes_at_least"] is not None]
+        known = sum(observed) if observed else None
+        entry = {
+            "lanes": list(keys),
+            "measurement_status": ("MEASURED" if complete else "PARTIAL_OR_MISSING"
+                                   if keys else "NOT_IN_AUDIT_SCOPE"),
+            "json_payload_bytes": known if complete else None,
+            "json_payload_bytes_at_least": known,
+            "source_windows": None,
+            "allocated_bytes_known": False,
+        }
+        if targets is not None and keys:
+            entry["source_windows"] = {
+                days: {
+                    "source_json_payload_bytes": sum(targets[days][k]["source_json_payload_bytes"] for k in keys),
+                    "source_player_rows": sum(targets[days][k]["source_player_rows"] for k in keys),
+                    "source_games_by_lane": {k: targets[days][k]["source_games"] for k in keys},
+                }
+                for days in WINDOWS
+            }
+        out[sport] = entry
     return out
 
 def empty_targets():
@@ -200,13 +246,14 @@ def main():
         tables={x["name"] for x in c.read(db,"SELECT name FROM sqlite_master WHERE type='table'")}
         lanes=measure(db,tables)
         known_bytes=sum(x["json_payload_bytes_at_least"] or 0 for x in lanes.values())
-        report.update(lanes=lanes,observed_json_payload_bytes_at_least=known_bytes,
+        report.update(lanes=lanes,sports=sport_summary(lanes),observed_json_payload_bytes_at_least=known_bytes,
                       all_payload_scans_complete=all(x["physical_status"]=="MEASURED" for x in lanes.values()),
                       inventory_payload_comparison="ALLOCATED_FILE_SIZE_IS_API_REPORTED_AND_CAN_LAG; PAYLOAD_MEASUREMENT_IS_NOT_FILE_ALLOCATION")
         report["archive_test"]=c.sample_archive(db,tables)
         if mode=="source":
             targets,assets,quality=source_targets(w.today_et())
             report.update(source_targets=targets,source_assets=assets,source_quality=quality,
+                          sports=sport_summary(lanes,targets),
                           scenarios=scenarios(inv["pilot_bytes"],inv["account_bytes"],targets),
                           scenario_basis="CURRENT_ALLOCATED_BYTES_PLUS_ALL_AVAILABLE_SOURCE_JSON_TIMES_ASSUMED_MULTIPLIER; NO_CREDIT_FOR_EXISTING_ROWS",
                           scenario_is_upper_bound=False,scenario_includes_unknown_future_sources=False,
