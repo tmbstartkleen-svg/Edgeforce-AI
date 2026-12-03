@@ -178,6 +178,33 @@ jobs:
           echo "Cloudflare Worker never converged to the exact V119 release identity."
           exit 1
 
+      - name: Verify hosted historical research connectivity
+        env:
+          DEPLOYMENT_URL: ${{ steps.deploy.outputs.deployment-url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f worker/production-history-research.ts
+          test -n "$DEPLOYMENT_URL"
+          test -n "$CRON_SECRET"
+          BASE="${DEPLOYMENT_URL%/}"
+          PATH_DIR='/api/operations/d1-pilot/player-directory?mode=summary'
+          TMP=$(mktemp -d)
+          trap 'rm -rf "$TMP"' EXIT
+          PUBLIC=$(curl --silent --show-error --max-time 20 -o "$TMP/denied" -w '%{http_code}' "$BASE$PATH_DIR")
+          test "$PUBLIC" = '401'
+          jq -e '.ok==false and .reason=="UNAUTHORIZED"' "$TMP/denied" >/dev/null
+          curl --fail --silent --show-error --max-time 20 "$BASE/player-intelligence" -o "$TMP/shell"
+          grep -q 'Player Intelligence' "$TMP/shell"
+          curl --fail --silent --show-error --max-time 20 -H "Authorization: Bearer $CRON_SECRET" "$BASE$PATH_DIR" -o "$TMP/summary"
+          jq -e '.ok==true and .source=="NFLVERSE_VERIFIED_PILOT_ROWS" and .productionPrimary==false and .modelAuthorized==false and .forecastAuthorized==false and .backfillComplete==false and .previewCountsIncluded==false and (.playerGameRows|type=="number" and .>0) and (.uniquePlayers|type=="number" and .>0) and (.verifiedGamesWithPlayerRows|type=="number" and .>0)' "$TMP/summary" >/dev/null
+          jq '{source,playerGameRows,uniquePlayers,verifiedGamesWithPlayerRows,oldest,newest,backfillComplete,modelAuthorized}' "$TMP/summary" > "$TMP/receipt"
+          echo "### Hosted historical research (authenticated, read-only)" >> "$GITHUB_STEP_SUMMARY"
+          echo "Exact release: $DEPLOY_COMMIT" >> "$GITHUB_STEP_SUMMARY"
+          echo 'Unauthorized read rejected; historical shell served; actual nonzero NFL records returned.' >> "$GITHUB_STEP_SUMMARY"
+          echo 'No model promotion or full historical coverage certification.' >> "$GITHUB_STEP_SUMMARY"
+          cat "$TMP/receipt" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Audit deployed Intelligence Core warehouse and provider evidence
         env:
           DEPLOYMENT_URL: ${{ steps.deploy.outputs.deployment-url }}
