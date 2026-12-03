@@ -217,3 +217,38 @@ test('score mesh recovers observed odds from existing score requests without ext
   assert.equal(expired.observedOdds.referenceCount,0);
  }finally{globalThis.fetch=savedFetch;globalThis.Date=SavedDate}
 });
+
+test('fresh source-timestamped bookmaker rows form consensus and grade as current',()=>{
+ const {buildConsensusMarkets}=loadProvider('../marketConsensus');
+ const {inspectProviderPayload}=loadProvider('payloadQuality');
+ const book=(title,last_update,price=-110)=>({title,markets:[{key:'h2h',last_update,outcomes:[
+  {name:'Home',price},{name:'Away',price:-110}
+ ]}]});
+ const {markets}=normalizeOddsPayload([{id:'fixture',sport_title:'NBA',home_team:'Home',away_team:'Away',
+  commence_time:reference().startTime,bookmakers:[
+   book('DraftKings',observedAt),book('FanDuel',observedAt,-114),book('StaleBook',new Date(now-2000000).toISOString()),
+   book('FutureBook',new Date(now+2000000).toISOString()),book('NoZoneBook',observedAt.replace('Z','')),book('MissingTimeBook')
+  ]}],observedAt,5);
+ assert.equal(markets.length,4);
+ assert.equal(inspectProviderPayload(markets,'ODDS',5).grade,'TRUSTED');
+ const consensus=buildConsensusMarkets(markets.map(m=>({...m,sourceProviderId:'the-odds-api',marketRole:'PUBLIC',sourceProviderWeight:1})));
+ assert.equal(consensus.length,2);
+ for(const market of consensus){
+  assert.equal(market.consensus.bookCount,2);
+  assert.equal(market.consensus.providerCount,1);
+  assert.equal(market.consensus.targetBookFound,true);
+ }
+});
+
+test('consensus reconciles equivalent lines and keeps leagues and market periods distinct',()=>{
+ const {buildConsensusMarkets}=loadProvider('../marketConsensus');
+ const row={...normalized([reference({evidenceClass:undefined,market:'totals',selection:'Over +45.50'})])[0],
+  sourceProviderId:'first-source',marketRole:'PUBLIC',sourceProviderWeight:1};
+ const second={...row,sourceProviderId:'second-source',sourceBook:'FanDuel',market:'total',selection:'Over 45.5'};
+ const rows=buildConsensusMarkets([row,second,{...second,league:'NCAAB'},{...second,market:'total first half'},
+  {...second,selection:'Over 46.5'},{...second,startTime:'bad'},{...second,sourceBook:'Third Book',evidenceClass:'OBSERVED_REFERENCE'}]);
+ assert.equal(rows.length,4);
+ assert.equal(rows[0].consensus.bookCount,2);
+ assert.equal(rows[0].consensus.providerCount,2);
+ assert.ok(rows.slice(1).every(x=>x.consensus.bookCount===1));
+});

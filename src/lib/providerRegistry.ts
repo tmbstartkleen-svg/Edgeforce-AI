@@ -15,6 +15,7 @@ export type ProviderState={
  circuitState?:'CLOSED'|'OPEN'|'HALF_OPEN';
  quarantinedUntil?:string;
  consecutiveFailures?:number;
+ lastFailureReason?:string;
 };
 
 const clamp=(x:number)=>Math.max(0,Math.min(1,x));

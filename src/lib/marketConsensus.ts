@@ -24,14 +24,23 @@ export function canonicalConsensusSelection(selection:string){
 }
 
 export function consensusMarketKey(m:Market){
- return [
+ const label=norm(m.market);
+ const coreMarket=/^(h2h|ml|moneyline|money line|spreads?|run line|runline|puck line|handicap|totals?)$/.test(label);
+ const [selection,...lineParts]=canonicalConsensusSelection(m.selection).split(/ (?=[+-]?\d+(?:\.\d+)?$)/);
+ const family=coreMarket?canonicalConsensusMarket(m.market):label;
+ const outcome=coreMarket&&(family==='spread'||family==='total')&&lineParts.length
+  ?`${selection} ${Number(lineParts[0])}`
+  :canonicalConsensusSelection(m.selection);
+ return JSON.stringify([
   norm(m.sport),
+  norm(m.league),
   norm(m.home),
   norm(m.away),
-  canonicalConsensusMarket(m.market),
-  canonicalConsensusSelection(m.selection),
+  family,
+  norm(m.playerContext?.name||''),
+  outcome,
   new Date(m.startTime).toISOString()
- ].join('|');
+ ]);
 }
 
 function weightedMedian(rows:Array<{p:number;weight:number}>){
@@ -86,8 +95,11 @@ function roleProbability(rows:Quote[],role:MarketRole){
 export function buildConsensusMarkets(quotes:Quote[],targetBook='DraftKings'){
  const groups=new Map<string,Quote[]>();
  for(const quote of quotes){
-  const list=groups.get(consensusMarketKey(quote))||[];
-  list.push(quote);groups.set(consensusMarketKey(quote),list);
+  if(quote.evidenceClass==='OBSERVED_REFERENCE'||!Number.isFinite(Date.parse(quote.startTime)))continue;
+  const key=consensusMarketKey(quote);
+  const list=groups.get(key)||[];
+  list.push(quote);
+  groups.set(key,list);
  }
  const markets:Market[]=[];
  for(const group of groups.values()){

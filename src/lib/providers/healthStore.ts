@@ -13,7 +13,7 @@ export async function loadProviderHealthStates():Promise<Map<string,ProviderStat
     latency_ms::float as "latencyMs",error_rate::float as "errorRate",
     freshness_score::float as "freshnessScore",quality_score::float as "qualityScore",
     circuit_state as "circuitState",quarantined_until as "quarantinedUntil",
-    consecutive_failures as "consecutiveFailures"
+    consecutive_failures as "consecutiveFailures",last_failure_reason as "lastFailureReason"
    from provider_health
   `;
   return new Map((rows as any[]).map(row=>[
@@ -32,7 +32,8 @@ export async function loadProviderHealthStates():Promise<Map<string,ProviderStat
     qualityScore:row.qualityScore??undefined,
     circuitState:row.circuitState||'CLOSED',
     quarantinedUntil:row.quarantinedUntil?new Date(row.quarantinedUntil).toISOString():undefined,
-    consecutiveFailures:Number(row.consecutiveFailures||0)
+    consecutiveFailures:Number(row.consecutiveFailures||0),
+    lastFailureReason:row.lastFailureReason??undefined
    } as ProviderState
   ]));
  }catch{
@@ -41,6 +42,10 @@ export async function loadProviderHealthStates():Promise<Map<string,ProviderStat
 }
 
 export async function recordProviderResult(config:ProviderConfig,result:ProviderFetchResult<unknown>,quality?:PayloadQuality){
+ // Policy outcomes and repeated reads of the same cached probe are not new transport failures.
+ const diagnostics=result.diagnostics;
+ if(config.url==='the-odds-api://live-board'&&(diagnostics?.cacheHit||
+  ['CREDIT_PAUSED','CREDIT_RESERVE','QUOTA_UNVERIFIED'].includes(diagnostics?.failureKind||'')))return;
  const sql=db();
  if(!sql)return;
  const accepted=result.ok&&quality?.ok!==false;

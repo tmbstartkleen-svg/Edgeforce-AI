@@ -3,7 +3,7 @@ import {db} from './db';
 import {configuredProviders} from './providers/config';
 import {fetchProviderJson} from './providers/http';
 import {inspectProviderPayload} from './providers/payloadQuality';
-import {eligibleOddsPayload,normalizeOddsPayload} from './providers/normalizeOdds';
+import {normalizeOddsPayload} from './providers/normalizeOdds';
 import type {ProviderCapability} from './providerRegistry';
 import type {ProviderConfig,ProviderDiagnostics} from './providers/types';
 import {RELEASE} from './releaseManifest';
@@ -138,22 +138,25 @@ export async function certifyProvider(config:ProviderConfig):Promise<ProviderCer
   };
  }
 
- const quality=inspectProviderPayload(config.capability==='ODDS'?eligibleOddsPayload(raw.data):raw.data,config.capability,config.maxAgeMin);
+ const normalized=config.capability==='ODDS'?normalizeOddsPayload(raw.data,raw.receivedAt,config.maxAgeMin):undefined;
+ const eligibleMarkets=normalized?.markets.filter(m=>m.evidenceClass!=='OBSERVED_REFERENCE');
+ const withheldMarkets=normalized?.withheldMarkets??[];
+ const qualityInput=eligibleMarkets?.length?eligibleMarkets:normalized?withheldMarkets:raw.data;
+ const quality=inspectProviderPayload(qualityInput,config.capability,config.maxAgeMin);
  let normalizedCount: number|undefined;
  let referenceCount: number|undefined;
  const reasons=[...quality.reasons];
  let status:CertificationStatus=quality.ok?'CERTIFIED':'FAILED';
 
- if(config.capability==='ODDS'){
-  const normalized=normalizeOddsPayload(raw.data);
-  normalizedCount=normalized.markets.filter(m=>m.evidenceClass!=='OBSERVED_REFERENCE').length;
+ if(normalized&&eligibleMarkets){
+  normalizedCount=eligibleMarkets.length;
   referenceCount=buildObservedOddsSnapshot(normalized.markets.map(m=>({...m,sourceProviderId:config.id}))).referenceCount;
   if(normalizedCount===0){
-   status=referenceCount>0?'CAUTION':'FAILED';
-   if(referenceCount>0){
+   status=referenceCount>0&&!withheldMarkets.length?'CAUTION':'FAILED';
+   if(status==='CAUTION'){
     reasons.splice(0,reasons.length,`Observed ${referenceCount} reference quotes with event and selection identity; bookmaker update time remains unverified`,
      'Observed reference quotes are excluded from normalized recommendation markets and cannot satisfy the strict ODDS launch requirement');
-   }else reasons.push('Odds payload produced zero normalized markets');
+   }else reasons.push('Odds payload produced zero current, timestamped markets',...normalized.warnings.slice(0,5));
   }else if(normalized.warnings.length){
    reasons.push(...normalized.warnings.slice(0,5));
   }
@@ -165,7 +168,7 @@ export async function certifyProvider(config:ProviderConfig):Promise<ProviderCer
  if(status==='CERTIFIED'&&!config.apiKey){
   reasons.push('No provider API key configured; accepted because endpoint responded successfully');
  }
- const referenceOnly=Boolean(referenceCount&&normalizedCount===0);
+ const referenceOnly=Boolean(referenceCount&&normalizedCount===0&&!withheldMarkets.length);
 
  return {
   providerId:config.id,providerName:config.name,capability:config.capability,status,
