@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
-import {PILOT_DB,FEEDS,easternDay,planDays,capacity,accountCapacity,collectionCheckpoint,normalizeEvent,normalizeBoxScore,scoreboardUrl,summaryUrl} from '../scripts/lib/daily-sports-warehouse.mjs';
+import {PILOT_DB,FEEDS,easternDay,planDays,capacity,accountCapacity,collectionCheckpoint,warehouseSourceReadiness,normalizeEvent,normalizeBoxScore,scoreboardUrl,summaryUrl} from '../scripts/lib/daily-sports-warehouse.mjs';
 import {SCHEMA,gameStatements,playerStatements,pendingStatement,readbackStatement,verifiedPlayers,completeStatement,stateStatement,receiptStatement} from '../scripts/lib/daily-sports-store.mjs';
 const feed=FEEDS.find(f=>f.id==='nba');
 const at='2026-12-01T14:00:00.000Z';
@@ -258,4 +258,17 @@ test('collector stops before additional requests and periodically refreshes stor
  assert.equal(collectionCheckpoint({...state,now:start+900000}),'STOP_RUNTIME');
  assert.throws(()=>collectionCheckpoint({...state,checkedAt:start+1}),/INVALID_COLLECTION_CHECKPOINT/);
  assert.throws(()=>collectionCheckpoint({...state,writeBatchesSinceCheck:-1}),/INVALID_COLLECTION_CHECKPOINT/);
+});
+
+test('warehouse source readiness never treats scoreboard registration as player approval',()=>{
+ const feeds=FEEDS.slice(0,2),approved=new Set(feeds.map(f=>f.scoreSource));
+ const r=warehouseSourceReadiness(feeds,approved);
+ assert.equal(r.approvedScoreboards,2);assert.equal(r.approvedPlayerSources,0);
+ assert.equal(r.playerCollectionStatus,'NO_APPROVED_PLAYER_SOURCES');
+ assert.deepEqual(r.missingPlayerSources,feeds.map(f=>f.statSource));
+ assert.equal(r.sourceRightsIndependentlyVerified,false);
+ approved.add(feeds[0].statSource);
+ assert.equal(warehouseSourceReadiness(feeds,approved).playerCollectionStatus,'PARTIAL_PLAYER_SOURCE_APPROVAL');
+ approved.add(feeds[1].statSource);
+ assert.equal(warehouseSourceReadiness(feeds,approved).playerCollectionStatus,'PLAYER_SOURCES_REGISTERED');
 });
