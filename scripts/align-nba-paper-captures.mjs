@@ -35,6 +35,43 @@ function alignState(states,game,boundary,liveMaxAgeMs){
  };
 }
 
+function bookTiming(current,previous){
+ const receiptGapMs=previous&&current.receivedAt>previous.receivedAt?current.receivedAt-previous.receivedAt:null;
+ const sourceBookAgeMs=current.sourceBookTime===null?null:current.receivedAt-current.sourceBookTime;
+ let sourceClockStatus='UNAVAILABLE';
+ if(current.sourceBookTime!==null){
+  const priorTime=previous?.sourceBookTime;
+  sourceClockStatus=priorTime==null?'FIRST':
+   current.sourceBookTime>priorTime?'ADVANCED':current.sourceBookTime===priorTime?'REPEATED':'REGRESSED';
+ }
+ return {receiptGapMs,sourceBookAgeMs,sourceClockStatus};
+}
+
+function summarizeBookTiming(observations){
+ const groups=new Map();
+ for(const {venue,phase,timing} of observations){
+  if(timing===null)continue;
+  const key=JSON.stringify([venue,phase]);
+  if(!groups.has(key))groups.set(key,{
+   venue,phase,books:0,receiptGaps:0,maxReceiptGapMs:null,sourceTimedBooks:0,maxSourceBookAgeMs:null,
+   repeatedSourceTimes:0,regressedSourceTimes:0
+  });
+  const group=groups.get(key);
+  group.books++;
+  if(timing.receiptGapMs!==null){
+   group.receiptGaps++;
+   group.maxReceiptGapMs=Math.max(group.maxReceiptGapMs??0,timing.receiptGapMs);
+  }
+  if(timing.sourceBookAgeMs!==null){
+   group.sourceTimedBooks++;
+   group.maxSourceBookAgeMs=Math.max(group.maxSourceBookAgeMs??0,timing.sourceBookAgeMs);
+  }
+  group.repeatedSourceTimes+=Number(timing.sourceClockStatus==='REPEATED');
+  group.regressedSourceTimes+=Number(timing.sourceClockStatus==='REGRESSED');
+ }
+ return [...groups.values()];
+}
+
 export function alignNbaPaperCaptures(books,gameStates,{liveMaxAgeMs=5000}={}){
  const samples=books?.scope==='NBA_PUBLIC_WINNER_BOOK_SERIES'?books.samples:
   books?.scope==='NBA_GAME_WINNER_DISCOVERY'?[books]:null;
@@ -46,9 +83,13 @@ export function alignNbaPaperCaptures(books,gameStates,{liveMaxAgeMs=5000}={}){
  const states=collectStates(gameStates.gameStates);
  const bookObservations=[];
  const statusCounts={};
+ let previous=new Map(),previousRound=0;
  for(const [index,sample] of samples.entries()){
+  const round=sample?.captureRound??index+1;
   if(sample?.scope!=='NBA_GAME_WINNER_DISCOVERY'||sample.dateEastern!==books.dateEastern||
-   !Array.isArray(sample.games))throw Error('INVALID_NBA_BOOK_SAMPLE');
+   !Array.isArray(sample.games)||!Number.isSafeInteger(round)||round<=previousRound)throw Error('INVALID_NBA_BOOK_SAMPLE');
+  if(round!==previousRound+1)previous.clear();
+  const current=new Map();
   for(const game of sample.games){
    if(!game?.bookAudit)continue;
    if(!nbaEvent(game.eventId)||!validTime(moment(game.startsAt)))throw Error('INVALID_NBA_BOOK_EVENT');
@@ -66,20 +107,27 @@ export function alignNbaPaperCaptures(books,gameStates,{liveMaxAgeMs=5000}={}){
     const usable=typeof marketId==='string'&&marketId===expectedBookId&&
      book?.status==='TWO_SIDED_DEPTH'&&validTime(receivedAt)&&['LIVE','SCHEDULED'].includes(game.phase);
     const context=usable?alignState(states.get(game.eventId)??[],game,boundary,liveMaxAgeMs):{status:'BOOK_UNAVAILABLE'};
+    const key=JSON.stringify([game.eventId,moment(game.startsAt),game.phase,venue,marketId,team]);
+    const clocks={receivedAt,sourceBookTime};
+    const timing=usable?bookTiming(clocks,previous.get(key)):null;
+    if(usable)current.set(key,clocks);
     statusCounts[context.status]=(statusCounts[context.status]??0)+1;
     bookObservations.push({
      sample:index+1,eventId:game.eventId,phase:game.phase,venue,marketId:marketId??null,...(team?{team}:{}),
      receivedAt:validTime(receivedAt)?receivedAt:null,sourceBookTime,
      comparisonClock:sourceBookTime===null?'RECEIPT':'SOURCE_BOOK_TIME',
      ...(venue==='Kalshi'?{bestAsk:usable?book.bestAsk??null:null}:{outcomes:usable?book.outcomes??null:null}),
-     context
+     context,timing
     });
    }
   }
+  previous=current;
+  previousRound=round;
  }
  return {
   mode:'NBA_PUBLIC_BOOK_GAME_STATE_ALIGNMENT',dateEastern:books.dateEastern,liveMaxAgeMs,
   samples:samples.length,gameStates:gameStates.gameStates.length,statusCounts,bookObservations,
+  bookTimingByVenueAndPhase:summarizeBookTiming(bookObservations),
   settlementEquivalenceVerified:false,eligibleForPaperEntry:false,ordersPlaced:0
  };
 }

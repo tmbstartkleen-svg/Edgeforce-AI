@@ -186,10 +186,57 @@ test('captures game state before books and uses earlier rounds for lagging book 
  assert.deepEqual(result.rounds.map(round=>round.status),['CAPTURED','CAPTURED']);
  assert.deepEqual(result.alignment.statusCounts,{PREGAME_CONTEXT:3,STATE_ARRIVED_LATER:1});
  assert.equal(result.alignment.bookObservations[3].context.stateReceivedAt,clock);
+ assert.deepEqual(result.alignment.bookObservations[3].timing,{
+  receiptGapMs:10000,sourceBookAgeMs:600,sourceClockStatus:'ADVANCED'
+ });
  assert.equal(result.books.settlementReviews.length,2);
  assert.ok(result.books.settlementReviews.every(row=>row.status==='EVIDENCE_INCOMPLETE'));
  assert.equal(result.publicRequests,16);
  assert.equal(result.eligibleForPaperEntry,false);
+});
+
+test('measures snapshot gaps and exchange clock age separately for exact consecutive books',()=>{
+ const before=fullBook(clock,clock+500);
+ const repeat=fullBook(clock,clock+11000);
+ const regressed=fullBook(clock-100,clock+22000);
+ const live=fullBook(clock+20000,clock+28000);
+ live.games[0].phase='LIVE';
+ const result=alignNbaPaperCaptures({
+  scope:'NBA_PUBLIC_WINNER_BOOK_SERIES',dateEastern:day,samples:[before,repeat,regressed,live]
+ },states());
+ const books=result.bookObservations.filter(row=>row.venue==='Polymarket US');
+ assert.deepEqual(books.map(row=>row.timing),[
+  {receiptGapMs:null,sourceBookAgeMs:500,sourceClockStatus:'FIRST'},
+  {receiptGapMs:10500,sourceBookAgeMs:11000,sourceClockStatus:'REPEATED'},
+  {receiptGapMs:11000,sourceBookAgeMs:22100,sourceClockStatus:'REGRESSED'},
+  {receiptGapMs:null,sourceBookAgeMs:8000,sourceClockStatus:'FIRST'}
+ ]);
+ assert.deepEqual(result.bookTimingByVenueAndPhase.filter(row=>row.phase==='SCHEDULED'),[
+  {venue:'Kalshi',phase:'SCHEDULED',books:3,receiptGaps:2,maxReceiptGapMs:11000,
+   sourceTimedBooks:0,maxSourceBookAgeMs:null,repeatedSourceTimes:0,regressedSourceTimes:0},
+  {venue:'Polymarket US',phase:'SCHEDULED',books:3,receiptGaps:2,maxReceiptGapMs:11000,
+   sourceTimedBooks:3,maxSourceBookAgeMs:22100,repeatedSourceTimes:1,regressedSourceTimes:1}
+ ]);
+});
+
+test('does not measure a consecutive receipt gap across a failed capture round or unusable book',async()=>{
+ let round=0,now=clock;
+ const result=await captureNbaPublicPaperTape({day,sampleCount:3,
+  captureStates:async ()=>{
+   if(++round===2)throw Error('SOURCE_UNAVAILABLE');
+   return capturedState(now);
+  },
+  readBooks:async ()=>{
+   const sample=fullBook(now-100,now+500);
+   if(round===3)sample.games[0].bookAudit.kalshi.MIA.status='INCOMPLETE_DEPTH';
+   return sample;
+  },
+  wait:async milliseconds=>{now+=milliseconds;}
+ });
+ assert.deepEqual(result.books.samples.map(sample=>sample.captureRound),[1,3]);
+ assert.equal(result.alignment.bookObservations[2].timing,null);
+ assert.equal(result.alignment.bookObservations[3].timing.receiptGapMs,null);
+ assert.equal(result.alignment.bookObservations[3].timing.sourceClockStatus,'FIRST');
 });
 
 test('retains completed rounds and stops before an exchange read after an ESPN rate limit',async()=>{

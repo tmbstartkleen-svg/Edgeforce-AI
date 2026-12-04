@@ -35,7 +35,7 @@ export async function captureNbaPublicPaperTape({
   }
 
   const bookSnapshot=await readBooks(day,{includeBooks:true,includeTerms:true,includeFees:true,fetchImpl,now:clock});
-  samples.push(bookSnapshot);
+  samples.push({...bookSnapshot,captureRound:round});
   publicRequests+=bookSnapshot.publicRequests;
   rateLimited=bookSnapshot.rateLimited;
   const openGames=bookSnapshot.games.filter(game=>['SCHEDULED','LIVE'].includes(game.phase));

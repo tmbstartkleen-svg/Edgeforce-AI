@@ -55,4 +55,6 @@ Use `--terms` to retain the Kalshi primary and secondary rules for each team and
 
 The coordinated public capture and the `--terms --samples=3` slate report track settlement review by team selection across passes. Each row shows the sampled contract IDs and term fingerprints. It flags rule revisions, changed contract identities, and gaps in the captured evidence.
 
+The coordinated public capture reports receipt gaps for the same book in consecutive rounds, along with quote age and repeated or regressing source timestamps where the source clock is available. The report breaks out pregame and live timings by venue. Receipt gaps measure the time between public snapshots, during which brief price moves can go unseen.
+
 Use `--fees` to record the NBA series fee type and multiplier from Kalshi, any event-level overrides returned in its catalog, and the listed Polymarket US market coefficient. This adds one public series request per pass and is included in the coordinated public capture. Missing fields stay unset, and participant fee verification remains separate from these public records.
