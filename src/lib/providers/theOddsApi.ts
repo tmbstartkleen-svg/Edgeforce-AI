@@ -37,7 +37,8 @@ const sleep=(ms:number)=>new Promise(resolve=>setTimeout(resolve,ms));
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
 export function theOddsApiPreflightOnly(){
- return process.env.THE_ODDS_API_PREFLIGHT_ONLY==='true'||process.env.DEPLOYMENT_ENV==='production'||process.env.VERCEL_ENV==='production';
+ return process.env.THE_ODDS_API_NBA_DAILY_ENABLED==='true'||process.env.THE_ODDS_API_PREFLIGHT_ONLY==='true'||
+  process.env.DEPLOYMENT_ENV==='production'||process.env.VERCEL_ENV==='production';
 }
 
 function settings(config:Pick<ProviderConfig,'apiKey'|'timeoutMs'|'maxAgeMin'>):Settings{
@@ -238,7 +239,7 @@ function boardDiagnostics(requests:ProviderRequestDiagnostic[],quota:Quota,failu
 
 type BudgetBlock={error:string;status:number;kind:ProviderFailureKind};
 const nbaProbeSport='basketball_nba';
-async function loadBoard(options:Settings,deadline:number,nbaProbe=false):Promise<TheOddsApiResult>{
+async function loadBoard(options:Settings,deadline:number,nbaProbe?:{canSpend?:()=>boolean}):Promise<TheOddsApiResult>{
  const warnings:string[]=[],attempts:TheOddsApiAttempt[]=[],requests:ProviderRequestDiagnostic[]=[];
  let quota:Quota={};
  const fail=(error:string,status=503,retryAfterMs=options.failureCacheMs,failureKind?:ProviderFailureKind):TheOddsApiResult=>({
@@ -250,7 +251,7 @@ async function loadBoard(options:Settings,deadline:number,nbaProbe=false):Promis
   if(deadline-Date.now()<MIN_REQUEST_BUDGET_MS)return {error:'The Odds API batch deadline reached; no further paid request started',status:504,kind:'DEADLINE'};
   if(quota.remaining===undefined)return {error:'THE_ODDS_API_QUOTA_UNVERIFIED: no paid request permitted without a valid remaining-credit header',status:503,kind:'QUOTA_UNVERIFIED'};
   if(quota.remaining-cost<options.reserve)return {error:`THE_ODDS_API_CREDIT_RESERVE: ${quota.remaining} remaining cannot cover estimated cost ${cost} and preserve ${options.reserve} reserved credits`,status:503,kind:'CREDIT_RESERVE'};
-  if(options.preflightOnly)return {error:'THE_ODDS_API_CREDIT_PAUSED: production release is in preflight-only mode',status:503,kind:'CREDIT_PAUSED'};
+  if(options.preflightOnly)return {error:'THE_ODDS_API_CREDIT_PAUSED: the odds board is in preflight-only mode',status:503,kind:'CREDIT_PAUSED'};
   return null;
  };
  const blockedRequest=(stage:ProviderRequestDiagnostic['stage'],endpointCode:ProviderRequestDiagnostic['endpoint'],block:BudgetBlock)=>{
@@ -282,6 +283,8 @@ async function loadBoard(options:Settings,deadline:number,nbaProbe=false):Promis
  const activeSports=catalog.data.filter(x=>x&&typeof x==='object'&&typeof x.key==='string'&&x.key.trim()&&x.active!==false&&!x.has_outrights);
  if(nbaProbe){
   if(!activeSports.some(sport=>sport.key===nbaProbeSport))return fail('NBA is unavailable in the active sports catalog',503,options.failureCacheMs,'NO_MARKETS');
+  if(nbaProbe.canSpend&&!nbaProbe.canSpend())return fail(
+   'The Eastern date changed before the NBA request could start',503,options.failureCacheMs,'DEADLINE');
   const result=await paid('BOOTSTRAP',nbaProbeSport,`/sports/${nbaProbeSport}/odds`,{
    bookmakers:'draftkings,fanduel',markets:'h2h',oddsFormat:'american',dateFormat:'iso'
   });
@@ -369,11 +372,11 @@ function configurationFailure(error:string):TheOddsApiResult{
 }
 
 // Operator-only diagnostic. Public board and scheduled ingestion use fetchTheOddsApiBoard.
-export async function probeTheOddsApiNba(apiKey:string):Promise<TheOddsApiResult>{
+export async function probeTheOddsApiNba(apiKey:string,canSpend?:()=>boolean):Promise<TheOddsApiResult>{
  if(!validKey(apiKey))return configurationFailure('THE_ODDS_API_KEY is not configured or valid');
  const options=settings({apiKey,timeoutMs:7000,maxAgeMin:20});
  return loadBoard({...options,baseUrl:'https://api.the-odds-api.com/v4',preflightOnly:false,
-  reserve:Math.max(25,options.reserve)},Date.now()+options.batchBudgetMs,true);
+  reserve:Math.max(25,options.reserve)},Date.now()+options.batchBudgetMs,{canSpend});
 }
 
 export async function fetchTheOddsApiBoard(config:ProviderConfig):Promise<TheOddsApiResult>{

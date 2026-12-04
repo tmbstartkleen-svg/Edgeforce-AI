@@ -68,7 +68,9 @@ export async function fetchProviderJson<T=unknown>(config:ProviderConfig):Promis
   if(process.env.THE_ODDS_API_NBA_DAILY_ENABLED==='true'){
    const snapshot=await import('./nbaDailyOdds').then(module=>module.readNbaDailyOdds(config.maxAgeMin)).catch(()=>null);
    if(snapshot)return {ok:true,providerId:config.id,providerName:config.name,capability:config.capability,
-    latencyMs:Date.now()-started,receivedAt:snapshot.observedAt,status:200,data:snapshot.data as T};
+    latencyMs:Date.now()-started,receivedAt:snapshot.observedAt,status:200,data:snapshot.data as T,
+    diagnostics:{schemaVersion:1,requests:[],cacheHit:true,
+     cacheAgeMs:Date.now()-Date.parse(snapshot.observedAt),quotaEvidence:'UNAVAILABLE'}};
   }
   const result=await fetchTheOddsApiBoard(config);
   const quota=[

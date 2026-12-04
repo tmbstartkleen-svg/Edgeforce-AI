@@ -8,6 +8,11 @@ const nbaClock=new Intl.DateTimeFormat('en-US',{
 const BOOKS=['DraftKings','FanDuel'];
 const MAX_AGE_MIN=20;
 
+function easternDate(at:Date){
+ const {year,month,day}=Object.fromEntries(nbaClock.formatToParts(at).map(({type,value})=>[type,value]));
+ return `${year}-${month}-${day}`;
+}
+
 function currentQuotes(events:unknown[],receivedAt:string,now=Date.now(),maxAgeMin=MAX_AGE_MIN){
  const received=Date.parse(receivedAt);
  if(events.length>100||!Number.isFinite(received)||received>now||now-received>maxAgeMin*60000)return [];
@@ -30,11 +35,10 @@ function currentQuotes(events:unknown[],receivedAt:string,now=Date.now(),maxAgeM
 
 // The single row is both the daily credit claim and current snapshot. A failed
 // or interrupted request keeps its claim because the provider may have billed it.
-export async function collectNbaDailyOdds(apiKey:string,at=new Date()){
+export async function collectNbaDailyOdds(apiKey:string,clock=()=>new Date()){
  const sql=db();
  if(!sql||!apiKey)return {status:'UNCONFIGURED' as const};
- const {year,month,day}=Object.fromEntries(nbaClock.formatToParts(at).map(({type,value})=>[type,value]));
- const sessionDay=`${year}-${month}-${day}`;
+ const sessionDay=easternDate(clock());
  const claimed=await sql.begin(async tx=>{
   await tx`set local client_min_messages to warning`;
   await tx`select pg_advisory_xact_lock(hashtextextended('edgeforce-nba-daily-odds-v1',0))`;
@@ -50,7 +54,7 @@ export async function collectNbaDailyOdds(apiKey:string,at=new Date()){
  });
  if(claimed.length!==1)return {status:'ALREADY_CLAIMED' as const};
 
- const result=await probeTheOddsApiNba(apiKey);
+ const result=await probeTheOddsApiNba(apiKey,()=>easternDate(clock())===sessionDay);
  const observedAt=result.diagnostics.requests.find(request=>request.endpoint==='SPORT_ODDS')?.observedAt;
  const quotes=result.ok&&observedAt?currentQuotes(result.data,observedAt):[];
  const receipt={

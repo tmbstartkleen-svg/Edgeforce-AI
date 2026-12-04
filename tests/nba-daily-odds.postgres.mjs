@@ -33,7 +33,7 @@ try{
  await test('one credit claim per Eastern day persists across instances and the snapshot preserves source timestamps',async()=>{
   starts=0;
   results=[event];
-  const day=new Date('2026-12-04T04:59:59Z');
+  const day=()=>new Date('2026-12-04T04:59:59Z');
   const claims=await Promise.all(Array.from({length:14},(_,i)=>(i%2?collector:reader).collectNbaDailyOdds('fixture',day)));
   assert.equal(starts,1);
   const published=claims.filter(claim=>claim.status==='PUBLISHED');
@@ -58,7 +58,7 @@ try{
 
   const loneBook={...event,bookmakers:[event.bookmakers[0]]};
   results=[loneBook];
-  const nextDay=new Date('2026-12-04T05:00:00Z');
+  const nextDay=()=>new Date('2026-12-04T05:00:00Z');
   assert.equal((await collector.collectNbaDailyOdds('fixture',nextDay)).status,'NO_CURRENT_PAIRS');
   assert.equal((await reader.collectNbaDailyOdds('fixture',nextDay)).status,'ALREADY_CLAIMED');
   assert.equal((await reader.collectNbaDailyOdds('fixture',day)).status,'ALREADY_CLAIMED');
@@ -69,7 +69,7 @@ try{
  await test('a provider policy block has a distinct receipt and consumes the daily claim',async()=>{
   failureKind='CREDIT_RESERVE';
   starts=0;
-  const day=new Date('2026-12-05T05:00:00Z');
+  const day=()=>new Date('2026-12-05T05:00:00Z');
   assert.deepEqual(await collector.collectNbaDailyOdds('fixture',day),{
    status:'PROVIDER_BLOCKED',failureKind:'CREDIT_RESERVE',paidRequestAttempted:false,
    creditsUsed:null,remainingCredits:24,
@@ -77,6 +77,73 @@ try{
   assert.equal((await reader.collectNbaDailyOdds('fixture',day)).status,'ALREADY_CLAIMED');
   assert.equal(await reader.readNbaDailyOdds(20),null);
   assert.equal(starts,1);
+ });
+
+ await test('the shared snapshot reaches the odds panel without public reads spending credits',async t=>{
+  const previousFlag=process.env.THE_ODDS_API_NBA_DAILY_ENABLED;
+  process.env.THE_ODDS_API_NBA_DAILY_ENABLED='true';
+  t.after(()=>{
+   if(previousFlag===undefined)delete process.env.THE_ODDS_API_NBA_DAILY_ENABLED;
+   else process.env.THE_ODDS_API_NBA_DAILY_ENABLED=previousFlag;
+  });
+  const apiKey='fixture';
+  let clockTime='2026-12-07T04:59:59Z';
+  const clock=()=>new Date(clockTime);
+  const paidRequests=[];
+  let crossMidnight=false;
+  t.mock.method(globalThis,'fetch',async input=>{
+   const path=new URL(input).pathname;
+   if(path==='/v4/sports/'){
+    if(crossMidnight)clockTime='2026-12-07T05:00:00Z';
+    return Response.json([{key:'basketball_nba',active:true}],{
+     headers:{'x-requests-remaining':'499','x-requests-last':'0'},
+    });
+   }
+   assert.equal(path,'/v4/sports/basketball_nba/odds');
+   paidRequests.push(path);
+   return Response.json([event],{
+    headers:{'x-requests-remaining':'498','x-requests-last':'1'},
+   });
+  });
+  const config={id:'the-odds-api',name:'The Odds API',capability:'ODDS',url:'the-odds-api://live-board',
+   apiKey,enabled:true,priority:1,timeoutMs:7000,maxAgeMin:20,marketRole:'PUBLIC',consensusWeight:1};
+  const adapterOverrides={'../db':{db:()=>sql}};
+  const {fetchProviderJson}=loadProvider('http',adapterOverrides);
+  const {collectNbaDailyOdds}=loadProvider('nbaDailyOdds',adapterOverrides);
+
+  assert.equal((await fetchProviderJson(config)).diagnostics.failureKind,'CREDIT_PAUSED');
+  assert.equal(paidRequests.length,0);
+
+  crossMidnight=true;
+  const rollover=await collectNbaDailyOdds(apiKey,clock);
+  assert.equal(rollover.status,'PROVIDER_BLOCKED');
+  assert.equal(rollover.failureKind,'DEADLINE');
+  assert.equal(rollover.paidRequestAttempted,false);
+  crossMidnight=false;
+  assert.equal((await collectNbaDailyOdds(apiKey,clock)).status,'PUBLISHED');
+  assert.equal((await collectNbaDailyOdds(apiKey,clock)).status,'ALREADY_CLAIMED');
+
+  const {fetchNormalizedOdds}=loadProvider('odds',{
+   ...adapterOverrides,'./config':{configuredProviders:()=>[config]},
+   './healthStore':{loadProviderHealthStates:async()=>new Map(),recordProviderResult:async()=>{}},
+  });
+  const panel=await fetchNormalizedOdds();
+  assert.equal(panel.mode,'live');
+  assert.equal(panel.degraded,true);
+  assert.equal(panel.panelMarkets.length,4);
+  assert.equal(panel.markets.length,2);
+  assert.ok(panel.panelMarkets.every(quote=>quote.sourceTimestamp===originalTime));
+  for(const quote of panel.markets){
+   assert.equal(quote.consensus.bookCount,2);
+   assert.equal(quote.consensus.providerCount,1);
+  }
+  assert.equal(panel.attempts[0].diagnostics.cacheHit,true);
+  assert.deepEqual(panel.attempts[0].diagnostics.requests,[]);
+
+  const started={...event,commence_time:new Date(Date.now()-60000).toISOString()};
+  await sql`update public.edgeforce_nba_daily_odds_v1 set events=${sql.json([started])}`;
+  assert.equal((await fetchProviderJson(config)).diagnostics.failureKind,'CREDIT_PAUSED');
+  assert.equal(paidRequests.length,1);
  });
 }finally{
  await sql`drop table if exists public.edgeforce_nba_daily_odds_v1`;
