@@ -13,6 +13,11 @@ on:
         type: boolean
         required: true
         default: false
+      stage_snapshot:
+        description: Verify collection and board readback in a disposable database
+        type: boolean
+        required: true
+        default: false
   push:
     branches: [main]
     paths: [.github/workflows/nba-odds-credit-probe.yml]
@@ -27,7 +32,7 @@ concurrency:
 jobs:
   probe:
     if: >-
-      github.run_attempt == 1 &&
+      github.run_attempt == 1 && !inputs.stage_snapshot &&
       ((github.event_name == 'workflow_dispatch' && inputs.catalog_only && !inputs.use_one_credit) ||
       (github.ref == 'refs/heads/main' && !inputs.catalog_only &&
       (inputs.use_one_credit || (github.event_name == 'push' &&
@@ -55,3 +60,71 @@ jobs:
             args+=(--catalog-only)
           fi
           node "$RUNNER_TEMP/nba-odds-probe/scripts/probe-the-odds-api-nba.js" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  staging:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      inputs.stage_snapshot && inputs.use_one_credit && !inputs.catalog_only
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      snapshot-postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture-local-only
+          POSTGRES_DB: edgeforce_nba_staging
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fixture -d edgeforce_nba_staging"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://fixture:fixture-local-only@127.0.0.1:5432/edgeforce_nba_staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - name: Check for a previous staging credit attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          day=$(TZ=America/New_York date +%F)
+          since=$(date -u -d '36 hours ago' +%FT%TZ)
+          runs=$(gh api --method GET --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/nba-odds-credit-probe.yml/runs" \
+            -f event=workflow_dispatch -f created=">=$since" -F per_page=100 \
+            --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID and .status == \"completed\") | .id")
+          while IFS= read -r run; do
+            [ -n "$run" ] || continue
+            attempts=$(gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" \
+              -f filter=all -F per_page=100 \
+              --jq '.jobs[] | select(.name=="staging") | .steps[] |
+              select(.name=="Collect one staging snapshot" and .started_at!=null and .conclusion!="skipped") |
+              [.started_at,.completed_at] | .[] | select(.!=null)')
+            while IFS= read -r time; do
+              [ -n "$time" ] || continue
+              if [ "$(TZ=America/New_York date -d "$time" +%F)" = "$day" ]; then
+                echo "::error::A staging credit attempt has already started today."
+                exit 1
+              fi
+            done <<< "$attempts"
+          done <<< "$runs"
+      - name: Collect one staging snapshot
+        env:
+          THE_ODDS_API_KEY: ${{ secrets.THE_ODDS_API_KEY }}
+        run: |
+          set -o pipefail
+          npm --silent run odds:collect-nba -- --use-one-credit | tee "$RUNNER_TEMP/staging-collection.json"
+      - name: Verify isolated board readback
+        env:
+          THE_ODDS_API_NBA_DAILY_ENABLED: "true"
+        run: |
+          set -o pipefail
+          node scripts/verify-nba-daily-staging.mjs "$RUNNER_TEMP/staging-collection.json" | tee -a "$GITHUB_STEP_SUMMARY"
