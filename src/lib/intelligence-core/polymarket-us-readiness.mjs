@@ -156,7 +156,8 @@ export async function retailReadAuthHeaders(env, path, now = Date.now()) {
   const keyId = env.POLYMARKET_US_KEY_ID;
   const secret = env.POLYMARKET_US_SECRET_KEY;
   if (typeof keyId !== 'string' || !keyId || typeof secret !== 'string' || !secret) fail('POLYMARKET_US_KEYS_REQUIRED', 503);
-  if (path !== '/v1/account/balances') fail('INVALID_READ_AUTH_REQUEST');
+  if (path !== '/v1/account/balances' && path !== '/v1/ws/markets') fail('INVALID_READ_AUTH_REQUEST');
+  if (!Number.isSafeInteger(now) || now < 1) fail('INVALID_AUTH_TIMESTAMP');
   let decoded;
   try { decoded = Uint8Array.from(atob(secret), c => c.charCodeAt(0)); }
   catch { fail('POLYMARKET_US_KEY_FORMAT_INVALID', 503); }

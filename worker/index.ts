@@ -8,6 +8,7 @@ import {d1OddsSourceRegistry} from './d1-odds-source-registry';
 import {d1SportsbookOpportunityReview} from './d1-sportsbook-opportunity-review';
 import {predictionCatalogGateway} from './prediction-public-catalog';
 import {predictionOrderbookGateway} from './prediction-orderbook-review';
+import {nbaStreamProofGateway} from './nba-exchange-stream-proof';
 import {predictionWatchLedger} from './prediction-watch-ledger';
 import {predictionLaunchAudit} from './prediction-launch-audit';
 export {AtlasMissionRoom} from './atlas-mission-room';
@@ -105,6 +106,7 @@ const worker={
   if(pathname==='/api/operations/prediction-launch-audit')return predictionLaunchAudit(request,env);
   if(pathname==='/api/operations/prediction-watches')return predictionWatchLedger(request,env);
   if(pathname==='/api/operations/prediction-orderbooks')return predictionOrderbookGateway(request,env);
+  if(pathname==='/api/operations/nba-stream-proof')return nbaStreamProofGateway(request,env);
   if(pathname==='/api/operations/prediction-catalog')return predictionCatalogGateway(request,env);
   if(pathname==='/api/operations/sportsbook-opportunities')return d1SportsbookOpportunityReview(request,env);
   if(pathname==='/api/operations/odds-source-registry')return d1OddsSourceRegistry(request,env);
