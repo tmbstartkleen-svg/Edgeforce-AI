@@ -42,6 +42,7 @@
     "KALSHI_MAX_PAGES": "1",
     "KALSHI_MARKET_PAGE_LIMIT": "150",
     "POLYMARKET_ENABLED": "true",
+    "PREDICTION_US_ORDERBOOK_ENABLED": "true",
     "POLYMARKET_GAMMA_URL": "https://gamma-api.polymarket.com/markets?closed=false&limit=150&order=volumeNum&ascending=false",
     "POLYMARKET_TIMEOUT_MS": "8000",
     "PREDICTION_MARKET_MAX_CONTRACTS": "300",
