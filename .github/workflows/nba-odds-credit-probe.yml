@@ -23,6 +23,11 @@ on:
         type: boolean
         required: true
         default: false
+      audit_secondary:
+        description: Compare a fresh stored NBA snapshot with SportsGameOdds
+        type: boolean
+        required: true
+        default: false
   push:
     branches: [main]
     paths: [.github/workflows/nba-odds-credit-probe.yml]
@@ -37,7 +42,7 @@ concurrency:
 jobs:
   probe:
     if: >-
-      github.run_attempt == 1 && !inputs.stage_snapshot && !inputs.production_snapshot &&
+      github.run_attempt == 1 && !inputs.stage_snapshot && !inputs.production_snapshot && !inputs.audit_secondary &&
       ((github.event_name == 'workflow_dispatch' && inputs.catalog_only && !inputs.use_one_credit) ||
       (github.ref == 'refs/heads/main' && !inputs.catalog_only &&
       (inputs.use_one_credit || (github.event_name == 'push' &&
@@ -69,7 +74,7 @@ jobs:
   staging:
     if: >-
       github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
-      inputs.stage_snapshot && inputs.use_one_credit && !inputs.catalog_only && !inputs.production_snapshot
+      inputs.stage_snapshot && inputs.use_one_credit && !inputs.catalog_only && !inputs.production_snapshot && !inputs.audit_secondary
     permissions:
       contents: read
       actions: read
@@ -138,7 +143,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
       github.ref == 'refs/heads/main' && inputs.production_snapshot &&
-      inputs.use_one_credit && !inputs.catalog_only && !inputs.stage_snapshot
+      inputs.use_one_credit && !inputs.catalog_only && !inputs.stage_snapshot && !inputs.audit_secondary
     runs-on: ubuntu-latest
     timeout-minutes: 8
     env:
@@ -169,3 +174,25 @@ jobs:
         run: |
           set -o pipefail
           node scripts/verify-nba-daily-snapshot.mjs "$RUNNER_TEMP/production-collection.json" --production | tee -a "$GITHUB_STEP_SUMMARY"
+
+  secondary-audit:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      inputs.audit_secondary && !inputs.catalog_only && !inputs.use_one_credit &&
+      !inputs.stage_snapshot && !inputs.production_snapshot
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - run: node --test tests/nba-upstream-review.test.mjs
+      - name: Audit the second NBA source
+        env:
+          DATABASE_URL: ${{ secrets.EDGEFORCE_DATABASE_URL || secrets.DATABASE_URL }}
+          SPORTS_GAME_ODDS_API_KEY: ${{ secrets.SPORTS_GAME_ODDS_API_KEY }}
+        run: |
+          set -o pipefail
+          node scripts/check-nba-upstream.mjs | tee -a "$GITHUB_STEP_SUMMARY"
