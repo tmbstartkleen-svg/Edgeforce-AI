@@ -67,12 +67,49 @@ test('only reads official public endpoints and confirms positive size on both si
    offers:[{px:{currency:'USD',value:'0.48'},qty:'5'},{px:{currency:'CAD',value:'0.48'},qty:'5'}]
   }});
  };
- const result=await readNbaExchangeSlate(date,{fetchImpl,includeBooks:true});
+ const received=Date.parse(start)+1250;
+ const result=await readNbaExchangeSlate(date,{fetchImpl,includeBooks:true,now:()=>received});
  assert.equal(calls.length,6);
  assert.equal(result.gamesWithTwoSidedDepth,1);
  assert.equal(result.games[0].bookAudit.kalshi.WAS.yesDepthLevels,1);
  assert.equal(result.games[0].bookAudit.kalshi.WAS.noDepthLevels,1);
  assert.equal(result.games[0].bookAudit.polymarketUS.offers,1);
+ const {kalshi,polymarketUS}=result.games[0].bookAudit;
+ assert.deepEqual(kalshi.WAS.bestAsk,{pricePerPayoutDollar:.45,availableSize:2});
+ assert.deepEqual(kalshi.WAS.bestBid,{pricePerPayoutDollar:.4,availableSize:5.25});
+ assert.equal(kalshi.WAS.sourceBookTime,null);
+ assert.equal(kalshi.WAS.receivedAt,new Date(received).toISOString());
+ assert.deepEqual(polymarketUS.outcomes.long,{team:'MIA',outcomeId:'128',
+  bestBid:{pricePerPayoutDollar:.45,availableSize:3},bestAsk:{pricePerPayoutDollar:.48,availableSize:5},askSource:'LONG_OFFER'
+ });
+ assert.deepEqual(polymarketUS.outcomes.short,{team:'WAS',outcomeId:'217',
+  bestBid:{pricePerPayoutDollar:.52,availableSize:5},bestAsk:{pricePerPayoutDollar:.55,availableSize:3},askSource:'OPPOSITE_LONG_BID'
+ });
+ assert.equal(polymarketUS.sourceBookAgeMs,1250);
  assert.equal(result.ordersPlaced,0);
  assert.equal(result.paidOddsApiCreditsSpent,0);
+});
+
+test('withholds conflicting top levels and keeps receipt time distinct from an invalid source clock',async()=>{
+ const received=Date.parse(start);
+ const fetchImpl=async raw=>{
+  const url=new URL(raw);
+  if(url.hostname==='site.api.espn.com')return Response.json(data.espn);
+  if(url.pathname.endsWith('/events'))return Response.json(url.hostname==='gateway.polymarket.us'?data.polymarketUS:data.kalshi);
+  if(url.hostname==='api.elections.kalshi.com')return Response.json({
+   orderbook_fp:{yes_dollars:[['0.60','5']],no_dollars:[['0.45','4'],['0.45','3']]}
+  });
+  return Response.json({marketData:{marketSlug,state:'MARKET_STATE_OPEN',transactTime:new Date(received+1).toISOString(),
+   bids:[{px:{currency:'USD',value:'0.50'},qty:'3'}],offers:[{px:{currency:'USD',value:'0.47'},qty:'2'}]
+  }});
+ };
+ const r=await readNbaExchangeSlate(date,{fetchImpl,includeBooks:true,now:()=>received});
+ const {kalshi,polymarketUS}=r.games[0].bookAudit;
+ assert.equal(r.gamesWithTwoSidedDepth,0);
+ assert.equal(kalshi.WAS.status,'INCONSISTENT_BOOK');
+ assert.equal(kalshi.WAS.bestAsk,null);
+ assert.equal(polymarketUS.status,'INCONSISTENT_BOOK');
+ assert.equal(polymarketUS.outcomes,null);
+ assert.equal(polymarketUS.receivedAt,new Date(received).toISOString());
+ assert.equal(polymarketUS.sourceBookTime,null);
 });

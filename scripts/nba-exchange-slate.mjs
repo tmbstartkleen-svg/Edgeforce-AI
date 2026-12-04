@@ -127,43 +127,85 @@ async function getJSON(fetchImpl,url){
 }
 
 function pricedLevels(levels,{price,quantity,scale=1}){
- const valid=(value,maximum)=>['number','string'].includes(typeof value)&&/^\d+(?:\.\d+)?$/.test(String(value))&&
-  Number(value)>0&&Number(value)<maximum;
- return array(levels).filter(row=>row&&valid(price(row),scale)&&valid(quantity(row),Infinity)).length;
+ const positive=value=>['number','string'].includes(typeof value)&&/^\d+(?:\.\d+)?$/.test(String(value))&&
+  Number.isFinite(Number(value))&&Number(value)>0;
+ return array(levels).flatMap(row=>{
+  if(!row)return [];
+  const p=price(row),size=quantity(row);
+  if(!positive(p)||Number(p)>=scale||!positive(size))return [];
+  const ticks=Math.round(Number(p)*10000/scale);
+  if(ticks<=0||ticks>=10000||Math.abs(ticks-Number(p)*10000/scale)>1e-8)return [];
+  return [{price:ticks,size:Number(size)}];
+ });
 }
 
-async function auditBooks(game,fetchImpl){
+function bestLevel(levels,isAsk){
+ let best=null,ambiguous=false;
+ for(const level of levels){
+  if(!best||(isAsk?level.price<best.price:level.price>best.price)){
+   best=level;ambiguous=false;
+  }else if(level.price===best.price&&level.size!==best.size)ambiguous=true;
+ }
+ return {level:ambiguous?null:best,ambiguous};
+}
+
+const opposite=level=>level&&{price:10000-level.price,size:level.size};
+const usd=level=>level&&{pricePerPayoutDollar:level.price/10000,availableSize:level.size};
+const bookStatus=(bid,ask,ambiguous)=>ambiguous||bid&&ask&&bid.price>ask.price?'INCONSISTENT_BOOK':
+ bid&&ask?'TWO_SIDED_DEPTH':'INCOMPLETE_DEPTH';
+
+async function bookReceipt(fetchImpl,url,now){
+ const body=await getJSON(fetchImpl,url);
+ return {body,receivedAt:new Date(now()).toISOString()};
+}
+
+async function auditBooks(game,fetchImpl,now){
  const sides=Object.entries(game.kalshi.tickerByTeam);
  const results=await Promise.allSettled([
-  ...sides.map(([,ticker])=>getJSON(fetchImpl,'https://api.elections.kalshi.com/trade-api/v2/markets/'+encodeURIComponent(ticker)+'/orderbook')),
-  getJSON(fetchImpl,'https://gateway.polymarket.us/v1/markets/'+encodeURIComponent(game.polymarketUS.marketSlug)+'/book')
+  ...sides.map(([,ticker])=>bookReceipt(fetchImpl,'https://api.elections.kalshi.com/trade-api/v2/markets/'+encodeURIComponent(ticker)+'/orderbook',now)),
+  bookReceipt(fetchImpl,'https://gateway.polymarket.us/v1/markets/'+encodeURIComponent(game.polymarketUS.marketSlug)+'/book',now)
  ]);
- const byTeam=Object.fromEntries(sides.map(([teamCode],i)=>{
+ const byTeam=Object.fromEntries(sides.map(([teamCode,ticker],i)=>{
   const response=results[i];
-  if(response.status!=='fulfilled')return [teamCode,{status:'UNAVAILABLE'}];
-  const fp=response.value?.orderbook_fp,legacy=response.value?.orderbook;
+  if(response.status!=='fulfilled')return [teamCode,{ticker,status:'UNAVAILABLE'}];
+  const {body,receivedAt}=response.value;
+  const fp=body?.orderbook_fp,legacy=body?.orderbook;
   const level=(name)=>{
    const fixed=fp?.[name+'_dollars'];
    const rows=array(Array.isArray(fixed)?fixed:legacy?.[name]).filter(row=>Array.isArray(row)&&row.length===2);
    return pricedLevels(rows,{price:row=>row[0],quantity:row=>row[1],scale:Array.isArray(fixed)?1:100});
   };
-  const yesDepthLevels=level('yes'),noDepthLevels=level('no');
-  return [teamCode,{status:yesDepthLevels&&noDepthLevels?'TWO_SIDED_DEPTH':'INCOMPLETE_DEPTH',yesDepthLevels,noDepthLevels}];
+  const yes=level('yes'),no=level('no');
+  const bid=bestLevel(yes,false),oppositeBid=bestLevel(no,false);
+  const ask=opposite(oppositeBid.level);
+  const status=bookStatus(bid.level,ask,bid.ambiguous||oppositeBid.ambiguous);
+  return [teamCode,{
+   ticker,status,receivedAt,sourceBookTime:null,yesDepthLevels:yes.length,noDepthLevels:no.length,
+   bestBid:status==='INCONSISTENT_BOOK'?null:usd(bid.level),
+   bestAsk:status==='INCONSISTENT_BOOK'?null:usd(ask),askSource:'OPPOSITE_NO_BID'
+  }];
  }));
  const polyResult=results[2];
- const book=polyResult.status==='fulfilled'?polyResult.value?.marketData:null;
+ const receivedAt=polyResult.status==='fulfilled'?polyResult.value.receivedAt:null;
+ const book=polyResult.status==='fulfilled'?polyResult.value.body?.marketData:null;
  const verified=book?.marketSlug===game.polymarketUS.marketSlug&&book?.state==='MARKET_STATE_OPEN';
- const levels=(key)=>verified?pricedLevels(book[key],{price:row=>row.px?.currency==='USD'?row.px.value:null,quantity:row=>row.qty}):0;
+ const levels=(key)=>verified?pricedLevels(book[key],{price:row=>row.px?.currency==='USD'?row.px.value:null,quantity:row=>row.qty}):[];
  const bids=levels('bids'),offers=levels('offers');
- const observedAt=new Date().toISOString();
- const bookTime=time(book?.transactTime);
- return {observedAt,kalshi:byTeam,polymarketUS:{
-  status:verified?(bids&&offers?'TWO_SIDED_DEPTH':'INCOMPLETE_DEPTH'):'UNAVAILABLE_OR_MISMATCHED',
-  bids,offers,sourceBookTime:verified&&Number.isFinite(bookTime)&&bookTime<=Date.parse(observedAt)?book.transactTime:null
+ const bestBid=bestLevel(bids,false),bestAsk=bestLevel(offers,true);
+ const status=verified?bookStatus(bestBid.level,bestAsk.level,bestBid.ambiguous||bestAsk.ambiguous):'UNAVAILABLE_OR_MISMATCHED';
+ const ageMs=Date.parse(receivedAt)-time(book?.transactTime);
+ const sourceBookTime=verified&&Number.isFinite(ageMs)&&ageMs>=0?book.transactTime:null;
+ const outcomes=status==='INCONSISTENT_BOOK'||!verified?null:{
+  long:{...game.polymarketUS.long,bestBid:usd(bestBid.level),bestAsk:usd(bestAsk.level),askSource:'LONG_OFFER'},
+  short:{...game.polymarketUS.short,bestBid:usd(opposite(bestAsk.level)),bestAsk:usd(opposite(bestBid.level)),askSource:'OPPOSITE_LONG_BID'}
+ };
+ return {observedAt:new Date(now()).toISOString(),kalshi:byTeam,polymarketUS:{
+  marketSlug:game.polymarketUS.marketSlug,status,receivedAt,
+  bids:bids.length,offers:offers.length,sourceBookTime,sourceBookAgeMs:sourceBookTime?ageMs:null,outcomes
  }};
 }
 
-export async function readNbaExchangeSlate(day,{fetchImpl=fetch,includeBooks=false}={}){
+export async function readNbaExchangeSlate(day,{fetchImpl=fetch,includeBooks=false,now=Date.now}={}){
  dayKey(day);
  const requests=[
   ['espn','https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates='+day.replaceAll('-','')],
@@ -179,14 +221,14 @@ export async function readNbaExchangeSlate(day,{fetchImpl=fetch,includeBooks=fal
   // One NBA slate has at most 15 simultaneous team pairings. Bound the pass
   // and complete each game's independent reads before moving to the next.
   for(const game of matched.slice(0,15)){
-   game.bookAudit=await auditBooks(game,fetchImpl);
+   game.bookAudit=await auditBooks(game,fetchImpl,now);
    publicRequests+=3;
   }
   report.bookAuditsSkipped=Math.max(0,matched.length-15);
   report.gamesWithTwoSidedDepth=report.games.filter(game=>game.bookAudit?.polymarketUS.status==='TWO_SIDED_DEPTH'&&
    Object.values(game.bookAudit.kalshi).every(book=>book.status==='TWO_SIDED_DEPTH')).length;
  }
- return {...report,observedAt:new Date().toISOString(),publicRequests};
+ return {...report,observedAt:new Date(now()).toISOString(),publicRequests};
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){

@@ -42,3 +42,9 @@ Preparation rejects:
 Prepared quoted prices are observations only. They are not certified fair probabilities and not evidence of future execution price or fill.
 
 Run `npm run test:polymarket-us-readiness` for the local regression suite. The optional public smoke command makes only a credential-free event read and performs zero writes.
+
+## Public NBA order-book snapshots
+
+Run `node scripts/nba-exchange-slate.mjs YYYY-MM-DD --books` for an Eastern-date slate of matched NBA winner markets. Each book reports its collector receipt time and the best observed bid, ask, and size where available. Kalshi asks are derived from the opposite side's best bid. The Polymarket US long side comes from the book and its short side uses the corresponding complementary prices.
+
+Polymarket US book time and age are shown when the source timestamp is usable. Kalshi public snapshots record receipt time and leave source book time unset. Crossed books and contradictory top levels withhold the quote. The snapshot does not establish live stream timing, settlement equivalence, fees, or fills.
