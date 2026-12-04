@@ -1,5 +1,6 @@
 import {pathToFileURL} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
+import {createHash} from 'node:crypto';
 
 const nbaDay=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',dateStyle:'short'});
 const months=['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
@@ -10,6 +11,14 @@ const slug=value=>typeof value==='string'&&/^[a-z0-9][a-z0-9_-]{0,239}$/.test(va
 const array=value=>Array.isArray(value)?value:[];
 const time=value=>typeof value==='string'&&/(?:Z|[+-]\d{2}:\d{2})$/.test(value)?Date.parse(value):NaN;
 const rateLimited=result=>result.status==='rejected'&&result.reason?.message==='PUBLIC_RATE_LIMITED';
+const ruleText=value=>typeof value==='string'&&value.trim().length>0?value:null;
+
+function settlementTerms(textFields,reference=null){
+ const captured=Object.values(textFields).every(value=>value!==null);
+ const fingerprint=Object.values(textFields).some(value=>value!==null)||reference?
+  createHash('sha256').update(JSON.stringify([textFields,reference])).digest('hex'):null;
+ return {status:captured?'TERMS_CAPTURED':'TERMS_INCOMPLETE',...textFields,reference,fingerprint};
+}
 
 function team(value){
  if(typeof value!=='string')return null;
@@ -38,7 +47,7 @@ function espnGame(event,day){
   phase:phases.get(status)??'UNKNOWN'};
 }
 
-function kalshiMarket(event,prefix,game){
+function kalshiMarket(event,prefix,game,includeTerms){
  const eventTicker=event?.event_ticker;
  if(event?.series_ticker!=='KXNBAGAME'||typeof eventTicker!=='string'||!eventTicker.startsWith(prefix))return null;
  const choices=array(event.markets).flatMap(market=>{
@@ -47,15 +56,18 @@ function kalshiMarket(event,prefix,game){
    market.status!=='active'||market.market_type!=='binary')return [];
   const code=ticker.slice(eventTicker.length+1);
   const canonical=team(code);
-  return canonical?[{ticker,team:canonical,code}]:[];
+  return canonical?[{ticker,team:canonical,code,...(includeTerms?{terms:settlementTerms({
+   primary:ruleText(market.rules_primary),secondary:ruleText(market.rules_secondary)
+  })}:{})}]:[];
  });
  if(choices.length!==2)return null;
  const home=choices.find(choice=>choice.team===game.home),away=choices.find(choice=>choice.team===game.away);
  if(!home||!away||![prefix+away.code+home.code,prefix+home.code+away.code].includes(eventTicker))return null;
- return {eventTicker,tickerByTeam:{[game.away]:away.ticker,[game.home]:home.ticker}};
+ return {eventTicker,tickerByTeam:{[game.away]:away.ticker,[game.home]:home.ticker},
+  ...(includeTerms?{termsByTeam:{[game.away]:away.terms,[game.home]:home.terms}}:{})};
 }
 
-function polymarketUSMarkets(event,game){
+function polymarketUSMarkets(event,game,includeTerms){
  if(!slug(event?.slug)||event.active!==true||event.closed!==false||time(event.startDate)!==time(game.startsAt))return [];
  const teams=array(event.teams).map(row=>team(row?.abbreviation));
  if(teams.length!==2||!teams.includes(game.home)||!teams.includes(game.away))return [];
@@ -69,7 +81,8 @@ function polymarketUSMarkets(event,game){
   const longTeam=team(long?.team?.abbreviation),shortTeam=team(short?.team?.abbreviation);
   if(!longTeam||!shortTeam||longTeam===shortTeam||!teams.includes(longTeam)||!teams.includes(shortTeam)||String(long.id)===String(short.id))return [];
   return [{eventSlug:event.slug,marketSlug:market.slug,
-   long:{team:longTeam,outcomeId:String(long.id)},short:{team:shortTeam,outcomeId:String(short.id)}}];
+   long:{team:longTeam,outcomeId:String(long.id)},short:{team:shortTeam,outcomeId:String(short.id)},
+   ...(includeTerms?{terms:settlementTerms({description:ruleText(market.description)},ruleText(market.contractTermsUrl))}:{})}];
  });
 }
 
@@ -80,7 +93,7 @@ function matched(matches,source){
  return {status:'NO_CONFIRMED_MATCH'};
 }
 
-export function buildNbaExchangeSlate(day,{espn,kalshi,polymarketUS}){
+export function buildNbaExchangeSlate(day,{espn,kalshi,polymarketUS},{includeTerms=false}={}){
  const prefix='KXNBAGAME-'+dayKey(day);
  const groups=new Map(),schedule=array(espn?.events).map(event=>espnGame(event,day)).filter(Boolean);
  for(const game of schedule){
@@ -93,15 +106,19 @@ export function buildNbaExchangeSlate(day,{espn,kalshi,polymarketUS}){
   polymarketUS:Array.isArray(polymarketUS?.events)?'AVAILABLE':'UNAVAILABLE'
  };
  const games=schedule.map(game=>{
-  const candidates=array(kalshi?.events).map(event=>kalshiMarket(event,prefix,game)).filter(Boolean);
+  const candidates=array(kalshi?.events).map(event=>kalshiMarket(event,prefix,game,includeTerms)).filter(Boolean);
   const pair=[game.home,game.away].sort().join(':');
   // Kalshi's occurrence/expiration timestamp can be after tipoff. Date and
   // team codes establish the candidate. A repeated matchup needs more proof.
   const kalshiMatch=groups.get(pair)>1&&candidates.length?{status:'AMBIGUOUS'}:
    matched(candidates,sourceStatus.kalshi!=='UNAVAILABLE');
-  const polyMatch=matched(array(polymarketUS?.events).flatMap(event=>polymarketUSMarkets(event,game)),
+  const polyMatch=matched(array(polymarketUS?.events).flatMap(event=>polymarketUSMarkets(event,game,includeTerms)),
    sourceStatus.polymarketUS!=='UNAVAILABLE');
-  return {...game,kalshi:kalshiMatch,polymarketUS:polyMatch};
+  const bothMatched=kalshiMatch.status==='MATCHED'&&polyMatch.status==='MATCHED';
+  const termsCaptured=includeTerms&&bothMatched&&polyMatch.terms.status==='TERMS_CAPTURED'&&
+   Object.values(kalshiMatch.termsByTeam).every(terms=>terms.status==='TERMS_CAPTURED');
+  return {...game,kalshi:kalshiMatch,polymarketUS:polyMatch,
+   ...(includeTerms?{settlementReview:!bothMatched?'UNMATCHED_MARKETS':termsCaptured?'REVIEW_REQUIRED':'TERMS_INCOMPLETE'}:{})};
  }).sort((a,b)=>a.startsAt.localeCompare(b.startsAt)||a.eventId.localeCompare(b.eventId));
  return {
   dateEastern:day,scope:'NBA_GAME_WINNER_DISCOVERY',sourceStatus,scheduledGames:games.length,
@@ -211,7 +228,7 @@ async function auditBooks(game,fetchImpl,now){
  }};
 }
 
-export async function readNbaExchangeSlate(day,{fetchImpl=fetch,includeBooks=false,now=Date.now}={}){
+export async function readNbaExchangeSlate(day,{fetchImpl=fetch,includeBooks=false,includeTerms=false,now=Date.now}={}){
  dayKey(day);
  const requests=[
   ['espn','https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates='+day.replaceAll('-','')],
@@ -220,7 +237,7 @@ export async function readNbaExchangeSlate(day,{fetchImpl=fetch,includeBooks=fal
  ];
  const responses=await Promise.allSettled(requests.map(([,url])=>getJSON(fetchImpl,url)));
  const data=Object.fromEntries(requests.map(([name],i)=>[name,responses[i].status==='fulfilled'?responses[i].value:null]));
- const report=buildNbaExchangeSlate(day,data);
+ const report=buildNbaExchangeSlate(day,data,{includeTerms});
  report.rateLimited=responses.some(rateLimited);
  let publicRequests=requests.length;
  if(includeBooks){
@@ -261,14 +278,14 @@ function comparableAsks(slate){
  return entries;
 }
 
-export async function readNbaExchangeSeries(day,{sampleCount,fetchImpl=fetch,now=Date.now,wait=delay}={}){
+export async function readNbaExchangeSeries(day,{sampleCount,includeTerms=false,fetchImpl=fetch,now=Date.now,wait=delay}={}){
  if(!Number.isInteger(sampleCount)||sampleCount<2||sampleCount>4)throw Error('Use two to four order-book samples.');
  const intervalMs=10000;
  const samples=[],askChanges=[];
  let previous=new Map(),publicRequests=0;
  for(let sample=1;sample<=sampleCount;sample++){
   if(sample>1)await wait(intervalMs);
-  const snapshot=await readNbaExchangeSlate(day,{fetchImpl,now,includeBooks:true});
+  const snapshot=await readNbaExchangeSlate(day,{fetchImpl,now,includeBooks:true,includeTerms});
   const current=comparableAsks(snapshot);
   for(const [id,ask] of current){
    const prior=previous.get(id);
@@ -292,11 +309,12 @@ export async function readNbaExchangeSeries(day,{sampleCount,fetchImpl=fetch,now
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  try{
   const args=process.argv.slice(2),sampleArgs=args.filter(arg=>arg.startsWith('--samples='));
-  const dates=args.filter(arg=>arg!=='--books'&&!arg.startsWith('--samples='));
-  if(dates.length>1||sampleArgs.length>1)throw Error('Usage: node scripts/nba-exchange-slate.mjs [YYYY-MM-DD] [--books] [--samples=2|3|4]');
+  const dates=args.filter(arg=>!['--books','--terms'].includes(arg)&&!arg.startsWith('--samples='));
+  if(dates.length>1||sampleArgs.length>1)throw Error('Usage: node scripts/nba-exchange-slate.mjs [YYYY-MM-DD] [--books] [--terms] [--samples=2|3|4]');
   const day=dates[0]??nbaDay.format(new Date());
-  const result=sampleArgs.length?await readNbaExchangeSeries(day,{sampleCount:Number(sampleArgs[0].slice(10))}):
-   await readNbaExchangeSlate(day,{includeBooks:args.includes('--books')});
+  const includeTerms=args.includes('--terms');
+  const result=sampleArgs.length?await readNbaExchangeSeries(day,{sampleCount:Number(sampleArgs[0].slice(10)),includeTerms}):
+   await readNbaExchangeSlate(day,{includeBooks:args.includes('--books'),includeTerms});
   console.log(JSON.stringify(result,null,2));
   if(result.rateLimited||(result.samples??[result]).some(row=>Object.values(row.sourceStatus).includes('UNAVAILABLE')))process.exitCode=1;
  }catch(error){

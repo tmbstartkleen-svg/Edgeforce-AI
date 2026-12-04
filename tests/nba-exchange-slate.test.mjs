@@ -48,6 +48,37 @@ test('marks venue gaps and ambiguous identities without guessing from incomplete
  assert.ok(duplicateFixture.games.every(game=>game.kalshi.status==='AMBIGUOUS'));
 });
 
+test('retains source terms for exact matched outcomes and flags them for review',()=>{
+ const kMarkets=kalshiEvent.markets.map(market=>({...market,rules_primary:market.ticker+' winner rule',
+  rules_secondary:'Fixture postponement rule'}));
+ const pMarket={...polyMarket,description:'Fixture full-game outcome description',
+  contractTermsUrl:'https://example.test/aec.pdf'};
+ const listings={...data,kalshi:{events:[{...kalshiEvent,markets:kMarkets}]},
+  polymarketUS:{events:[{...polyEvent,markets:[pMarket]}]}};
+ const result=buildNbaExchangeSlate(date,listings,{includeTerms:true});
+ const game=result.games[0];
+ assert.equal(game.settlementReview,'REVIEW_REQUIRED');
+ assert.equal(game.kalshi.termsByTeam.WAS.primary,eventTicker+'-WAS winner rule');
+ assert.equal(game.polymarketUS.terms.reference,pMarket.contractTermsUrl);
+ assert.match(game.polymarketUS.terms.fingerprint,/^[a-f0-9]{64}$/);
+ assert.equal(buildNbaExchangeSlate(date,listings,{includeTerms:true}).games[0].polymarketUS.terms.fingerprint,
+  game.polymarketUS.terms.fingerprint);
+ pMarket.description+=' updated';
+ assert.notEqual(buildNbaExchangeSlate(date,listings,{includeTerms:true}).games[0].polymarketUS.terms.fingerprint,
+  game.polymarketUS.terms.fingerprint);
+ assert.equal(result.settlementEquivalenceVerified,false);
+});
+
+test('flags missing rules independently of market discovery and rejects ambiguous term evidence',()=>{
+ const incomplete=buildNbaExchangeSlate(date,data,{includeTerms:true}).games[0];
+ assert.equal(incomplete.settlementReview,'TERMS_INCOMPLETE');
+ assert.equal(incomplete.kalshi.termsByTeam.MIA.fingerprint,null);
+ const ambiguous=buildNbaExchangeSlate(date,{...data,kalshi:{events:[kalshiEvent,kalshiEvent]}},{includeTerms:true}).games[0];
+ assert.equal(ambiguous.settlementReview,'UNMATCHED_MARKETS');
+ assert.equal(ambiguous.kalshi.termsByTeam,undefined);
+ assert.equal(buildNbaExchangeSlate(date,data).games[0].settlementReview,undefined);
+});
+
 test('only reads official public endpoints and confirms positive size on both sides',async()=>{
  const calls=[];
  const fetchImpl=async(raw,options)=>{

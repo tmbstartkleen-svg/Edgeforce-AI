@@ -176,6 +176,7 @@ test('captures game state before books and uses earlier rounds for lagging book 
    events.push('book');
    assert.equal(date,day);
    assert.equal(options.includeBooks,true);
+   assert.equal(options.includeTerms,true);
    return fullBook(now-100,now+500);
   },
   wait:async milliseconds=>{events.push(milliseconds);now+=milliseconds;}
