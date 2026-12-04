@@ -54,7 +54,7 @@ export async function collectNbaDailyOdds(apiKey:string,clock=()=>new Date()){
  });
  if(claimed.length!==1)return {status:'ALREADY_CLAIMED' as const};
 
- const result=await probeTheOddsApiNba(apiKey,()=>easternDate(clock())===sessionDay);
+ const result=await probeTheOddsApiNba(apiKey,{canSpend:()=>easternDate(clock())===sessionDay});
  const observedAt=result.diagnostics.requests.find(request=>request.endpoint==='SPORT_ODDS')?.observedAt;
  const quotes=result.ok&&observedAt?currentQuotes(result.data,observedAt):[];
  const receipt={

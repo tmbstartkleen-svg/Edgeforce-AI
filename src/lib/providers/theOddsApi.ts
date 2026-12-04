@@ -238,8 +238,9 @@ function boardDiagnostics(requests:ProviderRequestDiagnostic[],quota:Quota,failu
 }
 
 type BudgetBlock={error:string;status:number;kind:ProviderFailureKind};
+type NbaProbeOptions={catalogOnly?:boolean;canSpend?:()=>boolean};
 const nbaProbeSport='basketball_nba';
-async function loadBoard(options:Settings,deadline:number,nbaProbe?:{canSpend?:()=>boolean}):Promise<TheOddsApiResult>{
+async function loadBoard(options:Settings,deadline:number,nbaProbe?:NbaProbeOptions):Promise<TheOddsApiResult>{
  const warnings:string[]=[],attempts:TheOddsApiAttempt[]=[],requests:ProviderRequestDiagnostic[]=[];
  let quota:Quota={};
  const fail=(error:string,status=503,retryAfterMs=options.failureCacheMs,failureKind?:ProviderFailureKind):TheOddsApiResult=>({
@@ -283,6 +284,10 @@ async function loadBoard(options:Settings,deadline:number,nbaProbe?:{canSpend?:(
  const activeSports=catalog.data.filter(x=>x&&typeof x==='object'&&typeof x.key==='string'&&x.key.trim()&&x.active!==false&&!x.has_outrights);
  if(nbaProbe){
   if(!activeSports.some(sport=>sport.key===nbaProbeSport))return fail('NBA is unavailable in the active sports catalog',503,options.failureCacheMs,'NO_MARKETS');
+  if(nbaProbe.catalogOnly)return {
+   ok:true,status:200,data:[],attempts,warnings,discoveredSports:activeSports.length,sportsWithEvents:0,fetchedSports:0,
+   quota,diagnostics:boardDiagnostics(requests,quota),
+  };
   if(nbaProbe.canSpend&&!nbaProbe.canSpend())return fail(
    'The Eastern date changed before the NBA request could start',503,options.failureCacheMs,'DEADLINE');
   const result=await paid('BOOTSTRAP',nbaProbeSport,`/sports/${nbaProbeSport}/odds`,{
@@ -372,11 +377,11 @@ function configurationFailure(error:string):TheOddsApiResult{
 }
 
 // Operator-only diagnostic. Public board and scheduled ingestion use fetchTheOddsApiBoard.
-export async function probeTheOddsApiNba(apiKey:string,canSpend?:()=>boolean):Promise<TheOddsApiResult>{
+export async function probeTheOddsApiNba(apiKey:string,nbaProbe:NbaProbeOptions={}):Promise<TheOddsApiResult>{
  if(!validKey(apiKey))return configurationFailure('THE_ODDS_API_KEY is not configured or valid');
  const options=settings({apiKey,timeoutMs:7000,maxAgeMin:20});
- return loadBoard({...options,baseUrl:'https://api.the-odds-api.com/v4',preflightOnly:false,
-  reserve:Math.max(25,options.reserve)},Date.now()+options.batchBudgetMs,{canSpend});
+ return loadBoard({...options,baseUrl:'https://api.the-odds-api.com/v4',preflightOnly:nbaProbe.catalogOnly===true,
+  reserve:Math.max(25,options.reserve)},Date.now()+options.batchBudgetMs,nbaProbe);
 }
 
 export async function fetchTheOddsApiBoard(config:ProviderConfig):Promise<TheOddsApiResult>{
