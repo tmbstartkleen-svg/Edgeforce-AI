@@ -71,6 +71,30 @@ test('isolated NBA probe respects its reserve and never retries an empty or fail
  assert.equal(inactive.calls.length,1);
 });
 
+test('NBA catalog-only mode returns live quota evidence without sending an odds request',async()=>{
+ for(const remaining of [499,0]){
+  const r=runtime(()=>response(catalog,remaining,200,{'x-requests-last':'0'}));
+  const result=await r.probe(config.apiKey,{catalogOnly:true});
+  assert.equal(result.ok,true);
+  assert.equal(result.quota.remaining,remaining);
+  assert.equal(result.quota.last,0);
+  assert.equal(result.attempts.length,0);
+  assert.equal(result.fetchedSports,0);
+  assert.equal(result.diagnostics.quotaEvidence,'CURRENT_RESPONSE');
+  assert.deepEqual(r.calls.map(call=>call.url.pathname),['/v4/sports/']);
+ }
+ for(const [body,remaining,failureKind] of [
+  [[{key:'basketball_nba',active:false}],499,'NO_MARKETS'],
+  [catalog,undefined,'QUOTA_UNVERIFIED'],
+ ]){
+  const r=runtime(()=>response(body,remaining));
+  const result=await r.probe(config.apiKey,{catalogOnly:true});
+  assert.equal(result.ok,false);
+  assert.equal(result.diagnostics.failureKind,failureKind);
+  assert.deepEqual(r.calls.map(call=>call.url.pathname),['/v4/sports/']);
+ }
+});
+
 test('request cost counts unique markets and bookmaker groups with precedence over regions',()=>{
  assert.equal(estimateOddsRequestCost({markets:'h2h,spreads,totals',regions:'us,uk'}),6);
  assert.equal(estimateOddsRequestCost({markets:'h2h,h2h',regions:'us,us'}),1);

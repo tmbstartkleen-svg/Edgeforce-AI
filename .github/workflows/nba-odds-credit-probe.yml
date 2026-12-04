@@ -3,8 +3,23 @@ name: NBA Odds One-Credit Probe
 on:
   workflow_dispatch:
     inputs:
+      catalog_only:
+        description: Verify NBA availability and quota without requesting odds
+        type: boolean
+        required: true
+        default: false
       use_one_credit:
         description: Allow one request from the existing Odds API credit allowance
+        type: boolean
+        required: true
+        default: false
+      stage_snapshot:
+        description: Verify collection and board readback in a disposable database
+        type: boolean
+        required: true
+        default: false
+      production_snapshot:
+        description: Collect one snapshot in the deployed production database
         type: boolean
         required: true
         default: false
@@ -22,9 +37,11 @@ concurrency:
 jobs:
   probe:
     if: >-
-      github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+      github.run_attempt == 1 && !inputs.stage_snapshot && !inputs.production_snapshot &&
+      ((github.event_name == 'workflow_dispatch' && inputs.catalog_only && !inputs.use_one_credit) ||
+      (github.ref == 'refs/heads/main' && !inputs.catalog_only &&
       (inputs.use_one_credit || (github.event_name == 'push' &&
-      contains(github.event.head_commit.message, '[nba-odds-probe]')))
+      contains(github.event.head_commit.message, '[nba-odds-probe]')))))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -37,9 +54,118 @@ jobs:
         run: node --test tests/the-odds-api-budget.test.mjs
       - name: Compile the isolated probe
         run: ./node_modules/.bin/tsc --strict --skipLibCheck --target es2022 --module commonjs --outDir "$RUNNER_TEMP/nba-odds-probe" scripts/probe-the-odds-api-nba.ts
-      - name: Check DraftKings and FanDuel moneylines
+      - name: Run the selected NBA diagnostic
+        env:
+          THE_ODDS_API_KEY: ${{ secrets.THE_ODDS_API_KEY }}
+          CATALOG_ONLY: ${{ inputs.catalog_only }}
+        run: |
+          set -o pipefail
+          args=()
+          if [ "$CATALOG_ONLY" = "true" ]; then
+            args+=(--catalog-only)
+          fi
+          node "$RUNNER_TEMP/nba-odds-probe/scripts/probe-the-odds-api-nba.js" "${args[@]}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  staging:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      inputs.stage_snapshot && inputs.use_one_credit && !inputs.catalog_only && !inputs.production_snapshot
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    services:
+      snapshot-postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture-local-only
+          POSTGRES_DB: edgeforce_nba_staging
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U fixture -d edgeforce_nba_staging"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://fixture:fixture-local-only@127.0.0.1:5432/edgeforce_nba_staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - name: Check for a previous staging credit attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          day=$(TZ=America/New_York date +%F)
+          since=$(date -u -d '36 hours ago' +%FT%TZ)
+          runs=$(gh api --method GET --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/nba-odds-credit-probe.yml/runs" \
+            -f event=workflow_dispatch -f created=">=$since" -F per_page=100 \
+            --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID and .status == \"completed\") | .id")
+          while IFS= read -r run; do
+            [ -n "$run" ] || continue
+            attempts=$(gh api --method GET --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs" \
+              -f filter=all -F per_page=100 \
+              --jq '.jobs[] | select(.name=="staging") | .steps[] |
+              select(.name=="Collect one staging snapshot" and .started_at!=null and .conclusion!="skipped") |
+              [.started_at,.completed_at] | .[] | select(.!=null)')
+            while IFS= read -r time; do
+              [ -n "$time" ] || continue
+              if [ "$(TZ=America/New_York date -d "$time" +%F)" = "$day" ]; then
+                echo "::error::A staging credit attempt has already started today."
+                exit 1
+              fi
+            done <<< "$attempts"
+          done <<< "$runs"
+      - name: Collect one staging snapshot
         env:
           THE_ODDS_API_KEY: ${{ secrets.THE_ODDS_API_KEY }}
         run: |
           set -o pipefail
-          node "$RUNNER_TEMP/nba-odds-probe/scripts/probe-the-odds-api-nba.js" | tee -a "$GITHUB_STEP_SUMMARY"
+          npm --silent run odds:collect-nba -- --use-one-credit | tee "$RUNNER_TEMP/staging-collection.json"
+      - name: Verify isolated board readback
+        env:
+          THE_ODDS_API_NBA_DAILY_ENABLED: "true"
+        run: |
+          set -o pipefail
+          node scripts/verify-nba-daily-snapshot.mjs "$RUNNER_TEMP/staging-collection.json" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  production:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      github.ref == 'refs/heads/main' && inputs.production_snapshot &&
+      inputs.use_one_credit && !inputs.catalog_only && !inputs.stage_snapshot
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      DATABASE_URL: ${{ secrets.EDGEFORCE_DATABASE_URL || secrets.DATABASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - name: Verify the exact production Worker and database
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --max-time 20 \
+            https://edgeforce-ai.tmbstartkleen.workers.dev/api/health |
+            jq -e --arg commit "$GITHUB_SHA" \
+              '.ok and .database.ok and .releaseIdentityMatch and .deploymentCommit==$commit' >/dev/null
+          node scripts/production-db-preflight.mjs
+      - name: Collect one production snapshot
+        env:
+          THE_ODDS_API_KEY: ${{ secrets.THE_ODDS_API_KEY }}
+        run: |
+          set -o pipefail
+          npm --silent run odds:collect-nba -- --use-one-credit | tee "$RUNNER_TEMP/production-collection.json"
+      - name: Verify production snapshot and expiry
+        env:
+          THE_ODDS_API_NBA_DAILY_ENABLED: "true"
+        run: |
+          set -o pipefail
+          node scripts/verify-nba-daily-snapshot.mjs "$RUNNER_TEMP/production-collection.json" --production | tee -a "$GITHUB_STEP_SUMMARY"

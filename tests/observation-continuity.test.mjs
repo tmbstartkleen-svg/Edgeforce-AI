@@ -78,6 +78,7 @@ function routeRuntime({ingestOdds=async()=>{throw new Error('private upstream de
  const emptyAsync=async()=>[];
  const runtime=loadProvider('../../app/api/live-board/route',{
   '@/lib/providers/ingest':{ingestOdds},
+  '@/lib/providers/odds':{oddsSnapshotCurrent:()=>true},
   '@/lib/scanner':{scanMarkets:()=>{calls.scans++;return scanMarkets()}},
   '@/lib/boardScoring':{qualifiesForTopBoard:()=>false,rankDaily:()=>[],rankWeekly:()=>[],scoreBoardRows:()=>[]},
   '@/lib/predictionMarkets':{fetchPredictionMarkets:async()=>predictionSnapshot},
