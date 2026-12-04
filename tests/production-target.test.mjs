@@ -25,13 +25,27 @@ const step = name => {
 
 test('Vercel smoke tests cannot inherit provider keys and the candidate uses the shared credit policy', () => {
   const deploy = step('Deploy prebuilt remediation candidate');
-  for (const key of ['THE_ODDS_API_KEY', 'SPORTS_GAME_ODDS_API_KEY']) {
-    assert.equal(workflow.match(new RegExp('^\\s+' + key + ': \\$\\{\\{ secrets\\.', 'gm'))?.length, 1);
+  const reserve = step('Reuse or collect the NBA snapshot before certification');
+  for (const [key, scopes] of [['THE_ODDS_API_KEY', 2], ['SPORTS_GAME_ODDS_API_KEY', 1]]) {
+    assert.equal(workflow.match(new RegExp('^\\s+' + key + ': \\$\\{\\{ secrets\\.', 'gm'))?.length, scopes);
     assert.match(deploy, new RegExp(key + ': \\$\\{\\{ secrets\\.' + key));
   }
+  assert.match(reserve, /THE_ODDS_API_KEY: \$\{\{ secrets\.THE_ODDS_API_KEY/);
   assert.match(workflow, /THE_ODDS_API_PREFLIGHT_ONLY: "true"/);
   assert.match(deploy, /--env THE_ODDS_API_PREFLIGHT_ONLY=true/);
   assert.match(deploy, /--env THE_ODDS_API_NBA_DAILY_ENABLED="\$THE_ODDS_API_NBA_DAILY_ENABLED"/);
+});
+
+test('opt-in NBA collection checks the daily allowance early and runs just before provider certification', () => {
+  const early = step('Check the shared NBA snapshot and daily allowance');
+  const late = step('Reuse or collect the NBA snapshot before certification');
+  assert.match(early, /if: inputs\.collect_nba_snapshot/);
+  assert.match(early, /\.status=="FRESH" or \.status=="UNCLAIMED"/);
+  assert.doesNotMatch(early, /THE_ODDS_API_KEY|--use-one-credit/);
+  assert.ok(workflow.indexOf(early) < workflow.indexOf(step('Start predeploy verification server')));
+  assert.ok(workflow.indexOf(late) < workflow.indexOf(step('Certify live production providers')));
+  assert.match(late, /\.status=="UNCLAIMED".*\n +npm --silent run odds:collect-nba -- --use-one-credit/);
+  assert.match(late, /\.status=="FRESH"/);
 });
 
 test('actual production alias selects the rollback deployment, not the newest staged deployment', () => {

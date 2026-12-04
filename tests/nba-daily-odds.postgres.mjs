@@ -34,6 +34,9 @@ try{
   starts=0;
   results=[event];
   const day=()=>new Date('2026-12-04T04:59:59Z');
+  assert.deepEqual(await reader.nbaDailyOddsReadiness(day()),{status:'UNCLAIMED'});
+  const [before]=await sql`select to_regclass('public.edgeforce_nba_daily_odds_v1') as table`;
+  assert.equal(before.table,null);
   const claims=await Promise.all(Array.from({length:14},(_,i)=>(i%2?collector:reader).collectNbaDailyOdds('fixture',day)));
   assert.equal(starts,1);
   const published=claims.filter(claim=>claim.status==='PUBLISHED');
@@ -46,6 +49,9 @@ try{
   assert.equal(snapshot.data.length,4);
   assert.ok(snapshot.data.every(quote=>quote.sourceTimestamp===originalTime));
   assert.deepEqual([...new Set(snapshot.data.map(quote=>quote.bookmaker))],['DraftKings','FanDuel']);
+  assert.deepEqual(await reader.nbaDailyOddsReadiness(),{
+   status:'FRESH',observedAt,expiresAt:new Date(snapshot.expiresAt).toISOString(),quotes:4,
+  });
 
   const agingEvent={...event,bookmakers:event.bookmakers.map(book=>({
    ...book,last_update:new Date(Date.now()-21*60000).toISOString(),
@@ -55,10 +61,12 @@ try{
 
   await sql`update public.edgeforce_nba_daily_odds_v1 set received_at=now()-interval '21 minutes'`;
   assert.equal(await reader.readNbaDailyOdds(20),null);
+  assert.deepEqual(await reader.nbaDailyOddsReadiness(day()),{status:'DAILY_CLAIMED_NO_FRESH_SNAPSHOT'});
 
   const loneBook={...event,bookmakers:[event.bookmakers[0]]};
   results=[loneBook];
   const nextDay=()=>new Date('2026-12-04T05:00:00Z');
+  assert.deepEqual(await reader.nbaDailyOddsReadiness(nextDay()),{status:'UNCLAIMED'});
   assert.equal((await collector.collectNbaDailyOdds('fixture',nextDay)).status,'NO_CURRENT_PAIRS');
   assert.equal((await reader.collectNbaDailyOdds('fixture',nextDay)).status,'ALREADY_CLAIMED');
   assert.equal((await reader.collectNbaDailyOdds('fixture',day)).status,'ALREADY_CLAIMED');
