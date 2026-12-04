@@ -17,8 +17,11 @@ const event={
 };
 let results;
 let starts=0;
+let failureKind;
 const probeTheOddsApiNba=async()=>{
  starts++;
+ if(failureKind)return {ok:false,data:[],attempts:[],quota:{remaining:24},
+  diagnostics:{failureKind,requests:[]}};
  return {ok:true,data:results,attempts:[{cost:1}],quota:{remaining:498},
   diagnostics:{requests:[{endpoint:'SPORT_ODDS',observedAt}]}};
 };
@@ -36,12 +39,19 @@ try{
   const published=claims.filter(claim=>claim.status==='PUBLISHED');
   assert.equal(published.length,1);
   assert.equal(published[0].quotes,4);
+  assert.equal(published[0].paidRequestAttempted,true);
   assert.ok(claims.every(claim=>['PUBLISHED','ALREADY_CLAIMED'].includes(claim.status)));
   const snapshot=await reader.readNbaDailyOdds(20);
   assert.equal(snapshot.observedAt,observedAt);
   assert.equal(snapshot.data.length,4);
   assert.ok(snapshot.data.every(quote=>quote.sourceTimestamp===originalTime));
   assert.deepEqual([...new Set(snapshot.data.map(quote=>quote.bookmaker))],['DraftKings','FanDuel']);
+
+  const agingEvent={...event,bookmakers:event.bookmakers.map(book=>({
+   ...book,last_update:new Date(Date.now()-21*60000).toISOString(),
+  }))};
+  await sql`update public.edgeforce_nba_daily_odds_v1 set events=${sql.json([agingEvent])}`;
+  assert.equal(await reader.readNbaDailyOdds(20),null);
 
   await sql`update public.edgeforce_nba_daily_odds_v1 set received_at=now()-interval '21 minutes'`;
   assert.equal(await reader.readNbaDailyOdds(20),null);
@@ -54,6 +64,19 @@ try{
   assert.equal((await reader.collectNbaDailyOdds('fixture',day)).status,'ALREADY_CLAIMED');
   assert.equal(await reader.readNbaDailyOdds(20),null);
   assert.equal(starts,2);
+ });
+
+ await test('a provider policy block has a distinct receipt and consumes the daily claim',async()=>{
+  failureKind='CREDIT_RESERVE';
+  starts=0;
+  const day=new Date('2026-12-05T05:00:00Z');
+  assert.deepEqual(await collector.collectNbaDailyOdds('fixture',day),{
+   status:'PROVIDER_BLOCKED',failureKind:'CREDIT_RESERVE',paidRequestAttempted:false,
+   creditsUsed:null,remainingCredits:24,
+  });
+  assert.equal((await reader.collectNbaDailyOdds('fixture',day)).status,'ALREADY_CLAIMED');
+  assert.equal(await reader.readNbaDailyOdds(20),null);
+  assert.equal(starts,1);
  });
 }finally{
  await sql`drop table if exists public.edgeforce_nba_daily_odds_v1`;

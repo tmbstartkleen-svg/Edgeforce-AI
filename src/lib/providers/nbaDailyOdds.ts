@@ -36,6 +36,7 @@ export async function collectNbaDailyOdds(apiKey:string,at=new Date()){
  const {year,month,day}=Object.fromEntries(nbaClock.formatToParts(at).map(({type,value})=>[type,value]));
  const sessionDay=`${year}-${month}-${day}`;
  const claimed=await sql.begin(async tx=>{
+  await tx`set local client_min_messages to warning`;
   await tx`select pg_advisory_xact_lock(hashtextextended('edgeforce-nba-daily-odds-v1',0))`;
   await tx`create table if not exists public.edgeforce_nba_daily_odds_v1(
    slot boolean primary key check(slot),
@@ -50,9 +51,18 @@ export async function collectNbaDailyOdds(apiKey:string,at=new Date()){
  if(claimed.length!==1)return {status:'ALREADY_CLAIMED' as const};
 
  const result=await probeTheOddsApiNba(apiKey);
- const observedAt=result.diagnostics.requests.findLast(request=>request.endpoint==='SPORT_ODDS')?.observedAt;
+ const observedAt=result.diagnostics.requests.find(request=>request.endpoint==='SPORT_ODDS')?.observedAt;
  const quotes=result.ok&&observedAt?currentQuotes(result.data,observedAt):[];
- const receipt={creditsUsed:result.attempts[0]?.cost??null,remainingCredits:result.quota.remaining??null};
+ const receipt={
+  paidRequestAttempted:result.attempts.length>0,
+  creditsUsed:result.attempts[0]?.cost??null,
+  remainingCredits:result.quota.remaining??null,
+ };
+ if(!result.ok)return {
+  status:'PROVIDER_BLOCKED' as const,
+  failureKind:result.diagnostics.failureKind??null,
+  ...receipt,
+ };
  if(!observedAt||!quotes.length)return {status:'NO_CURRENT_PAIRS' as const,...receipt};
  const stored=await sql`update public.edgeforce_nba_daily_odds_v1
   set received_at=${observedAt},events=${sql.json(result.data as Parameters<typeof sql.json>[0])}
