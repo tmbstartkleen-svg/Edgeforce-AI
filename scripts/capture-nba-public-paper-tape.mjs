@@ -2,7 +2,7 @@ import {pathToFileURL} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
 import {easternDay} from './lib/daily-sports-warehouse.mjs';
 import {captureNbaPaperGameStates} from './capture-nba-paper-game-states.mjs';
-import {readNbaExchangeSlate} from './nba-exchange-slate.mjs';
+import {readNbaExchangeSlate,summarizeNbaSettlementReview} from './nba-exchange-slate.mjs';
 import {alignNbaPaperCaptures} from './align-nba-paper-captures.mjs';
 
 export async function captureNbaPublicPaperTape({
@@ -49,7 +49,8 @@ export async function captureNbaPublicPaperTape({
  }
 
  const gameStates={mode:'NBA_PAPER_GAME_STATE_CAPTURE',evidence:'RECORDED',dateEastern:day,gameStates:states};
- const books={scope:'NBA_PUBLIC_WINNER_BOOK_SERIES',dateEastern:day,samples};
+ const books={scope:'NBA_PUBLIC_WINNER_BOOK_SERIES',dateEastern:day,samples,
+  settlementReviews:summarizeNbaSettlementReview(samples)};
  return {
   mode:'NBA_PUBLIC_BOOK_AND_GAME_STATE_CAPTURE',dateEastern:day,sampleCount,intervalMs,
   publicRequests,rateLimited,rounds,gameStates,books,

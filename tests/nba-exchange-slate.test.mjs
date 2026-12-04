@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildNbaExchangeSlate,readNbaExchangeSeries,readNbaExchangeSlate} from '../scripts/nba-exchange-slate.mjs';
+import {buildNbaExchangeSlate,readNbaExchangeSeries,readNbaExchangeSlate,summarizeNbaSettlementReview} from '../scripts/nba-exchange-slate.mjs';
 
 const date='2026-12-03';
 const start='2026-12-04T00:30:00Z';
@@ -48,13 +48,18 @@ test('marks venue gaps and ambiguous identities without guessing from incomplete
  assert.ok(duplicateFixture.games.every(game=>game.kalshi.status==='AMBIGUOUS'));
 });
 
-test('retains source terms for exact matched outcomes and flags them for review',()=>{
+function listingsWithTerms(){
  const kMarkets=kalshiEvent.markets.map(market=>({...market,rules_primary:market.ticker+' winner rule',
   rules_secondary:'Fixture postponement rule'}));
  const pMarket={...polyMarket,description:'Fixture full-game outcome description',
   contractTermsUrl:'https://example.test/aec.pdf'};
- const listings={...data,kalshi:{events:[{...kalshiEvent,markets:kMarkets}]},
+ return {...data,kalshi:{events:[{...kalshiEvent,markets:kMarkets}]},
   polymarketUS:{events:[{...polyEvent,markets:[pMarket]}]}};
+}
+
+test('retains source terms for exact matched outcomes and flags them for review',()=>{
+ const listings=listingsWithTerms();
+ const pMarket=listings.polymarketUS.events[0].markets[0];
  const result=buildNbaExchangeSlate(date,listings,{includeTerms:true});
  const game=result.games[0];
  assert.equal(game.settlementReview,'REVIEW_REQUIRED');
@@ -67,6 +72,27 @@ test('retains source terms for exact matched outcomes and flags them for review'
  assert.notEqual(buildNbaExchangeSlate(date,listings,{includeTerms:true}).games[0].polymarketUS.terms.fingerprint,
   game.polymarketUS.terms.fingerprint);
  assert.equal(result.settlementEquivalenceVerified,false);
+});
+
+test('settlement review tracks changes only on the same venue contract and outcome',()=>{
+ const listings=listingsWithTerms();
+ const snap=()=>buildNbaExchangeSlate(date,listings,{includeTerms:true});
+ const first=snap();
+ const stable=summarizeNbaSettlementReview([first,snap()]);
+ assert.ok(stable.every(row=>row.status==='REVIEW_REQUIRED'&&row.completeSamples===2));
+ listings.kalshi.events[0].markets[0].rules_secondary+=' revised';
+ const terms=summarizeNbaSettlementReview([first,snap()]);
+ assert.deepEqual(terms.find(row=>row.team==='WAS').changedVenues,['Kalshi']);
+ assert.equal(terms.find(row=>row.team==='WAS').status,'TERMS_CHANGED');
+ assert.equal(terms.find(row=>row.team==='MIA').status,'REVIEW_REQUIRED');
+ const market=listings.polymarketUS.events[0].markets[0];
+ market.marketSides=market.marketSides.map(side=>side.long?{...side,id:'900'}:side);
+ const identity=summarizeNbaSettlementReview([first,snap()]).find(row=>row.team==='MIA');
+ assert.equal(identity.status,'IDENTITY_CHANGED');
+ assert.deepEqual(identity.evidence.map(row=>row.identity.polymarketOutcomeId),['128','900']);
+ assert.deepEqual(identity.changedVenues,[]);
+ const incomplete=summarizeNbaSettlementReview([first,{...first,games:[]}]);
+ assert.ok(incomplete.every(row=>row.status==='EVIDENCE_INCOMPLETE'&&row.completeSamples===1));
 });
 
 test('flags missing rules independently of market discovery and rejects ambiguous term evidence',()=>{

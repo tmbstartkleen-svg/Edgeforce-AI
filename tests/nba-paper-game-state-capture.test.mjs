@@ -113,7 +113,7 @@ test('recorded replay excludes forecasts without previously received live event 
 const iso=milliseconds=>new Date(milliseconds).toISOString();
 const booksAt=(source,phase='LIVE',ticker='fixture-kalshi')=>({
  scope:'NBA_GAME_WINNER_DISCOVERY',dateEastern:day,games:[{
-  eventId:'espn:nba:1000',phase,startsAt:start,
+  eventId:'espn:nba:1000',phase,startsAt:start,home:'MIA',away:'WAS',
   kalshi:{tickerByTeam:{MIA:'fixture-kalshi'}},polymarketUS:{marketSlug:'fixture-poly'},
   bookAudit:{
    kalshi:{MIA:{ticker,status:'TWO_SIDED_DEPTH',receivedAt:iso(clock+100),sourceBookTime:null,
@@ -185,6 +185,8 @@ test('captures game state before books and uses earlier rounds for lagging book 
  assert.deepEqual(result.rounds.map(round=>round.status),['CAPTURED','CAPTURED']);
  assert.deepEqual(result.alignment.statusCounts,{PREGAME_CONTEXT:3,STATE_ARRIVED_LATER:1});
  assert.equal(result.alignment.bookObservations[3].context.stateReceivedAt,clock);
+ assert.equal(result.books.settlementReviews.length,2);
+ assert.ok(result.books.settlementReviews.every(row=>row.status==='EVIDENCE_INCOMPLETE'));
  assert.equal(result.publicRequests,16);
  assert.equal(result.eligibleForPaperEntry,false);
 });

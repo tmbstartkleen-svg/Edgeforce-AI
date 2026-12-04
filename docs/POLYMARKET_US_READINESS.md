@@ -52,3 +52,5 @@ Polymarket US book time and age are shown when the source timestamp is usable. K
 Use `--samples=3` to collect three snapshots with a ten-second pause between passes. The report preserves each snapshot and shows ask-price or size changes for matching outcomes in consecutive two-sided books. It skips comparisons across gaps, game-phase changes, and repeated or regressing source times. An upstream rate limit stops the series and retains the observations collected so far.
 
 Use `--terms` to retain the Kalshi primary and secondary rules for each team and the Polymarket US market description and published terms reference. These fields come from the same catalog reads used to match the contracts. The fingerprint tracks changes to the captured text or reference. Each matched pair with captured terms is marked for settlement review.
+
+The coordinated public capture and the `--terms --samples=3` slate report track settlement review by team selection across passes. Each row shows the sampled contract IDs and term fingerprints. It flags rule revisions, changed contract identities, and gaps in the captured evidence.

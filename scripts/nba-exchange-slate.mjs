@@ -278,6 +278,45 @@ function comparableAsks(slate){
  return entries;
 }
 
+export function summarizeNbaSettlementReview(samples){
+ const pairs=new Map();
+ for(const [index,snapshot] of samples.entries()){
+  for(const game of snapshot.games){
+   if(!['SCHEDULED','LIVE'].includes(game.phase))continue;
+   for(const team of [game.away,game.home].filter(Boolean)){
+    const key=JSON.stringify([game.eventId,team]);
+    if(!pairs.has(key))pairs.set(key,{eventId:game.eventId,team,evidence:[]});
+    const ticker=game.kalshi.tickerByTeam?.[team];
+    const kalshiTerms=game.kalshi.termsByTeam?.[team];
+    const poly=game.polymarketUS;
+    const side=poly.long?.team===team?'long':poly.short?.team===team?'short':null;
+    const outcomeId=side?poly[side].outcomeId:null;
+    const identity={kalshiTicker:ticker??null,polymarketMarketSlug:poly.marketSlug??null,
+     polymarketOutcomeId:outcomeId,polymarketSide:side};
+    const kalshiFingerprint=ticker&&kalshiTerms?.status==='TERMS_CAPTURED'?kalshiTerms.fingerprint:null;
+    const polymarketFingerprint=poly.marketSlug&&outcomeId&&poly.terms?.status==='TERMS_CAPTURED'?poly.terms.fingerprint:null;
+    pairs.get(key).evidence.push({sample:index+1,observedAt:snapshot.observedAt??null,identity,
+     kalshiFingerprint,polymarketFingerprint});
+   }
+  }
+ }
+
+ return [...pairs.values()].map(pair=>{
+  const kalshiIds=new Set(pair.evidence.map(row=>row.identity.kalshiTicker).filter(Boolean));
+  const polyIds=new Set(pair.evidence.filter(row=>row.identity.polymarketMarketSlug&&row.identity.polymarketOutcomeId)
+   .map(({identity:i})=>JSON.stringify([i.polymarketMarketSlug,i.polymarketOutcomeId,i.polymarketSide])));
+  const identityChanged=kalshiIds.size>1||polyIds.size>1;
+  const complete=pair.evidence.filter(row=>row.kalshiFingerprint&&row.polymarketFingerprint);
+  const changedVenues=[
+   [kalshiIds,new Set(pair.evidence.map(row=>row.kalshiFingerprint).filter(Boolean)),'Kalshi'],
+   [polyIds,new Set(pair.evidence.map(row=>row.polymarketFingerprint).filter(Boolean)),'Polymarket US']
+  ].filter(([ids,fingerprints])=>ids.size===1&&fingerprints.size>1).map(([, ,venue])=>venue);
+  const status=identityChanged?'IDENTITY_CHANGED':changedVenues.length?'TERMS_CHANGED':
+   complete.length<samples.length?'EVIDENCE_INCOMPLETE':'REVIEW_REQUIRED';
+  return {...pair,status,changedVenues,completeSamples:complete.length};
+ });
+}
+
 export async function readNbaExchangeSeries(day,{sampleCount,includeTerms=false,fetchImpl=fetch,now=Date.now,wait=delay}={}){
  if(!Number.isInteger(sampleCount)||sampleCount<2||sampleCount>4)throw Error('Use two to four order-book samples.');
  const intervalMs=10000;
@@ -301,6 +340,7 @@ export async function readNbaExchangeSeries(day,{sampleCount,includeTerms=false,
  }
  return {
   dateEastern:day,scope:'NBA_PUBLIC_WINNER_BOOK_SERIES',sampleCount,sampleIntervalMs:intervalMs,samples,askChanges,
+  ...(includeTerms?{settlementReviews:summarizeNbaSettlementReview(samples)}:{}),
   rateLimited:samples.some(sample=>sample.rateLimited),publicRequests,settlementEquivalenceVerified:false,
   ordersPlaced:0,paidOddsApiCreditsSpent:0
  };
