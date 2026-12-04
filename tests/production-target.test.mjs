@@ -23,6 +23,17 @@ const step = name => {
   return workflow.slice(start, end < 0 ? undefined : end);
 };
 
+test('Vercel smoke tests cannot inherit provider keys and the candidate uses the shared credit policy', () => {
+  const deploy = step('Deploy prebuilt remediation candidate');
+  for (const key of ['THE_ODDS_API_KEY', 'SPORTS_GAME_ODDS_API_KEY']) {
+    assert.equal(workflow.match(new RegExp('^\\s+' + key + ': \\$\\{\\{ secrets\\.', 'gm'))?.length, 1);
+    assert.match(deploy, new RegExp(key + ': \\$\\{\\{ secrets\\.' + key));
+  }
+  assert.match(workflow, /THE_ODDS_API_PREFLIGHT_ONLY: "true"/);
+  assert.match(deploy, /--env THE_ODDS_API_PREFLIGHT_ONLY=true/);
+  assert.match(deploy, /--env THE_ODDS_API_NBA_DAILY_ENABLED="\$THE_ODDS_API_NBA_DAILY_ENABLED"/);
+});
+
 test('actual production alias selects the rollback deployment, not the newest staged deployment', () => {
   assert.deepEqual(validateProductionAlias(aliasReport(previous), {projectId, alias}), {id: previous, alias});
   assert.throws(() => validateProductionAlias(aliasReport(previous), {projectId, alias, expectedId: candidate}));
