@@ -128,10 +128,7 @@ function numeric(v,label){
  }
  return null;
 }
-export function normalizeBoxScore(raw,event,feed){
- const h=raw?.header,final=h?.competitions?.[0]?.status?.type;
- if(!event.completed||String(h?.id??h?.competitions?.[0]?.id??'')!==event.sourceEventId)return {status:'IDENTITY_UNVERIFIED',players:[]};
- if(!verifiedFinal(final,feed))return {status:'FINAL_UNVERIFIED',players:[]};
+export function normalizePlayerBoxRows(raw,event,feed){
  if(!Array.isArray(raw?.boxscore?.players))return {status:'UNSUPPORTED_BOXSCORE',players:[]};
  const players=new Map();let invalid=0,conflictingStats=0,missingPlayerStats=0;
  const assignStat=(p,k,v)=>{
@@ -175,7 +172,14 @@ export function normalizeBoxScore(raw,event,feed){
  const represented=new Set(rows.map(p=>p.teamId));
  const missingTeams=[event.home.id,event.away.id].filter(teamId=>!represented.has(teamId));
  const status=invalid||(rows.length&&missingTeams.length)?'PARTIAL':rows.length?'OK':'NO_PLAYER_STATS';
- const result={status,players:rows,invalid,missingTeams,conflictingStats,missingPlayerStats};
+ return {status,players:rows,invalid,missingTeams,conflictingStats,missingPlayerStats};
+}
+export function normalizeBoxScore(raw,event,feed){
+ const h=raw?.header,final=h?.competitions?.[0]?.status?.type;
+ if(!event.completed||String(h?.id??h?.competitions?.[0]?.id??'')!==event.sourceEventId)return {status:'IDENTITY_UNVERIFIED',players:[]};
+ if(!verifiedFinal(final,feed))return {status:'FINAL_UNVERIFIED',players:[]};
+ const result=normalizePlayerBoxRows(raw,event,feed);
+ const {status,players:rows}=result;
  if(status!=='OK'||!feed.path.startsWith('basketball/'))return result;
  // Fail closed if normalized player points do not reconcile with the persisted final.
  const sides=[event.home,event.away];

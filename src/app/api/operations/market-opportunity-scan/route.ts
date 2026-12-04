@@ -1,5 +1,6 @@
 import {scanArbitrage,screenValueEdges} from '@/lib/intelligence-core/market-opportunity-engine.mjs';
 import {buildSportsResearchPipeline} from '@/lib/intelligence-core/sports-research-pipeline.mjs';
+import {screenLivePaperDips} from '@/lib/intelligence-core/live-dip-paper-screen.mjs';
 export const dynamic='force-dynamic';
 /** Owner-only analysis of client supplied verified source observations. No network requests or bets. */
 export async function POST(request:Request){
@@ -30,6 +31,11 @@ export async function POST(request:Request){
    (body.forecasts!==undefined&&(!Array.isArray(body.forecasts)||body.forecasts.length>5000))||
    (body.playerResearch!==undefined&&(!Array.isArray(body.playerResearch)||body.playerResearch.length>100)))throw Error('INVALID_INPUT');
   const now=Date.now();
+  if(body.mode==='LIVE_DIP_PAPER_SCREEN'){
+   return Response.json({ok:true,...screenLivePaperDips(body.quotes,body.forecasts??[],{now}),
+    inputOrigin:'OPERATOR_SUPPLIED',sourceAuthenticityCertified:false,productionBetRecommendationAuthorized:false,
+    databaseWrites:0},{headers:{'Cache-Control':'no-store'}});
+  }
   const arb=scanArbitrage(body.quotes,{bankroll:body.bankroll??100,now});
   const edges=screenValueEdges(body.quotes,body.forecasts??[],{now});
   const research=buildSportsResearchPipeline({quotes:body.quotes,forecasts:body.forecasts??[],playerResearch:body.playerResearch??[]},{now});
