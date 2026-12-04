@@ -92,3 +92,18 @@ export async function readNbaDailyOdds(maxAgeMin:number,now=Date.now()){
   ...data.map(quote=>Math.min(Date.parse(quote.startTime),Date.parse(quote.sourceTimestamp!)+limit*60000)));
  return {observedAt,data,expiresAt};
 }
+
+export async function nbaDailyOddsReadiness(at=new Date()){
+ const sql=db();
+ if(!sql)return {status:'UNCONFIGURED' as const};
+ const [table]=await sql`select to_regclass('public.edgeforce_nba_daily_odds_v1') is not null as present`;
+ if(!table?.present)return {status:'UNCLAIMED' as const};
+ const snapshot=await readNbaDailyOdds(MAX_AGE_MIN,at.getTime());
+ if(snapshot)return {
+  status:'FRESH' as const,observedAt:snapshot.observedAt,
+  expiresAt:new Date(snapshot.expiresAt).toISOString(),quotes:snapshot.data.length,
+ };
+ const [claim]=await sql`select eastern_day>=${easternDate(at)}::date as claimed
+  from public.edgeforce_nba_daily_odds_v1 where slot`;
+ return {status:claim?.claimed?'DAILY_CLAIMED_NO_FRESH_SNAPSHOT' as const:'UNCLAIMED' as const};
+}

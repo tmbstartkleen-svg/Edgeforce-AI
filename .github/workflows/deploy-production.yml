@@ -2,6 +2,12 @@ name: Edgeforce Production Deploy
 
 on:
   workflow_dispatch:
+    inputs:
+      collect_nba_snapshot:
+        description: Use the daily NBA credit if a fresh snapshot is needed for standby certification
+        type: boolean
+        required: true
+        default: false
 
 permissions:
   contents: read
@@ -112,6 +118,22 @@ jobs:
           node-version: 22
 
       - run: npm install
+      - name: Check the shared NBA snapshot and daily allowance
+        if: inputs.collect_nba_snapshot
+        env:
+          DATABASE_URL: ${{ secrets.EDGEFORCE_DATABASE_URL || secrets.DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --max-time 20 \
+            https://edgeforce-ai.tmbstartkleen.workers.dev/api/health |
+            jq -e --arg commit "$DEPLOY_COMMIT" \
+              '.ok and .database.ok and .releaseIdentityMatch and .deploymentCommit==$commit and .nbaDailyOddsEnabled' >/dev/null
+          report=$(node scripts/check-nba-daily-odds-readiness.mjs)
+          printf '%s\n' "$report"
+          if ! printf '%s\n' "$report" | jq -e '.status=="FRESH" or .status=="UNCLAIMED"' >/dev/null; then
+            echo "::error::The shared daily NBA allowance is unavailable and no fresh snapshot can be reused."
+            exit 1
+          fi
       - name: Compile ML service
         run: python3 -m py_compile ml-service/app.py
       - run: npm run lint
@@ -515,6 +537,25 @@ jobs:
             -H "Content-Type: application/json" \
             --data "{\"launchId\":\"$LAUNCH_ID\",\"stage\":\"MIGRATED\",\"deploymentUrl\":\"$PRODUCTION_URL\",\"commitSha\":\"$DEPLOY_COMMIT\"}"
           echo
+
+      - name: Reuse or collect the NBA snapshot before certification
+        if: inputs.collect_nba_snapshot
+        env:
+          PRODUCTION_URL: ${{ steps.deploy.outputs.production_url }}
+          DATABASE_URL: ${{ secrets.EDGEFORCE_DATABASE_URL || secrets.DATABASE_URL }}
+          THE_ODDS_API_KEY: ${{ secrets.THE_ODDS_API_KEY }}
+        run: |
+          set -euo pipefail
+          vercel curl "/api/health" --deployment "$PRODUCTION_URL" --fail-with-body --silent --show-error |
+            jq -e --arg commit "$DEPLOY_COMMIT" \
+              '.ok and .database.ok and .releaseIdentityMatch and .deploymentCommit==$commit and .nbaDailyOddsEnabled' >/dev/null
+          report=$(node scripts/check-nba-daily-odds-readiness.mjs)
+          if printf '%s\n' "$report" | jq -e '.status=="UNCLAIMED"' >/dev/null; then
+            npm --silent run odds:collect-nba -- --use-one-credit
+            report=$(node scripts/check-nba-daily-odds-readiness.mjs)
+          fi
+          printf '%s\n' "$report"
+          printf '%s\n' "$report" | jq -e '.status=="FRESH"' >/dev/null
 
       - name: Certify live production providers
         env:
