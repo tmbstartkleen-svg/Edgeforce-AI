@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {captureNbaPaperGameStates,normalizeNbaPaperGameState} from '../scripts/capture-nba-paper-game-states.mjs';
 import {replayLivePaperDips} from '../src/lib/intelligence-core/live-dip-paper-replay.mjs';
+import {alignNbaPaperCaptures} from '../scripts/align-nba-paper-captures.mjs';
 
 const day='2026-12-03';
 const start='2026-12-04T00:30:00Z';
@@ -106,4 +107,49 @@ test('recorded replay excludes forecasts without previously received live event 
   assert.equal(result.unlinkedForecasts,1);
  }
  assert.throws(()=>replayLivePaperDips({...tape,gameStates:[state,state]}),/INVALID_PAPER_GAME_STATE/);
+});
+
+const iso=milliseconds=>new Date(milliseconds).toISOString();
+const booksAt=(source,phase='LIVE',ticker='fixture-kalshi')=>({
+ scope:'NBA_GAME_WINNER_DISCOVERY',dateEastern:day,games:[{
+  eventId:'espn:nba:1000',phase,startsAt:start,
+  kalshi:{tickerByTeam:{MIA:'fixture-kalshi'}},polymarketUS:{marketSlug:'fixture-poly'},
+  bookAudit:{
+   kalshi:{MIA:{ticker,status:'TWO_SIDED_DEPTH',receivedAt:iso(clock+100),sourceBookTime:null,
+    bestAsk:{pricePerPayoutDollar:.51,availableSize:12}}},
+   polymarketUS:{marketSlug:'fixture-poly',status:'TWO_SIDED_DEPTH',
+    receivedAt:iso(clock+100),sourceBookTime:iso(source),outcomes:{long:{team:'MIA'}}}
+  }
+ }]
+});
+const states=(...gameStates)=>({mode:'NBA_PAPER_GAME_STATE_CAPTURE',dateEastern:day,gameStates});
+
+test('aligns each exchange clock to game state previously received for the same NBA event',()=>{
+ const earlier=normalizeNbaPaperGameState(summary('1000'),event,clock-100);
+ const later=normalizeNbaPaperGameState(summary('1000'),event,clock+50);
+ const result=alignNbaPaperCaptures(booksAt(clock-50),states(later,earlier));
+ const [kalshi,poly]=result.bookObservations;
+ assert.equal(kalshi.comparisonClock,'RECEIPT');
+ assert.equal(kalshi.context.stateEvidenceId,later.stateEvidenceId);
+ assert.equal(poly.comparisonClock,'SOURCE_BOOK_TIME');
+ assert.equal(poly.context.stateEvidenceId,earlier.stateEvidenceId);
+ assert.equal(poly.context.stateAgeMs,50);
+ assert.deepEqual(result.statusCounts,{LIVE_CONTEXT:2});
+ assert.equal(result.eligibleForPaperEntry,false);
+ const early=alignNbaPaperCaptures(booksAt(clock-200),states(later,earlier));
+ assert.equal(early.bookObservations[1].context.status,'STATE_ARRIVED_LATER');
+ assert.equal(early.bookObservations[1].context.stateEvidenceId,undefined);
+});
+
+test('withholds missing, stale, and mismatched game context without promoting public quotes',()=>{
+ const staleSummary=summary('1000');
+ staleSummary.plays[0].wallclock=iso(clock-6500);
+ const stale=normalizeNbaPaperGameState(staleSummary,event,clock-100);
+ assert.deepEqual(alignNbaPaperCaptures(booksAt(clock-50),states(stale)).statusCounts,{LIVE_STATE_TOO_OLD:2});
+ const current=normalizeNbaPaperGameState(summary('1000'),event,clock-100);
+ assert.deepEqual(alignNbaPaperCaptures(booksAt(clock-50,'SCHEDULED'),states(current)).statusCounts,{PHASE_MISMATCH:2});
+ const mismatched=alignNbaPaperCaptures(booksAt(clock-50,'LIVE','wrong-ticker'),states(current));
+ assert.equal(mismatched.bookObservations[0].context.status,'BOOK_UNAVAILABLE');
+ assert.equal(mismatched.bookObservations[0].bestAsk,null);
+ assert.throws(()=>alignNbaPaperCaptures(booksAt(clock-50),states(current,current)),/INVALID_GAME_STATE_EVIDENCE/);
 });
