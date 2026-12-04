@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {captureNbaPaperGameStates,normalizeNbaPaperGameState} from '../scripts/capture-nba-paper-game-states.mjs';
 import {replayLivePaperDips} from '../src/lib/intelligence-core/live-dip-paper-replay.mjs';
 import {alignNbaPaperCaptures} from '../scripts/align-nba-paper-captures.mjs';
+import {captureNbaPublicPaperTape} from '../scripts/capture-nba-public-paper-tape.mjs';
 
 const day='2026-12-03';
 const start='2026-12-04T00:30:00Z';
@@ -152,4 +153,53 @@ test('withholds missing, stale, and mismatched game context without promoting pu
  assert.equal(mismatched.bookObservations[0].context.status,'BOOK_UNAVAILABLE');
  assert.equal(mismatched.bookObservations[0].bestAsk,null);
  assert.throws(()=>alignNbaPaperCaptures(booksAt(clock-50),states(current,current)),/INVALID_GAME_STATE_EVIDENCE/);
+});
+
+const fullBook=(source,receivedAt)=>{
+ const result=booksAt(source,'SCHEDULED');
+ result.games[0].bookAudit.kalshi.MIA.receivedAt=iso(receivedAt);
+ result.games[0].bookAudit.polymarketUS.receivedAt=iso(receivedAt);
+ return {...result,rateLimited:false,publicRequests:6,gamesWithTwoSidedDepth:1,
+  sourceStatus:{espn:'AVAILABLE',kalshi:'AVAILABLE',polymarketUS:'AVAILABLE'}};
+};
+const capturedState=receivedAt=>({
+ publicRequests:2,rateLimited:false,gaps:[],invalidScheduleRows:0,ambiguousEvents:0,
+ gameStates:[normalizeNbaPaperGameState(summary('1000','pre'),event,receivedAt)]
+});
+
+test('captures game state before books and uses earlier rounds for lagging book timestamps',async()=>{
+ let now=clock;
+ const events=[];
+ const result=await captureNbaPublicPaperTape({day,sampleCount:2,
+  captureStates:async options=>{events.push('state');assert.equal(options.day,day);return capturedState(now);},
+  readBooks:async (date,options)=>{
+   events.push('book');
+   assert.equal(date,day);
+   assert.equal(options.includeBooks,true);
+   return fullBook(now-100,now+500);
+  },
+  wait:async milliseconds=>{events.push(milliseconds);now+=milliseconds;}
+ });
+ assert.deepEqual(events,['state','book',10000,'state','book']);
+ assert.deepEqual(result.rounds.map(round=>round.status),['CAPTURED','CAPTURED']);
+ assert.deepEqual(result.alignment.statusCounts,{PREGAME_CONTEXT:3,STATE_ARRIVED_LATER:1});
+ assert.equal(result.alignment.bookObservations[3].context.stateReceivedAt,clock);
+ assert.equal(result.publicRequests,16);
+ assert.equal(result.eligibleForPaperEntry,false);
+});
+
+test('retains completed rounds and stops before an exchange read after an ESPN rate limit',async()=>{
+ let tries=0,books=0;
+ const result=await captureNbaPublicPaperTape({day,sampleCount:3,
+  captureStates:async ()=>{
+   if(tries++===1)throw Error('SOURCE_RATE_LIMITED');
+   return capturedState(clock);
+  },
+  readBooks:async ()=>{books++;return fullBook(clock,clock+500);},wait:async()=>{}
+ });
+ assert.equal(books,1);
+ assert.equal(result.rateLimited,true);
+ assert.equal(result.publicRequests,9);
+ assert.deepEqual(result.rounds.map(round=>round.status),['CAPTURED','GAME_STATE_RATE_LIMITED']);
+ assert.equal(result.books.samples.length,1);
 });
