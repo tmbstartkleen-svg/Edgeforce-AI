@@ -54,3 +54,5 @@ Use `--samples=3` to collect three snapshots with a ten-second pause between pas
 Use `--terms` to retain the Kalshi primary and secondary rules for each team and the Polymarket US market description and published terms reference. These fields come from the same catalog reads used to match the contracts. The fingerprint tracks changes to the captured text or reference. Each matched pair with captured terms is marked for settlement review.
 
 The coordinated public capture and the `--terms --samples=3` slate report track settlement review by team selection across passes. Each row shows the sampled contract IDs and term fingerprints. It flags rule revisions, changed contract identities, and gaps in the captured evidence.
+
+Use `--fees` to record the NBA series fee type and multiplier from Kalshi, any event-level overrides returned in its catalog, and the listed Polymarket US market coefficient. This adds one public series request per pass and is included in the coordinated public capture. Missing fields stay unset, and participant fee verification remains separate from these public records.

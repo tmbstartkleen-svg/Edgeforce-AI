@@ -34,7 +34,7 @@ export async function captureNbaPublicPaperTape({
    continue;
   }
 
-  const bookSnapshot=await readBooks(day,{includeBooks:true,includeTerms:true,fetchImpl,now:clock});
+  const bookSnapshot=await readBooks(day,{includeBooks:true,includeTerms:true,includeFees:true,fetchImpl,now:clock});
   samples.push(bookSnapshot);
   publicRequests+=bookSnapshot.publicRequests;
   rateLimited=bookSnapshot.rateLimited;

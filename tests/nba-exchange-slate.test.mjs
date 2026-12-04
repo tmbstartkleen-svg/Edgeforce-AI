@@ -105,6 +105,38 @@ test('flags missing rules independently of market discovery and rejects ambiguou
  assert.equal(buildNbaExchangeSlate(date,data).games[0].settlementReview,undefined);
 });
 
+test('captures published series fees and market metadata without certifying participant fees',async()=>{
+ const seriesUrl='https://api.elections.kalshi.com/trade-api/v2/series/KXNBAGAME';
+ const calls=[];
+ const withFees={...polyEvent,markets:[{...polyMarket,feeCoefficient:'0.11'}]};
+ const fetchImpl=async raw=>{
+  const url=new URL(raw);
+  calls.push(raw);
+  if(raw===seriesUrl)return Response.json({series:{ticker:'KXNBAGAME',fee_type:'quadratic_with_maker_fees',fee_multiplier:1}});
+  if(url.hostname==='site.api.espn.com')return Response.json(data.espn);
+  if(url.hostname==='gateway.polymarket.us')return Response.json({events:[withFees]});
+  return Response.json({events:[{...kalshiEvent,fee_type_override:'quadratic',fee_multiplier_override:0}]});
+ };
+ const report=await readNbaExchangeSlate(date,{fetchImpl,includeFees:true});
+ assert.equal(calls.length,4);
+ assert.ok(calls.includes(seriesUrl));
+ assert.deepEqual(report.feeEvidence.kalshiSeries,{seriesTicker:'KXNBAGAME',sourceUrl:seriesUrl,
+  feeType:'quadratic_with_maker_fees',feeMultiplier:1,status:'CAPTURED'});
+ assert.deepEqual(report.games[0].kalshi.eventFeeOverride,{feeType:'quadratic',feeMultiplier:0,status:'CAPTURED'});
+ assert.deepEqual(report.games[0].polymarketUS.feeMetadata,{marketCoefficient:.11,status:'CAPTURED',accountFeeVerified:false});
+ assert.equal(report.feeEvidence.feeSchedulesVerified,false);
+});
+
+test('leaves missing market fees and mismatched series inputs unresolved',()=>{
+ const report=buildNbaExchangeSlate(date,{...data,
+  kalshiSeries:{series:{ticker:'OTHER',fee_type:'quadratic',fee_multiplier:1}}},{includeFees:true});
+ assert.equal(report.feeEvidence.kalshiSeries.status,'IDENTITY_MISMATCH');
+ assert.equal(report.feeEvidence.kalshiSeries.feeMultiplier,null);
+ assert.equal(report.games[0].kalshi.eventFeeOverride.status,'NOT_REPORTED');
+ assert.equal(report.games[0].polymarketUS.feeMetadata.marketCoefficient,null);
+ assert.equal(report.feeEvidence.feeSchedulesVerified,false);
+});
+
 test('only reads official public endpoints and confirms positive size on both sides',async()=>{
  const calls=[];
  const fetchImpl=async(raw,options)=>{
