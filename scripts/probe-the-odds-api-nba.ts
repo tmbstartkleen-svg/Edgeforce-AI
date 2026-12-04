@@ -2,8 +2,29 @@ import {normalizeOddsPayload} from '../src/lib/providers/normalizeOdds';
 import {probeTheOddsApiNba} from '../src/lib/providers/theOddsApi';
 
 async function main(){
- const result=await probeTheOddsApiNba(process.env.THE_ODDS_API_KEY||'');
+ const args=process.argv.slice(2);
+ const catalogOnly=args.length===1&&args[0]==='--catalog-only';
+ if(args.length&&!catalogOnly){
+  console.error('Unknown NBA odds probe option.');
+  process.exitCode=2;
+  return;
+ }
+ const result=await probeTheOddsApiNba(process.env.THE_ODDS_API_KEY||'',{catalogOnly});
  const observedAt=new Date().toISOString();
+ if(catalogOnly){
+  const catalog=result.diagnostics.requests.find(request=>request.endpoint==='SPORTS_CATALOG');
+  console.log(JSON.stringify({
+   mode:'CATALOG_ONLY',observedAt:catalog?.observedAt??observedAt,sport:'NBA',
+   nbaCatalogAvailable:result.ok?true:result.diagnostics.failureKind==='NO_MARKETS'?false:null,
+   catalogStatus:catalog?.httpStatus??null,
+   paidRequestsAttempted:result.attempts.length,
+   creditsReportedByCatalog:result.quota.last??null,
+   remainingCredits:result.quota.remaining??null,
+   failureKind:result.diagnostics.failureKind??null,
+  },null,2));
+  if(!result.ok||result.attempts.length||(result.quota.last!==undefined&&result.quota.last!==0))process.exitCode=1;
+  return;
+ }
  const normalized=normalizeOddsPayload(result.data,observedAt,20);
  const targetBooks=['DraftKings','FanDuel'];
  const games=new Map<string,Map<string,string[]>>();

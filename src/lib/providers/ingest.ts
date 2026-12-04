@@ -54,6 +54,7 @@ function adaptiveStoredReuseAge(markets:Market[]){
 }
 
 export async function ingestOdds(options:IngestOddsOptions={}){
+ const dailyNbaEnabled=process.env.THE_ODDS_API_NBA_DAILY_ENABLED==='true';
  const stored=await withDeadline(
   latestStoredMarkets(),
   Math.max(1000,Number(process.env.ODDS_STORED_READ_TIMEOUT_MS||1500)),
@@ -66,7 +67,7 @@ export async function ingestOdds(options:IngestOddsOptions={}){
   ?Math.max(0,Math.min(...stored.filter(x=>Number.isFinite(x.sourceAgeMin)).map(x=>x.sourceAgeMin))*60000)
   :Number.POSITIVE_INFINITY;
 
- if(!options.forceLive&&!configuredProviders('ODDS').some(config=>isPriceReviewSlot(config))&&reusableStored.length&&freshestStoredAgeMs<liveRefreshMs){
+ if(!options.forceLive&&!dailyNbaEnabled&&!configuredProviders('ODDS').some(config=>isPriceReviewSlot(config))&&reusableStored.length&&freshestStoredAgeMs<liveRefreshMs){
   return {
    mode:'stored' as const,
    providerId:'stored-live-snapshot',
@@ -93,14 +94,19 @@ export async function ingestOdds(options:IngestOddsOptions={}){
 
  const live=await fetchNormalizedOdds();
  if(live.mode==='live'&&live.markets.length){
+  const panel=live.panelMarkets||[];
+  // The daily payload is already persisted once by its collector.
+  const newPanel=dailyNbaEnabled?panel.filter(quote=>quote.sourceProviderId!=='the-odds-api'):panel;
+  const newConsensus=dailyNbaEnabled?live.markets.filter(quote=>quote.sourceProviderId!=='the-odds-api'||
+   (quote.consensus?.providerCount??0)>1):live.markets;
   await Promise.all([
    withDeadline(
-    saveMarketSnapshots(live.panelMarkets||[],live.providerId||'consensus-panel',live.targetBook||'DraftKings'),
+    saveMarketSnapshots(newPanel,live.providerId||'consensus-panel',live.targetBook||'DraftKings'),
     1500,
     'market snapshot write'
    ).catch(()=>undefined),
    withDeadline(
-    saveConsensusMarketSnapshots(live.markets,live.panelMarkets||[]),
+    saveConsensusMarketSnapshots(newConsensus,panel),
     1500,
     'consensus snapshot write'
    ).catch(()=>undefined)

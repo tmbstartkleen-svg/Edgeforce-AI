@@ -84,8 +84,7 @@ jobs:
       VERCEL_PROJECT_NAME: edgeforce-ai
       PRODUCTION_ALIAS: edgeforce-ai.vercel.app
       VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
-      THE_ODDS_API_KEY: ${{ secrets.THE_ODDS_API_KEY }}
-      SPORTS_GAME_ODDS_API_KEY: ${{ secrets.SPORTS_GAME_ODDS_API_KEY }}
+      THE_ODDS_API_PREFLIGHT_ONLY: "true"
       ML_SERVICE_BASE_URL: ${{ secrets.RENDER_ML_SERVICE_BASE_URL }}
       ML_SERVICE_KEY: ${{ secrets.ML_SERVICE_KEY }}
       ML_ACTIVATION_SECRET: ${{ secrets.ML_ACTIVATION_SECRET }}
@@ -398,6 +397,10 @@ jobs:
       - name: Deploy prebuilt remediation candidate
         id: deploy
         shell: bash
+        env:
+          THE_ODDS_API_KEY: ${{ secrets.THE_ODDS_API_KEY }}
+          SPORTS_GAME_ODDS_API_KEY: ${{ secrets.SPORTS_GAME_ODDS_API_KEY }}
+          THE_ODDS_API_NBA_DAILY_ENABLED: ${{ vars.THE_ODDS_API_NBA_DAILY_ENABLED == 'true' }}
         run: |
           args=(
             --prebuilt
@@ -419,6 +422,8 @@ jobs:
             --env THE_ODDS_API_MAX_SPORTS=12
             --env THE_ODDS_API_CACHE_MS=120000
             --env THE_ODDS_API_CREDIT_RESERVE=25
+            --env THE_ODDS_API_PREFLIGHT_ONLY=true
+            --env THE_ODDS_API_NBA_DAILY_ENABLED="$THE_ODDS_API_NBA_DAILY_ENABLED"
           )
           if [ -n "$THE_ODDS_API_KEY" ]; then
             args+=(--env THE_ODDS_API_KEY="$THE_ODDS_API_KEY")
@@ -516,10 +521,17 @@ jobs:
           PRODUCTION_URL: ${{ steps.deploy.outputs.production_url }}
         shell: bash
         run: |
+          STATUS=0
           CERTIFICATION=$(vercel curl "/api/providers/certify" --deployment "$PRODUCTION_URL" --fail-with-body --silent --show-error -X POST \
             -H "Authorization: Bearer $INGEST_SECRET" \
-            -H "Content-Type: application/json" 2>/tmp/edgeforce-provider-cert.err)
-          echo "$CERTIFICATION"
+            -H "Content-Type: application/json" 2>/tmp/edgeforce-provider-cert.err) || STATUS=$?
+          if printf '%s' "$CERTIFICATION" | jq -e 'type=="object" and has("launchReady")' >/dev/null 2>&1; then
+            printf '%s' "$CERTIFICATION" | jq '{launchReady,blockers,providers:[.providers[]? |
+              {providerId,status,normalizedCount,referenceCount,httpStatus,policy:.diagnostics.failureKind}]}'
+          else
+            echo "Provider certification returned no structured report (transport exit $STATUS)."
+          fi
+          test "$STATUS" -eq 0
           printf '%s' "$CERTIFICATION" | jq -e '.launchReady==true' >/dev/null
 
       - name: Record provider certification launch stage

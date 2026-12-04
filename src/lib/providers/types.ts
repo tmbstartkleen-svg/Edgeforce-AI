@@ -40,6 +40,7 @@ export type ProviderRequestDiagnostic={
 export type ProviderDiagnostics={
  schemaVersion:1;requests:ProviderRequestDiagnostic[];failureKind?:ProviderFailureKind;
  cacheHit:boolean;cacheAgeMs:number;
+ snapshotExpiresAt?:number;
  quotaEvidence:'CURRENT_RESPONSE'|'CACHED_RESPONSE'|'UNAVAILABLE';quotaObservedAt?:string;
 };
 
