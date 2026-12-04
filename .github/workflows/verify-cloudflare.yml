@@ -41,4 +41,8 @@ jobs:
           path: /tmp/edgeforce-vinext-build.log
           if-no-files-found: warn
       - name: Validate generated Worker config
-        run: npm run validate:cloudflare-build
+        env:
+          THE_ODDS_API_NBA_DAILY_ENABLED: "true"
+        run: |
+          node scripts/stamp-cloudflare-deployment.mjs
+          npm run validate:cloudflare-build
