@@ -1,4 +1,5 @@
 import {ingestOdds} from '@/lib/providers/ingest';
+import {oddsSnapshotCurrent} from '@/lib/providers/odds';
 import {scanMarkets} from '@/lib/scanner';
 import {qualifiesForTopBoard,rankDaily,rankWeekly,scoreBoardRows} from '@/lib/boardScoring';
 import {fetchPredictionMarkets} from '@/lib/predictionMarkets';
@@ -55,7 +56,7 @@ async function withTimeout<T>(promise:Promise<T>,timeoutMs:number,label:string):
 
 async function cachedOdds(force:boolean,onIngestion:(result:Awaited<ReturnType<typeof ingestOdds>>)=>void){
   const now=Date.now();
-  if(!force&&oddsCache&&now-oddsCache.at<SOURCE_TTL_MS){
+  if(!force&&oddsCache&&now-oddsCache.at<SOURCE_TTL_MS&&oddsSnapshotCurrent(oddsCache.value.ingestion,now)){
     onIngestion(oddsCache.value.ingestion);
     return oddsCache.value;
   }

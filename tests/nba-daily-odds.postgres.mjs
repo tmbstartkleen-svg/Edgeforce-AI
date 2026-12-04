@@ -123,7 +123,7 @@ try{
   assert.equal((await collectNbaDailyOdds(apiKey,clock)).status,'PUBLISHED');
   assert.equal((await collectNbaDailyOdds(apiKey,clock)).status,'ALREADY_CLAIMED');
 
-  const {fetchNormalizedOdds}=loadProvider('odds',{
+  const {fetchNormalizedOdds,oddsSnapshotCurrent}=loadProvider('odds',{
    ...adapterOverrides,'./config':{configuredProviders:()=>[config]},
    './healthStore':{loadProviderHealthStates:async()=>new Map(),recordProviderResult:async()=>{}},
   });
@@ -139,6 +139,10 @@ try{
   }
   assert.equal(panel.attempts[0].diagnostics.cacheHit,true);
   assert.deepEqual(panel.attempts[0].diagnostics.requests,[]);
+  const expiresAt=Date.parse(originalTime)+20*60000;
+  assert.equal(panel.attempts[0].diagnostics.snapshotExpiresAt,expiresAt);
+  assert.equal(oddsSnapshotCurrent(panel,expiresAt-1),true);
+  assert.equal(oddsSnapshotCurrent(panel,expiresAt),false);
 
   const started={...event,commence_time:new Date(Date.now()-60000).toISOString()};
   await sql`update public.edgeforce_nba_daily_odds_v1 set events=${sql.json([started])}`;

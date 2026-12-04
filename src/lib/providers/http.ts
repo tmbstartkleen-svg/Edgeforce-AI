@@ -70,7 +70,7 @@ export async function fetchProviderJson<T=unknown>(config:ProviderConfig):Promis
    if(snapshot)return {ok:true,providerId:config.id,providerName:config.name,capability:config.capability,
     latencyMs:Date.now()-started,receivedAt:snapshot.observedAt,status:200,data:snapshot.data as T,
     diagnostics:{schemaVersion:1,requests:[],cacheHit:true,
-     cacheAgeMs:Date.now()-Date.parse(snapshot.observedAt),quotaEvidence:'UNAVAILABLE'}};
+     cacheAgeMs:Date.now()-Date.parse(snapshot.observedAt),quotaEvidence:'UNAVAILABLE',snapshotExpiresAt:snapshot.expiresAt}};
   }
   const result=await fetchTheOddsApiBoard(config);
   const quota=[

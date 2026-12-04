@@ -18,6 +18,11 @@ on:
         type: boolean
         required: true
         default: false
+      production_snapshot:
+        description: Collect one snapshot in the deployed production database
+        type: boolean
+        required: true
+        default: false
   push:
     branches: [main]
     paths: [.github/workflows/nba-odds-credit-probe.yml]
@@ -32,7 +37,7 @@ concurrency:
 jobs:
   probe:
     if: >-
-      github.run_attempt == 1 && !inputs.stage_snapshot &&
+      github.run_attempt == 1 && !inputs.stage_snapshot && !inputs.production_snapshot &&
       ((github.event_name == 'workflow_dispatch' && inputs.catalog_only && !inputs.use_one_credit) ||
       (github.ref == 'refs/heads/main' && !inputs.catalog_only &&
       (inputs.use_one_credit || (github.event_name == 'push' &&
@@ -64,7 +69,7 @@ jobs:
   staging:
     if: >-
       github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
-      inputs.stage_snapshot && inputs.use_one_credit && !inputs.catalog_only
+      inputs.stage_snapshot && inputs.use_one_credit && !inputs.catalog_only && !inputs.production_snapshot
     permissions:
       contents: read
       actions: read
@@ -127,4 +132,40 @@ jobs:
           THE_ODDS_API_NBA_DAILY_ENABLED: "true"
         run: |
           set -o pipefail
-          node scripts/verify-nba-daily-staging.mjs "$RUNNER_TEMP/staging-collection.json" | tee -a "$GITHUB_STEP_SUMMARY"
+          node scripts/verify-nba-daily-snapshot.mjs "$RUNNER_TEMP/staging-collection.json" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  production:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.run_attempt == 1 &&
+      github.ref == 'refs/heads/main' && inputs.production_snapshot &&
+      inputs.use_one_credit && !inputs.catalog_only && !inputs.stage_snapshot
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      DATABASE_URL: ${{ secrets.EDGEFORCE_DATABASE_URL || secrets.DATABASE_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --no-audit --no-fund
+      - name: Verify the exact production Worker and database
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --max-time 20 \
+            https://edgeforce-ai.tmbstartkleen.workers.dev/api/health |
+            jq -e --arg commit "$GITHUB_SHA" \
+              '.ok and .database.ok and .releaseIdentityMatch and .deploymentCommit==$commit' >/dev/null
+          node scripts/production-db-preflight.mjs
+      - name: Collect one production snapshot
+        env:
+          THE_ODDS_API_KEY: ${{ secrets.THE_ODDS_API_KEY }}
+        run: |
+          set -o pipefail
+          npm --silent run odds:collect-nba -- --use-one-credit | tee "$RUNNER_TEMP/production-collection.json"
+      - name: Verify production snapshot and expiry
+        env:
+          THE_ODDS_API_NBA_DAILY_ENABLED: "true"
+        run: |
+          set -o pipefail
+          node scripts/verify-nba-daily-snapshot.mjs "$RUNNER_TEMP/production-collection.json" --production | tee -a "$GITHUB_STEP_SUMMARY"

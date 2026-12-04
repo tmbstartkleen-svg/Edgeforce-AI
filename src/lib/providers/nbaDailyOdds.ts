@@ -15,13 +15,13 @@ function easternDate(at:Date){
 
 function currentQuotes(events:unknown[],receivedAt:string,now=Date.now(),maxAgeMin=MAX_AGE_MIN){
  const received=Date.parse(receivedAt);
- if(events.length>100||!Number.isFinite(received)||received>now||now-received>maxAgeMin*60000)return [];
+ if(events.length>100||!Number.isFinite(received)||received>now||now-received>=maxAgeMin*60000)return [];
  const {markets}=normalizeOddsPayload(events,receivedAt,maxAgeMin);
  const games=new Map<string,typeof markets>();
  for(const quote of markets){
   if(!quote.sourceEventId||!BOOKS.includes(quote.sourceBook||'')||quote.market!=='h2h'||
    Date.parse(quote.startTime)<=now||!Number.isSafeInteger(quote.odds)||quote.home===quote.away||
-   !quote.sourceTimestamp||Date.parse(quote.sourceTimestamp)>received||
+   !quote.sourceTimestamp||Date.parse(quote.sourceTimestamp)>received||now-Date.parse(quote.sourceTimestamp)>=maxAgeMin*60000||
    (quote.selection!==quote.home&&quote.selection!==quote.away))continue;
   const rows=games.get(quote.sourceEventId)||[];
   rows.push(quote);
@@ -75,16 +75,20 @@ export async function collectNbaDailyOdds(apiKey:string,clock=()=>new Date()){
   :{status:'SUPERSEDED' as const,...receipt};
 }
 
-export async function readNbaDailyOdds(maxAgeMin:number){
+export async function readNbaDailyOdds(maxAgeMin:number,now=Date.now()){
  const sql=db();
  if(!sql)return null;
  const limit=Math.min(MAX_AGE_MIN,maxAgeMin);
+ const readAt=new Date(now).toISOString();
  const rows=await sql`select extract(epoch from received_at)*1000 as observed_ms,events
   from public.edgeforce_nba_daily_odds_v1 where slot and
-  received_at between now()-${limit}*interval '1 minute' and now()`;
+  received_at>${readAt}::timestamptz-${limit}*interval '1 minute' and received_at<=${readAt}::timestamptz`;
  const row=rows[0];
  if(!row||!Array.isArray(row.events)||!Number.isFinite(Number(row.observed_ms)))return null;
  const observedAt=new Date(Number(row.observed_ms)).toISOString();
- const data=currentQuotes(row.events,observedAt,Date.now(),limit);
- return data.length?{observedAt,data}:null;
+ const data=currentQuotes(row.events,observedAt,now,limit);
+ if(!data.length)return null;
+ const expiresAt=Math.min(Number(row.observed_ms)+limit*60000,
+  ...data.map(quote=>Math.min(Date.parse(quote.startTime),Date.parse(quote.sourceTimestamp!)+limit*60000)));
+ return {observedAt,data,expiresAt};
 }

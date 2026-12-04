@@ -4,8 +4,13 @@ import postgres from 'postgres';
 import {loadProvider} from '../tests/helpers/load-provider.mjs';
 
 const database=new URL(process.env.DATABASE_URL);
-assert.ok(['127.0.0.1','localhost'].includes(database.hostname));
-assert.equal(database.pathname,'/edgeforce_nba_staging');
+const local=['127.0.0.1','localhost'].includes(database.hostname);
+const production=process.argv[3]==='--production';
+if(production)assert.equal(local,false);
+else{
+ assert.equal(local,true);
+ assert.equal(database.pathname,'/edgeforce_nba_staging');
+}
 assert.equal(process.env.THE_ODDS_API_NBA_DAILY_ENABLED,'true');
 
 const collection=JSON.parse(readFileSync(process.argv[2],'utf8'));
@@ -29,7 +34,7 @@ globalThis.fetch=async()=>{
 };
 
 try{
- const {collectNbaDailyOdds}=loadProvider('nbaDailyOdds',dbOverride);
+ const {collectNbaDailyOdds,readNbaDailyOdds}=loadProvider('nbaDailyOdds',dbOverride);
  const [claim]=await sql`select eastern_day::text as day from public.edgeforce_nba_daily_odds_v1 where slot`;
  assert.ok(claim?.day);
  const duplicate=await collectNbaDailyOdds(config.apiKey,()=>new Date(`${claim.day}T17:00:00Z`));
@@ -51,11 +56,19 @@ try{
   assert.equal(quote.consensus.bookCount,2);
   assert.equal(quote.consensus.providerCount,1);
  }
+ const observedMs=Date.parse(collection.observedAt);
+ const expiration=await readNbaDailyOdds(20,observedMs+20*60000);
+ assert.equal(expiration,null);
+ const firstTipoff=Math.min(...panel.panelMarkets.map(quote=>Date.parse(quote.startTime)));
+ const atTipoff=await readNbaDailyOdds(20,firstTipoff);
+ assert.ok(atTipoff===null||atTipoff.data.every(quote=>Date.parse(quote.startTime)>firstTipoff));
  assert.equal(providerRequests,0);
  console.log(JSON.stringify({
-  status:'STAGING_VERIFIED',observedAt:collection.observedAt,creditsUsed:collection.creditsUsed,
+  status:production?'PRODUCTION_SNAPSHOT_VERIFIED':'STAGING_VERIFIED',
+  observedAt:collection.observedAt,creditsUsed:collection.creditsUsed,
   remainingCredits:collection.remainingCredits,events:collection.eventCount,
   storedQuotes:panel.panelMarkets.length,consensusRows:panel.markets.length,
+  expiryRuleVerified:true,firstTipoff:new Date(firstTipoff).toISOString(),
   sportsbooks:2,upstreamProviders:1,duplicateCollection:duplicate.status,readbackProviderRequests:providerRequests,
  },null,2));
 }finally{

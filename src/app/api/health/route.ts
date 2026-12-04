@@ -22,6 +22,7 @@ export async function GET(){
   releaseIdentityMatch,
   migrationVersion:RELEASE.migrationVersion,
   deploymentCommit,
+  nbaDailyOddsEnabled:process.env.THE_ODDS_API_NBA_DAILY_ENABLED==='true',
   releaseCandidate:true,
   productionHardened:true,
   readinessEndpoint:true,
