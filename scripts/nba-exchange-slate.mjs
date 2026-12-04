@@ -1,4 +1,5 @@
 import {pathToFileURL} from 'node:url';
+import {setTimeout as delay} from 'node:timers/promises';
 
 const nbaDay=new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',dateStyle:'short'});
 const months=['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
@@ -8,6 +9,7 @@ const nbaTeams=new Set('ATL BOS BKN CHA CHI CLE DAL DEN DET GSW HOU IND LAC LAL 
 const slug=value=>typeof value==='string'&&/^[a-z0-9][a-z0-9_-]{0,239}$/.test(value);
 const array=value=>Array.isArray(value)?value:[];
 const time=value=>typeof value==='string'&&/(?:Z|[+-]\d{2}:\d{2})$/.test(value)?Date.parse(value):NaN;
+const rateLimited=result=>result.status==='rejected'&&result.reason?.message==='PUBLIC_RATE_LIMITED';
 
 function team(value){
  if(typeof value!=='string')return null;
@@ -111,7 +113,10 @@ export function buildNbaExchangeSlate(day,{espn,kalshi,polymarketUS}){
 
 async function getJSON(fetchImpl,url){
  const response=await fetchImpl(url,{method:'GET',redirect:'error',headers:{Accept:'application/json'},signal:AbortSignal.timeout(10000)});
- if(!response.ok||!response.body)throw Error('PUBLIC_READ_FAILED');
+ if(!response.ok||!response.body){
+  void response.body?.cancel().catch(()=>undefined);
+  throw Error(response.status===429?'PUBLIC_RATE_LIMITED':'PUBLIC_READ_FAILED');
+ }
  const reader=response.body.getReader(),decoder=new TextDecoder();
  let bytes=0,body='';
  try{
@@ -167,7 +172,7 @@ async function auditBooks(game,fetchImpl,now){
  ]);
  const byTeam=Object.fromEntries(sides.map(([teamCode,ticker],i)=>{
   const response=results[i];
-  if(response.status!=='fulfilled')return [teamCode,{ticker,status:'UNAVAILABLE'}];
+  if(response.status!=='fulfilled')return [teamCode,{ticker,status:rateLimited(response)?'RATE_LIMITED':'UNAVAILABLE'}];
   const {body,receivedAt}=response.value;
   const fp=body?.orderbook_fp,legacy=body?.orderbook;
   const level=(name)=>{
@@ -192,14 +197,15 @@ async function auditBooks(game,fetchImpl,now){
  const levels=(key)=>verified?pricedLevels(book[key],{price:row=>row.px?.currency==='USD'?row.px.value:null,quantity:row=>row.qty}):[];
  const bids=levels('bids'),offers=levels('offers');
  const bestBid=bestLevel(bids,false),bestAsk=bestLevel(offers,true);
- const status=verified?bookStatus(bestBid.level,bestAsk.level,bestBid.ambiguous||bestAsk.ambiguous):'UNAVAILABLE_OR_MISMATCHED';
+ const status=verified?bookStatus(bestBid.level,bestAsk.level,bestBid.ambiguous||bestAsk.ambiguous):
+  rateLimited(polyResult)?'RATE_LIMITED':'UNAVAILABLE_OR_MISMATCHED';
  const ageMs=Date.parse(receivedAt)-time(book?.transactTime);
  const sourceBookTime=verified&&Number.isFinite(ageMs)&&ageMs>=0?book.transactTime:null;
  const outcomes=status==='INCONSISTENT_BOOK'||!verified?null:{
   long:{...game.polymarketUS.long,bestBid:usd(bestBid.level),bestAsk:usd(bestAsk.level),askSource:'LONG_OFFER'},
   short:{...game.polymarketUS.short,bestBid:usd(opposite(bestAsk.level)),bestAsk:usd(opposite(bestBid.level)),askSource:'OPPOSITE_LONG_BID'}
  };
- return {observedAt:new Date(now()).toISOString(),kalshi:byTeam,polymarketUS:{
+ return {observedAt:new Date(now()).toISOString(),rateLimited:results.some(rateLimited),kalshi:byTeam,polymarketUS:{
   marketSlug:game.polymarketUS.marketSlug,status,receivedAt,
   bids:bids.length,offers:offers.length,sourceBookTime,sourceBookAgeMs:sourceBookTime?ageMs:null,outcomes
  }};
@@ -215,29 +221,84 @@ export async function readNbaExchangeSlate(day,{fetchImpl=fetch,includeBooks=fal
  const responses=await Promise.allSettled(requests.map(([,url])=>getJSON(fetchImpl,url)));
  const data=Object.fromEntries(requests.map(([name],i)=>[name,responses[i].status==='fulfilled'?responses[i].value:null]));
  const report=buildNbaExchangeSlate(day,data);
+ report.rateLimited=responses.some(rateLimited);
  let publicRequests=requests.length;
  if(includeBooks){
   const matched=report.games.filter(game=>game.kalshi.status==='MATCHED'&&game.polymarketUS.status==='MATCHED'&&game.phase!=='FINAL');
   // One NBA slate has at most 15 simultaneous team pairings. Bound the pass
   // and complete each game's independent reads before moving to the next.
   for(const game of matched.slice(0,15)){
+   if(report.rateLimited)break;
    game.bookAudit=await auditBooks(game,fetchImpl,now);
+   report.rateLimited=game.bookAudit.rateLimited;
    publicRequests+=3;
   }
-  report.bookAuditsSkipped=Math.max(0,matched.length-15);
+  report.bookAuditsSkipped=matched.filter(game=>!game.bookAudit).length;
   report.gamesWithTwoSidedDepth=report.games.filter(game=>game.bookAudit?.polymarketUS.status==='TWO_SIDED_DEPTH'&&
    Object.values(game.bookAudit.kalshi).every(book=>book.status==='TWO_SIDED_DEPTH')).length;
  }
  return {...report,observedAt:new Date(now()).toISOString(),publicRequests};
 }
 
+function comparableAsks(slate){
+ const entries=new Map();
+ for(const game of slate.games){
+  if(!['SCHEDULED','LIVE'].includes(game.phase)||!game.bookAudit)continue;
+  const add=(venue,contractId,side,team,book,ask)=>{
+   if(book.status!=='TWO_SIDED_DEPTH'||!ask)return;
+   const id=JSON.stringify([game.eventId,game.phase,venue,contractId,side,team]);
+   entries.set(id,{eventId:game.eventId,phase:game.phase,venue,contractId,side,team,
+    receivedAt:book.receivedAt,sourceBookTime:book.sourceBookTime,...ask});
+  };
+  for(const [team,book] of Object.entries(game.bookAudit.kalshi)){
+   add('Kalshi',book.ticker,'YES',team,book,book.bestAsk);
+  }
+  const book=game.bookAudit.polymarketUS;
+  for(const [side,outcome] of Object.entries(book.outcomes??{})){
+   add('Polymarket US',book.marketSlug+'/'+outcome.outcomeId,side,outcome.team,book,outcome.bestAsk);
+  }
+ }
+ return entries;
+}
+
+export async function readNbaExchangeSeries(day,{sampleCount,fetchImpl=fetch,now=Date.now,wait=delay}={}){
+ if(!Number.isInteger(sampleCount)||sampleCount<2||sampleCount>4)throw Error('Use two to four order-book samples.');
+ const intervalMs=10000;
+ const samples=[],askChanges=[];
+ let previous=new Map(),publicRequests=0;
+ for(let sample=1;sample<=sampleCount;sample++){
+  if(sample>1)await wait(intervalMs);
+  const snapshot=await readNbaExchangeSlate(day,{fetchImpl,now,includeBooks:true});
+  const current=comparableAsks(snapshot);
+  for(const [id,ask] of current){
+   const prior=previous.get(id);
+   if(!prior||Date.parse(ask.receivedAt)<=Date.parse(prior.receivedAt))continue;
+   if(prior.sourceBookTime&&ask.sourceBookTime&&time(ask.sourceBookTime)<=time(prior.sourceBookTime))continue;
+   if(ask.pricePerPayoutDollar===prior.pricePerPayoutDollar&&ask.availableSize===prior.availableSize)continue;
+   askChanges.push({fromSample:sample-1,toSample:sample,previous:prior,current:ask});
+  }
+  previous=current;
+  samples.push(snapshot);
+  publicRequests+=snapshot.publicRequests;
+  if(snapshot.rateLimited)break;
+ }
+ return {
+  dateEastern:day,scope:'NBA_PUBLIC_WINNER_BOOK_SERIES',sampleCount,sampleIntervalMs:intervalMs,samples,askChanges,
+  rateLimited:samples.some(sample=>sample.rateLimited),publicRequests,settlementEquivalenceVerified:false,
+  ordersPlaced:0,paidOddsApiCreditsSpent:0
+ };
+}
+
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
  try{
-  const args=process.argv.slice(2),dates=args.filter(arg=>arg!=='--books');
-  if(dates.length>1)throw Error('Usage: node scripts/nba-exchange-slate.mjs [YYYY-MM-DD] [--books]');
-  const result=await readNbaExchangeSlate(dates[0]??nbaDay.format(new Date()),{includeBooks:args.includes('--books')});
+  const args=process.argv.slice(2),sampleArgs=args.filter(arg=>arg.startsWith('--samples='));
+  const dates=args.filter(arg=>arg!=='--books'&&!arg.startsWith('--samples='));
+  if(dates.length>1||sampleArgs.length>1)throw Error('Usage: node scripts/nba-exchange-slate.mjs [YYYY-MM-DD] [--books] [--samples=2|3|4]');
+  const day=dates[0]??nbaDay.format(new Date());
+  const result=sampleArgs.length?await readNbaExchangeSeries(day,{sampleCount:Number(sampleArgs[0].slice(10))}):
+   await readNbaExchangeSlate(day,{includeBooks:args.includes('--books')});
   console.log(JSON.stringify(result,null,2));
-  if(Object.values(result.sourceStatus).includes('UNAVAILABLE'))process.exitCode=1;
+  if(result.rateLimited||(result.samples??[result]).some(row=>Object.values(row.sourceStatus).includes('UNAVAILABLE')))process.exitCode=1;
  }catch(error){
   console.error(error.message);
   process.exitCode=1;

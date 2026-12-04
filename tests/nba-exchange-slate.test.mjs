@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {buildNbaExchangeSlate,readNbaExchangeSlate} from '../scripts/nba-exchange-slate.mjs';
+import {buildNbaExchangeSlate,readNbaExchangeSeries,readNbaExchangeSlate} from '../scripts/nba-exchange-slate.mjs';
 
 const date='2026-12-03';
 const start='2026-12-04T00:30:00Z';
@@ -112,4 +112,50 @@ test('withholds conflicting top levels and keeps receipt time distinct from an i
  assert.equal(polymarketUS.outcomes,null);
  assert.equal(polymarketUS.receivedAt,new Date(received).toISOString());
  assert.equal(polymarketUS.sourceBookTime,null);
+});
+
+test('compares consecutive books for the same outcome and does not bridge a missing book',async()=>{
+ const clock=Date.parse(start);
+ let sample=0;
+ const waits=[];
+ const fetchImpl=async raw=>{
+  const url=new URL(raw);
+  if(url.hostname==='site.api.espn.com')return Response.json(data.espn);
+  if(url.pathname.endsWith('/events'))return Response.json(url.hostname==='gateway.polymarket.us'?data.polymarketUS:data.kalshi);
+  if(url.hostname==='api.elections.kalshi.com'){
+   const was=url.pathname.includes('-WAS/');
+   if(was&&sample===2)return new Response(null,{status:503});
+   return Response.json({orderbook_fp:{yes_dollars:[['0.40','3']],
+    no_dollars:[[was?['0.50','0.52','0.54','0.56'][sample]:'0.48','4']] }});
+  }
+  return Response.json({marketData:{marketSlug,state:'MARKET_STATE_OPEN',
+   transactTime:new Date(clock+Math.max(0,sample-1)*10000).toISOString(),
+   bids:[{px:{currency:'USD',value:'0.44'},qty:'3'}],
+   offers:[{px:{currency:'USD',value:['0.49','0.48','0.47','0.46'][sample]},qty:'5'}]
+  }});
+ };
+ const series=await readNbaExchangeSeries(date,{sampleCount:4,fetchImpl,now:()=>clock+sample*10000,
+  wait:async milliseconds=>{waits.push(milliseconds);sample++;}
+ });
+ assert.deepEqual(waits,[10000,10000,10000]);
+ assert.equal(series.publicRequests,24);
+ assert.deepEqual(series.askChanges.map(x=>[x.toSample,x.current.venue,x.current.team,x.current.pricePerPayoutDollar]),[
+  [2,'Kalshi','WAS',.48],[3,'Polymarket US','MIA',.47],[4,'Polymarket US','MIA',.46]
+ ]);
+ assert.equal(series.samples[2].gamesWithTwoSidedDepth,0);
+ assert.equal(series.ordersPlaced,0);
+});
+
+test('keeps the partial first sample and stops further reads on an upstream 429',async()=>{
+ const fetchImpl=async raw=>{
+  const url=new URL(raw);
+  if(url.hostname==='site.api.espn.com')return Response.json(data.espn);
+  if(url.pathname.endsWith('/events'))return Response.json(url.hostname==='gateway.polymarket.us'?data.polymarketUS:data.kalshi);
+  return new Response(null,{status:429});
+ };
+ const result=await readNbaExchangeSeries(date,{sampleCount:3,fetchImpl,wait:async()=>assert.fail('rate limit retried')});
+ assert.equal(result.rateLimited,true);
+ assert.equal(result.samples.length,1);
+ assert.equal(result.publicRequests,6);
+ assert.equal(result.samples[0].games[0].bookAudit.polymarketUS.status,'RATE_LIMITED');
 });
