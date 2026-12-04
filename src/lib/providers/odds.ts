@@ -341,6 +341,12 @@ async function fetchNormalizedOddsUncached():Promise<OddsIngestionResult>{
 
 let oddsPanelCache:{at:number;value:OddsIngestionResult}|null=null;
 let oddsPanelInFlight:Promise<OddsIngestionResult>|null=null;
+export function oddsSnapshotCurrent(odds:Pick<OddsIngestionResult,'attempts'>,now=Date.now()){
+ return odds.attempts.every(attempt=>{
+  const expiresAt=attempt.diagnostics?.snapshotExpiresAt;
+  return expiresAt===undefined||now<expiresAt;
+ });
+}
 const oddsPanelCacheMs=()=>{
  const configured=Number(process.env.ODDS_PANEL_CACHE_MS||5000);
  const minimum=process.env.ODDS_PRICE_REVIEW_APPROVALS===undefined?1000:15000;
@@ -349,7 +355,7 @@ const oddsPanelCacheMs=()=>{
 
 export async function fetchNormalizedOdds():Promise<OddsIngestionResult>{
  const now=Date.now();
- if(oddsPanelCache&&now-oddsPanelCache.at<oddsPanelCacheMs()){
+ if(oddsPanelCache&&now-oddsPanelCache.at<oddsPanelCacheMs()&&oddsSnapshotCurrent(oddsPanelCache.value,now)){
   const cached=oddsPanelCache.value;
   const priceReview=cached.readPriceReview();
   return priceReview===cached.priceReview?cached:{...cached,priceReview};

@@ -13,5 +13,6 @@ config.vars.DEPLOYMENT_COMMIT=commit;
 config.vars.DEPLOYMENT_PLATFORM='cloudflare';
 config.vars.DEPLOYMENT_ENV='production';
 config.vars.DEPLOYMENT_WORKFLOW_RUN_ID=workflowRunId;
+config.vars.THE_ODDS_API_NBA_DAILY_ENABLED=process.env.THE_ODDS_API_NBA_DAILY_ENABLED==='true'?'true':'false';
 fs.writeFileSync(target,JSON.stringify(config,null,2)+'\n');
 console.log(JSON.stringify({ok:true,target:'dist/server/wrangler.json',deploymentCommit:commit,deploymentWorkflowRunId:workflowRunId}));
